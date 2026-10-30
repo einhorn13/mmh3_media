@@ -4,7 +4,7 @@ import logging
 
 from .node_support import ComfyExtension, io, override
 from .nodes_packet import MMH3Create, MMH3Load, MMH3Save, MMH3Put, MMH3Remove, MMH3Move, MMH3Metadata, MMH3GenerationLoRAs, MMH3H3RefineLoRAs
-from .nodes_conditioning import MMH3Inspect, MMH3Preflight, MMH3ReferenceConfigure, MMH3ReferenceReport, MMH3ReferenceCacheStore, MMH3ReferenceCacheGet, MMH3ReferenceCacheVerify, MMH3ResolveReport, MMH3H3VideoReference, MMH3H3ReferenceImageResize, MMH3H3AutoCondition, MMH3H3ContinuationCondition, MMH3PackH3Result
+from .nodes_conditioning import MMH3VideoReferenceSettings, MMH3Inspect, MMH3Preflight, MMH3ReferenceConfigure, MMH3ReferenceReport, MMH3ReferenceCacheStore, MMH3ReferenceCacheGet, MMH3ReferenceCacheVerify, MMH3ResolveReport, MMH3H3VideoReference, MMH3H3ReferenceImageResize, MMH3H3AutoCondition, MMH3H3ContinuationCondition, MMH3PackH3Result
 from .nodes_conditioning_reuse import MMH3H3ReuseConditioning, MMH3H3RememberConditioning
 from .nodes_editing import MMH3AVEditPolicy, MMH3AVProtectionRestore, MMH3TwoClipAVBridge, MMH3ReferenceSchedule, MMH3SceneReferences, MMH3ReferenceAlias, MMH3AVEditAudio, MMH3BridgeMiddle
 from .nodes_chain import MMH3ChainStart, MMH3ChainCommit, MMH3ChainValidate, MMH3ChainValidateRerollSource, MMH3VideoStitch, MMH3H3LatentStitch, MMH3Unpack
@@ -80,6 +80,7 @@ class MMH3Extension(ComfyExtension):
             MMH3AutomationAssemblyGate,
             MMH3AutomationAssembleChunks,
             MMH3ReferenceConfigure,
+            MMH3VideoReferenceSettings,
             MMH3ReferenceReport,
             MMH3ReferenceCacheStore,
             MMH3ReferenceCacheGet,

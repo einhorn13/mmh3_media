@@ -59,7 +59,9 @@ def describe_media_payload(payload: Any, kind: str) -> dict[str, Any]:
                         metadata[key] = int(value)
                 except Exception:
                     pass
-        if hasattr(payload, "get_components") and not bool(
+        from .video_reference_reader import video_file_source
+        file_path, _, _ = video_file_source(payload)
+        if file_path is None and hasattr(payload, "get_components") and not bool(
             getattr(payload, "_mmh3_skip_components_metadata", False)
         ):
             try:

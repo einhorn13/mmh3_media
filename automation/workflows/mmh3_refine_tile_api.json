@@ -113,6 +113,7 @@
     "inputs": {
       "prompt_override": "",
       "seed_override": -1,
+      "reuse_video_reference_window": true,
       "packet": [
         "H3LatentUpscalePrepare_3",
         0

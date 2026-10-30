@@ -47,7 +47,15 @@ def select_source_audio(packet, source="auto", audio=None):
             if paired:
                 return read(paired[0])
         payload = packet.ref(resource["id"]).materialize()
-        result = payload if resource["kind"] == "audio" else getattr(payload.get_components(), "audio", None)
+        if resource["kind"] == "audio":
+            result = payload
+        else:
+            from .video_reference_timeline import video_reference_timing
+            if resource.get("role") == "reference" and video_reference_timing(resource)["mode"] == "follow_timeline":
+                from .video_reference_reader import read_video_soundtrack
+                result = read_video_soundtrack(payload)
+            else:
+                result = getattr(payload.get_components(), "audio", None)
         if result is not None:
             checked_audio(result)
         key = next((k for k, r in slots.items() if r["id"] == resource["id"]), resource["id"])

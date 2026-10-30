@@ -17,7 +17,8 @@ app.registerExtension({
             const report = message.mmh3_reference_cards?.at(-1);
             if (!report) return;
             panel.replaceChildren();
-            const cards = report.cards.map(c => ({key:c.key,alias:c.alias,enabled:c.enabled,purposes:[...c.purposes],scenes:[...c.scenes]}));
+            const cards = report.cards.map(c => ({key:c.key,alias:c.alias,enabled:c.enabled,purposes:[...c.purposes],scenes:[...c.scenes],
+                ...(c.kind === "video" ? {video_timing:c.video_timing ?? "full",video_start_seconds:c.video_start_seconds ?? 0} : {})}));
             const status = element("p");
             const write = () => {
                 const widget = node.widgets.find(w => w.name === "cards_json");
@@ -36,6 +37,17 @@ app.registerExtension({
                 const enabled = element("input"); enabled.type="checkbox";enabled.checked=item.enabled;enabled.setAttribute("aria-label", `Enable ${item.key}`);
                 enabled.onchange=()=>{cards[index].enabled=enabled.checked;write();};
                 const enabledLabel=element("label","Active ");enabledLabel.append(enabled);row.append(enabledLabel);
+                if (item.kind === "video") {
+                    const follow = element("input"); follow.type="checkbox"; follow.checked=cards[index].video_timing==="follow_timeline";
+                    follow.setAttribute("aria-label", `Follow timeline ${item.key}`);
+                    follow.onchange=()=>{cards[index].video_timing=follow.checked?"follow_timeline":"full";write();};
+                    const label=element("label","Follow timeline "); label.append(follow); row.append(label);
+                    const start=element("input"); start.type="number";start.min="0";start.step="0.041666667";start.value=cards[index].video_start_seconds;
+                    start.setAttribute("aria-label", `Video source start in seconds ${item.key}`);
+                    start.onchange=()=>{if(start.value!==""&&Number.isFinite(start.valueAsNumber)&&start.valueAsNumber>=0){cards[index].video_start_seconds=start.valueAsNumber;write();}};
+                    const startLabel=element("label","Source start (s) ");startLabel.append(start);row.append(startLabel);
+                    row.append(element("small","F01 starts here; F02 inherits the next window including context. A short source stops generation."));
+                }
                 const alias=element("input");alias.value=item.alias;alias.placeholder="Alias, e.g. hero_face";alias.setAttribute("aria-label", `Alias ${item.key}`);
                 alias.onchange=()=>{cards[index].alias=alias.value.trim().replace(/^@/,"");write();};row.append(alias);
                 const roles=element("select");roles.multiple=true;roles.setAttribute("aria-label", `Roles ${item.key}`);

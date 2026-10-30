@@ -703,6 +703,24 @@
             "name": "video_resource_id"
           },
           "label": "bind to video resource ID"
+        },
+        {
+          "name": "video_timing",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "video_timing"
+          },
+          "label": "Video timing"
+        },
+        {
+          "name": "video_start_seconds",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "video_start_seconds"
+          },
+          "label": "Video source start (s)"
         }
       ],
       "outputs": [
@@ -738,7 +756,9 @@
         -1,
         "[\"identity\"]",
         "keep",
-        ""
+        "",
+        "keep",
+        -1.0
       ]
     },
     {
@@ -1281,6 +1301,14 @@
           "type": "VAE",
           "link": 8,
           "label": "Audio VAE"
+        },
+        {
+          "name": "reuse_video_reference_window",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "reuse_video_reference_window"
+          }
         }
       ],
       "outputs": [
@@ -1346,7 +1374,8 @@
       },
       "widgets_values": [
         "Keep the identity from <Picture 1> while following the supplied pose control timeline.",
-        -1
+        -1,
+        false
       ]
     },
     {

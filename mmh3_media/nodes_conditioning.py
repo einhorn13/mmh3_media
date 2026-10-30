@@ -259,10 +259,11 @@ class MMH3ReferenceConfigure(io.ComfyNode):
                 ),
                 io.Int.Input(
                     "order",
+                    display_name="Reference order (0-based)",
                     default=-1,
                     min=-1,
                     max=9999,
-                    tooltip="Presentation order among references. -1 keeps the current order from MMH3 Put.",
+                    tooltip="Stored reference ordering, not a one-based prompt tag. -1 keeps the current order from MMH3 Put. Active references are numbered separately by kind in the prompt.",
                 ),
                 io.String.Input(
                     "purposes_json",
@@ -287,6 +288,10 @@ class MMH3ReferenceConfigure(io.ComfyNode):
                     advanced=True,
                     tooltip="For soundtrack binding=set, enter the stable ID of an existing video reference.",
                 ),
+                io.Combo.Input("video_timing", options=["keep", "full", "follow_timeline"], default="keep", optional=True,
+                               display_name="Video timing", tooltip="Video only: follow_timeline reads the current F01/F02 window. full uses the original reference behavior. keep inherits the saved setting."),
+                io.Float.Input("video_start_seconds", default=-1.0, min=-1.0, max=86400.0, step=0.01, optional=True,
+                               display_name="Video source start (s)", tooltip="-1 keeps the saved start. Otherwise sets the source offset, rounded to a 24 FPS frame."),
             ],
             outputs=[
                 MMH3.Output("packet", tooltip="Packet with the updated reference settings."),
@@ -306,6 +311,8 @@ class MMH3ReferenceConfigure(io.ComfyNode):
         purposes_json: str,
         binding_action: str,
         video_resource_id: str,
+        video_timing: str = "keep",
+        video_start_seconds: float = -1.0,
     ) -> io.NodeOutput:
         purposes = None
         if purposes_json.strip():
@@ -323,6 +330,8 @@ class MMH3ReferenceConfigure(io.ComfyNode):
             order=None if int(order) < 0 else int(order),
             binding_action=binding_action,
             video_resource_id=video_resource_id,
+            video_timing=video_timing,
+            video_start_seconds=None if video_start_seconds == -1 else video_start_seconds,
         )
         report = result.report
         summary = (
@@ -330,6 +339,24 @@ class MMH3ReferenceConfigure(io.ComfyNode):
             f"disabled={len(report.disabled_resources)} · ready={report.ready}"
         )
         return io.NodeOutput(result.packet, result.resource_id, summary, result.info_json())
+
+
+class MMH3VideoReferenceSettings(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id="MMH3VideoReferenceSettings", display_name="Video Reference · Timeline", category=CATEGORY,
+            description="Optional video reference and timeline switch. keep inherits saved settings; full disables slicing; follow_timeline enables F01/F02 windows.",
+            inputs=[MMH3.Input("packet"),
+                    io.Combo.Input("video_timing", options=["keep", "full", "follow_timeline"], default="keep"),
+                    io.Float.Input("source_start_seconds", default=-1.0, min=-1.0, max=86400.0, step=0.01,
+                                   tooltip="-1 inherits the saved video offset. F01 defaults to zero."),
+                    io.Video.Input("source_video", optional=True, tooltip="Optional new video reference. Leave disconnected to use saved references.")],
+            outputs=[MMH3.Output("packet")])
+
+    @classmethod
+    def execute(cls, packet, video_timing="keep", source_start_seconds=-1.0, source_video=None):
+        from .video_reference_timeline import apply_video_reference_settings
+        return io.NodeOutput(apply_video_reference_settings(_packet(packet), video_timing, source_start_seconds, source_video))
 
 
 class MMH3ReferenceReport(io.ComfyNode):
@@ -741,6 +768,8 @@ class MMH3H3AutoCondition(io.ComfyNode):
                 io.Int.Input("width_override", display_name="Width", default=0, min=0, max=16384, force_input=True),
                 io.Int.Input("height_override", display_name="Height", default=0, min=0, max=16384, force_input=True),
                 io.Int.Input("frames_override", display_name="Frames", default=0, min=0, max=3600, force_input=True),
+                io.Boolean.Input("reuse_video_reference_window", default=False, optional=True, advanced=True,
+                                 tooltip="Refinement only: retain the saved Follow timeline window instead of starting a new F01 timeline."),
             ],
             outputs=[
                 io.Conditioning.Output("positive"),
@@ -767,6 +796,7 @@ class MMH3H3AutoCondition(io.ComfyNode):
         height_override: int,
         frames_override: int,
         audio_vae=None,
+        reuse_video_reference_window=False,
     ) -> io.NodeOutput:
         packet = _packet(packet)
         from .scheduled_references import validate_scene_compilation
@@ -800,6 +830,8 @@ class MMH3H3AutoCondition(io.ComfyNode):
             raise MMH3ResourceError("H3 frame count must use the 17n+5 grid")
         if fps != 24.0:
             raise MMH3ResourceError("H3 generation requires 24 FPS")
+        from .video_reference_timeline import prepare_video_reference_timeline
+        packet = prepare_video_reference_timeline(packet, frames, reuse=reuse_video_reference_window)
         expansion = build_h3_expansion(
             packet,
             resolved,
@@ -961,6 +993,8 @@ class MMH3H3ContinuationCondition(io.ComfyNode):
         if fps != 24.0:
             raise MMH3ResourceError("H3 continuation requires 24 FPS")
 
+        from .video_reference_timeline import prepare_video_reference_timeline
+        packet = prepare_video_reference_timeline(packet, frames, handover_info)
         expansion = build_h3_expansion(
             packet,
             resolved,

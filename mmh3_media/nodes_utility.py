@@ -101,7 +101,8 @@ class MMH3Preview(io.ComfyNode):
             inputs=[
                 MMH3.Input("packet"),
                 io.Vae.Input("fast_vae", optional=True, tooltip="Used only for explicit contact-sheet generation when no fresh representation is reused."),
-                io.Combo.Input("mode", options=["if_missing_or_stale", "refresh", "cache_only"], default="if_missing_or_stale"),
+                io.Combo.Input("mode", options=["if_missing_or_stale", "refresh", "cache_only"], default="if_missing_or_stale",
+                               tooltip="cache_only returns the stored preview even when stale; it never regenerates it. if_missing_or_stale refreshes outdated previews."),
                 io.Int.Input("frames", default=8, min=1, max=16),
                 io.Int.Input("max_size", default=768, min=128, max=2048, step=64),
             ],
@@ -119,7 +120,7 @@ class MMH3Preview(io.ComfyNode):
             summary = resource_summary(packet, target) if target != "$packet" else str(packet.manifest.get("name") or "MMH3 packet")
             return io.NodeOutput(packet, image, False, ui=ui.PreviewText(summary))
         if mode == "cache_only":
-            raise MMH3ResourceError("No fresh image representation is stored in this packet")
+            raise MMH3ResourceError("No image representation is stored in this packet")
         out, image = build_fastvae_preview(packet, fast_vae, frames=int(frames), max_size=int(max_size))
         target = out.primary("latent").resource_id
         return io.NodeOutput(out, image, True, ui=ui.PreviewText(resource_summary(out, target)))
@@ -139,7 +140,8 @@ class _MMH3GetBase(io.ComfyNode):
             inputs=[
                 MMH3.Input("packet"),
                 io.Combo.Input("role", options=list(CORE_RESOURCE_ROLES), default="auxiliary"),
-                io.Int.Input("order", default=-1, min=-1, max=9999, tooltip="-1 selects resources whose order is null."),
+                io.Int.Input("order", display_name="Resource order (0-based)", default=-1, min=-1, max=9999,
+                             tooltip="Stored order, not a prompt tag. -1 selects an unordered resource; auxiliary selection prefers the primary binding."),
                 io.String.Input("resource_id", default="", advanced=True, tooltip="Stable selector; overrides role/order when set."),
                 io.Combo.Input("missing", options=["error", "none"], default="error", advanced=True),
             ],
@@ -192,7 +194,8 @@ class MMH3GetJSON(io.ComfyNode):
             inputs=[
                 MMH3.Input("packet"),
                 io.Combo.Input("role", options=list(CORE_RESOURCE_ROLES), default="auxiliary"),
-                io.Int.Input("order", default=-1, min=-1, max=9999),
+                io.Int.Input("order", display_name="Resource order (0-based)", default=-1, min=-1, max=9999,
+                             tooltip="Stored order, not a prompt tag. -1 selects an unordered JSON resource."),
                 io.String.Input("resource_id", default="", advanced=True),
                 io.Combo.Input("missing", options=["error", "none"], default="error", advanced=True),
             ],

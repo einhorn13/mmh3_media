@@ -48,9 +48,10 @@ class ReferenceCacheSpec:
     video_latent_t: int
     vae_fingerprint: str
     native_contract_fingerprint: str
+    video_window: tuple[int, int] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "version": REFERENCE_CACHE_VERSION,
             "scope": REFERENCE_CACHE_SCOPE,
             "exactness": "exact_vae_block_only_qwen_not_cached",
@@ -79,6 +80,9 @@ class ReferenceCacheSpec:
                 "native_contract_fingerprint": self.native_contract_fingerprint,
             },
         }
+        if self.video_window is not None:
+            result["processing"]["video_window_24fps"] = list(self.video_window)
+        return result
 
 
 @dataclass(frozen=True)
@@ -131,6 +135,8 @@ def build_reference_cache_spec(
     if not str(native_contract_fingerprint or "").strip():
         raise MMH3ResourceError("native_contract_fingerprint is required")
     token_kind, token = _source_token(raw_descriptor)
+    from .video_reference_timeline import video_reference_window
+    window = video_reference_window(packet, source_resource_id) if descriptor["kind"] == "video" else None
     report = estimate_reference_cost(
         (descriptor,),
         target_width=int(target_width),
@@ -170,6 +176,8 @@ def build_reference_cache_spec(
             "native_contract_fingerprint": str(native_contract_fingerprint).strip(),
         },
     }
+    if window is not None:
+        unsigned["processing"]["video_window_24fps"] = list(window)
     return ReferenceCacheSpec(
         _fingerprint_payload(unsigned),
         descriptor["id"],
@@ -187,6 +195,7 @@ def build_reference_cache_spec(
         int(item.video_latent_t),
         str(vae_fingerprint).strip(),
         str(native_contract_fingerprint).strip(),
+        window,
     )
 
 

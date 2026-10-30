@@ -190,7 +190,7 @@ class MMH3ReferenceCards(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="MMH3ReferenceCards", display_name="H3 Reference Cards", category=CATEGORY,
-            description="Visual aliases, roles and scene activation. Queue once to discover connected references. Encoder-only affects every reference in this packet, not individual cards.",
+            description="Visual aliases, roles, scene activation and optional Follow timeline windows for video references. Queue once to discover connected references. Encoder-only affects every reference in this packet, not individual cards.",
             inputs=[MMH3.Input("packet"), io.String.Input("scene_id", default="scene_1"),
                     io.Combo.Input("conditioning", options=["encoder_and_vae", "encoder_only"], default="encoder_and_vae"),
                     io.String.Input("cards_json", default="[]", multiline=True, advanced=True),

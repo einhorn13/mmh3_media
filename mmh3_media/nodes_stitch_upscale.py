@@ -53,6 +53,8 @@ class MMH3H3StitchUpscale(io.ComfyNode):
                                tooltip='Auto streams TRT/TAEH3 delivery over 15 seconds. Off uses ordinary full decode.'),
                 io.Boolean.Input('keep_source_audio', default=True, optional=True, display_name='Keep source audio',
                                  tooltip='Use each original packet’s PCM at its recorded timeline window, trimming context once. Refinement always freezes the matching source audio latent. Latent-only archives fall back to Audio VAE decoding.'),
+                io.Combo.Input('video_reference_timing', options=['keep', 'full'], default='keep', optional=True,
+                               display_name='Video reference timing', tooltip='keep reuses each saved reference window. full disables reference slicing during refinement; source audio and stitch timing remain unchanged.'),
             ],
             outputs=[MMH3.Output('packet'), io.Video.Output('video'), io.Latent.Output('latent'),
                      io.String.Output('assembly_report_json')], enable_expand=True,
@@ -61,7 +63,7 @@ class MMH3H3StitchUpscale(io.ComfyNode):
     @classmethod
     def execute(cls, segments, clip, video_vae, audio_vae, resolution, denoise, upscaler_model,
                 fl2va_model=None, ref2va_model=None, steps_override=0, manual_sigmas='',
-                attention='Default', fp16_accumulation='Default', force_unload=True, decode_mode='vae', trt_decoder='auto', sage_attention='disabled', sage_allow_compile=False, turbo_loras_json='', streaming='auto', keep_source_audio=True):
+                attention='Default', fp16_accumulation='Default', force_unload=True, decode_mode='vae', trt_decoder='auto', sage_attention='disabled', sage_allow_compile=False, turbo_loras_json='', streaming='auto', keep_source_audio=True, video_reference_timing='keep'):
         packets = [_packet(segments[key]) for key in sorted(segments, key=lambda key: int(key.rsplit('_', 1)[1]))
                    if segments[key] is not None]
         import nodes
@@ -77,7 +79,7 @@ class MMH3H3StitchUpscale(io.ComfyNode):
             steps_override=steps_override, manual_sigmas=manual_sigmas,
             attention=attention, fp16_accumulation=fp16_accumulation, force_unload=force_unload,
             sage_attention=sage_attention, sage_allow_compile=sage_allow_compile, turbo_loras_json=turbo_loras_json,
-            upscaler_api=upscaler_api, decode_mode=decode_mode, trt_decoder=trt_decoder, streaming=streaming, keep_source_audio=keep_source_audio)
+            upscaler_api=upscaler_api, decode_mode=decode_mode, trt_decoder=trt_decoder, streaming=streaming, keep_source_audio=keep_source_audio, video_reference_timing=video_reference_timing)
         summary = f'{plan.source_width}×{plan.source_height} → {summary}'
         if plan.warnings:
             summary += '\n' + '\n'.join(plan.warnings)

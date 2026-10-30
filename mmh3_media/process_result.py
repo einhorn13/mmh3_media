@@ -104,6 +104,8 @@ def prepare_assembly_packet(packets):
     # A source's control stream has source-local geometry/time. It is historical
     # provenance, not an instruction to reapply control to the stitched timeline.
     base = packets[-1].set_extension_value("mmh3_media", "control", None)
+    if base.manifest.get("extensions", {}).get("minimax_h3", {}).get("video_reference_timeline"):
+        base = base.set_extension_value("minimax_h3", "video_reference_timeline", None)
     if base.manifest.get("extensions", {}).get("minimax_h3", {}).get("audio_timeline"):
         # A segment's cursor cannot describe a newly assembled latent/video.
         base = base.set_extension_value("minimax_h3", "audio_timeline", None)
@@ -195,7 +197,10 @@ def pack_h3_result(
     if latent is not None:
         origin = validate_h3_latent_origin(latent_origin)
         latent_info = validate_h3_av_latent(latent)
-        clock = h3_extensions.get("audio_timeline") or {}
+        clock = h3_extensions.get("audio_timeline") or h3_extensions.get("video_reference_timeline") or {}
+        if (not h3_extensions.get("audio_timeline") and not clock.get("pending")
+                and clock and clock["segment_end_frame"] - clock["segment_start_frame"] != latent_info.frames):
+            clock = {}
         extensions = {"minimax_h3": {"latent": build_h3_latent_contract(latent_info, origin=origin,
             absolute_start_frame=clock.get("segment_start_frame", 0))}}
         existing = out.get_primary("latent")
@@ -259,6 +264,11 @@ def pack_h3_result(
         out = out.set_extension_value("mmh3_media", "control", bound_control.to_dict())
     from .audio_timeline import bind_audio_timeline, timeline_from_packet
     out = bind_audio_timeline(out, resource_ids, latent_info.frames if latent is not None else None)
+    from .video_reference_timeline import bind_video_reference_timeline, video_timeline_from_packet
+    out = bind_video_reference_timeline(out, resource_ids, latent_info.frames if latent is not None else None)
+    video_clock = video_timeline_from_packet(out)
+    if video_clock is not None:
+        process_info["video_reference_timeline"] = video_clock
     clock = timeline_from_packet(out)
     if clock is not None:
         process_info["audio_timeline"] = clock

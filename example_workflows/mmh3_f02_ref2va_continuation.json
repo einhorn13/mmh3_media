@@ -1,8 +1,8 @@
 {
   "id": "123ad8ab-855e-5106-8216-56335dd3cb8d",
   "revision": 1,
-  "last_node_id": 44,
-  "last_link_id": 77,
+  "last_node_id": 45,
+  "last_link_id": 78,
   "nodes": [
     {
       "id": 1,
@@ -1334,7 +1334,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "This workflow generates the **future with Ref2VA**, regardless of whether the source segment was FL2VA or Ref2VA. The protected joint-AV latent prefix carries hard continuity; active packet references provide semantic/identity conditioning for the unknown future.\n\nH3 Sampling owns the acceleration adapter and records the actual LoRA hash. Turbo 4 uses the matching FL2V v1.1 768p or Ref2V recipe. Select Standard - 20 steps for stock sampling: no separate LoRA toggle is needed.\n\nFor creative LoRAs, apply them after Sampling and pass the complete ordered applied LoRA list to Pack."
+        "This workflow generates the **future with Ref2VA**, regardless of whether the source segment was FL2VA or Ref2VA. The protected joint-AV latent prefix carries hard continuity; active packet references provide semantic/identity conditioning for the unknown future.\n\nH3 Sampling owns the acceleration adapter and records the actual LoRA hash. Turbo 4 uses the matching FL2V v1.1 768p or Ref2V recipe. Select Standard - 20 steps for stock sampling: no separate LoRA toggle is needed.\n\nFor creative LoRAs, apply them after Sampling and pass the complete ordered applied LoRA list to Pack.\n\nOPTIONAL VIDEO TIMELINE: Connect a LoadVideo output to source_video to add a video reference. full = normal reference behavior without slicing; follow_timeline = automatic F01/F02 windows. Leave source_video disconnected to use existing packet references. F02 keep inherits the saved setting; full turns slicing off. Enabling follow_timeline in F02 requires an F01 archive created with it enabled. source_start_seconds = -1 inherits the saved video offset. Keep source audio is independent."
       ],
       "title": "Ref2VA Turbo 4-step / stock 20-step fallback"
     },
@@ -1735,7 +1735,7 @@
       ],
       "size": [
         380,
-        334
+        365
       ],
       "flags": {},
       "order": 28,
@@ -1796,6 +1796,24 @@
             "name": "video_resource_id"
           },
           "label": "bind to video resource ID"
+        },
+        {
+          "name": "video_timing",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "video_timing"
+          },
+          "label": "Video timing"
+        },
+        {
+          "name": "video_start_seconds",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "video_start_seconds"
+          },
+          "label": "Video source start (s)"
         }
       ],
       "outputs": [
@@ -1803,8 +1821,7 @@
           "name": "packet",
           "type": "MMH3_MEDIA",
           "links": [
-            44,
-            47
+            78
           ]
         },
         {
@@ -1832,7 +1849,9 @@
         0,
         "[\"identity\"]",
         "keep",
-        ""
+        "",
+        "keep",
+        -1.0
       ]
     },
     {
@@ -1892,6 +1911,67 @@
         "auto",
         "[]",
         "None"
+      ]
+    },
+    {
+      "id": 45,
+      "type": "MMH3VideoReferenceSettings",
+      "title": "Video reference · optional timeline",
+      "pos": [
+        1230,
+        1220
+      ],
+      "size": [
+        400,
+        220
+      ],
+      "flags": {},
+      "order": 23,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "link": 78
+        },
+        {
+          "name": "video_timing",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "video_timing"
+          }
+        },
+        {
+          "name": "source_start_seconds",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "source_start_seconds"
+          }
+        },
+        {
+          "name": "source_video",
+          "type": "VIDEO",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": [
+            44,
+            47
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MMH3VideoReferenceSettings"
+      },
+      "widgets_values": [
+        "keep",
+        -1.0
       ]
     }
   ],
@@ -2106,7 +2186,7 @@
     ],
     [
       44,
-      42,
+      45,
       0,
       23,
       0,
@@ -2122,7 +2202,7 @@
     ],
     [
       47,
-      42,
+      45,
       0,
       31,
       0,
@@ -2327,6 +2407,14 @@
       6,
       5,
       "CLIP"
+    ],
+    [
+      78,
+      42,
+      0,
+      45,
+      0,
+      "MMH3_MEDIA"
     ]
   ],
   "groups": [
@@ -2362,8 +2450,8 @@
       "bounding": [
         1205,
         65,
-        430,
-        1124
+        450,
+        1450
       ],
       "color": "#6d597a",
       "font_size": 24,
@@ -2389,7 +2477,7 @@
         2345,
         65,
         430,
-        2375
+        2370
       ],
       "color": "#52796f",
       "font_size": 24,

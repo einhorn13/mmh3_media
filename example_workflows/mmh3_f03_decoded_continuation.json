@@ -767,6 +767,14 @@
           "type": "VAE",
           "link": 8,
           "label": "Audio VAE"
+        },
+        {
+          "name": "reuse_video_reference_window",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "reuse_video_reference_window"
+          }
         }
       ],
       "outputs": [
@@ -822,7 +830,8 @@
       },
       "widgets_values": [
         "Continue the decoded shot naturally, preserving motion and scene continuity.",
-        -1
+        -1,
+        false
       ]
     },
     {

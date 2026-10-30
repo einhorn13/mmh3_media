@@ -44,6 +44,8 @@ def configure_reference(
     order: int | None = None,
     binding_action: str = "keep",
     video_resource_id: str = "",
+    video_timing: str = "keep",
+    video_start_seconds: float | None = None,
 ) -> ReferenceConfigurationResult:
     """Configure one reference by stable ID without materializing its payload."""
     if not isinstance(packet, MMH3Media):
@@ -122,6 +124,8 @@ def configure_reference(
     h3["reference"] = contract
     extensions["minimax_h3"] = h3
     out = out.update_resource(resource_id, extensions=extensions, record_history=False)
+    from .video_reference_timeline import configure_video_reference_timing
+    out = configure_video_reference_timing(out, resource_id, video_timing, video_start_seconds)
     configured_descriptor = out.ref(resource_id).descriptor
     out = out.record_operation(
         "reference_configure",

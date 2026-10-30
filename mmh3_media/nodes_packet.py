@@ -122,7 +122,7 @@ class MMH3Create(io.ComfyNode):
                             ],
                         ),
                     ],
-                    tooltip="The selected task controls which media inputs are shown.",
+                    tooltip="The selected task controls which media inputs are shown. Connected references are labeled <Picture 1>, <Video 1>, <Audio 1>, etc., matching prompt tags; empty slots do not consume a number.",
                 ),
                 io.Int.Input(
                     "seed",
@@ -314,7 +314,8 @@ class MMH3Put(io.ComfyNode):
                 MMH3.Input("packet"),
                 io.MultiType.Input("resource", types=[io.Latent, io.Image, io.Video, io.Audio, io.Mask]),
                 io.Combo.Input("role", options=list(CORE_RESOURCE_ROLES), default="auxiliary"),
-                io.Int.Input("order", default=-1, min=-1, max=9999, tooltip="-1 stores no semantic order."),
+                io.Int.Input("order", display_name="Resource order (0-based)", default=-1, min=-1, max=9999,
+                             tooltip="Stored resource order, not the one-based prompt tag. -1 stores no semantic order."),
                 io.Combo.Input("mode", options=["add", "upsert", "replace"], default="add"),
                 io.Boolean.Input(
                     "primary",
@@ -386,7 +387,8 @@ class MMH3Remove(io.ComfyNode):
             inputs=[
                 MMH3.Input("packet"),
                 io.Combo.Input("role", options=list(CORE_RESOURCE_ROLES), default="auxiliary"),
-                io.Int.Input("order", default=-1, min=-1, max=9999),
+                io.Int.Input("order", display_name="Resource order (0-based)", default=-1, min=-1, max=9999,
+                             tooltip="Stored order, not a prompt tag. -1 selects an unordered resource. Use resource_id when several resources match."),
                 io.String.Input("resource_id", default="", advanced=True, tooltip="If set, overrides role/order."),
                 io.Combo.Input("missing", options=["error", "ignore"], default="error", advanced=True),
             ], outputs=[MMH3.Output("packet")],
@@ -408,8 +410,9 @@ class MMH3Move(io.ComfyNode):
             inputs=[
                 MMH3.Input("packet"),
                 io.Combo.Input("role", options=list(CORE_RESOURCE_ROLES), default="reference"),
-                io.Int.Input("from_order", default=0, min=0, max=9999),
-                io.Int.Input("to_order", default=0, min=0, max=9999),
+                io.Int.Input("from_order", display_name="From position (0-based)", default=0, min=0, max=9999,
+                             tooltip="Position in the role's ordered resource list, not a prompt tag."),
+                io.Int.Input("to_order", display_name="To position (0-based)", default=0, min=0, max=9999),
             ], outputs=[MMH3.Output("packet")],
         )
 

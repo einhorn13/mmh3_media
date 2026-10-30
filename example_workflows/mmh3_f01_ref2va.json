@@ -1,8 +1,8 @@
 {
   "id": "9fa8069a-b21f-5a1e-9561-5cdb552d2912",
   "revision": 1,
-  "last_node_id": 41,
-  "last_link_id": 68,
+  "last_node_id": 43,
+  "last_link_id": 69,
   "nodes": [
     {
       "id": 1,
@@ -630,6 +630,14 @@
           "type": "VAE",
           "link": 8,
           "label": "Audio VAE"
+        },
+        {
+          "name": "reuse_video_reference_window",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "reuse_video_reference_window"
+          }
         }
       ],
       "outputs": [
@@ -695,7 +703,8 @@
       },
       "widgets_values": [
         "",
-        -1
+        -1,
+        false
       ]
     },
     {
@@ -1194,7 +1203,7 @@
       "title": "Ref2V Turbo / standard fallback",
       "properties": {},
       "widgets_values": [
-        "H3 Sampling owns the acceleration adapter and records the actual LoRA hash. Turbo 4 uses the matching FL2V v1.1 768p or Ref2V recipe. Select Standard - 20 steps for stock sampling: no separate LoRA toggle is needed.\n\nFor creative LoRAs, apply them after Sampling and pass the complete ordered applied LoRA list to Pack.\n\nSOURCE AUDIO: Enable Keep source audio on Generate H3 Video. auto selects one soundtrack; audio:0 selects the first audio reference (audio_0). cut trims/pads with silence; stretch fits the whole track. No source in auto means silence. Multiple soundtracks require a selection. The saved video and MMH3 use the same protected track."
+        "H3 Sampling owns the acceleration adapter and records the actual LoRA hash. Turbo 4 uses the matching FL2V v1.1 768p or Ref2V recipe. Select Standard - 20 steps for stock sampling: no separate LoRA toggle is needed.\n\nFor creative LoRAs, apply them after Sampling and pass the complete ordered applied LoRA list to Pack.\n\nSOURCE AUDIO: Enable Keep source audio on Generate H3 Video. auto selects one soundtrack; audio:0 selects the first audio reference (audio_0). cut trims/pads with silence; stretch fits the whole track. No source in auto means silence. Multiple soundtracks require a selection. The saved video and MMH3 use the same protected track.\n\nOPTIONAL VIDEO TIMELINE: Connect a LoadVideo output to source_video to add a video reference. full = normal reference behavior without slicing; follow_timeline = automatic F01/F02 windows. Leave source_video disconnected to use existing packet references. F02 keep inherits the saved setting; full turns slicing off. Enabling follow_timeline in F02 requires an F01 archive created with it enabled. source_start_seconds = -1 inherits the saved video offset. Keep source audio is independent."
       ],
       "color": "#222",
       "bgcolor": "#000"
@@ -1489,7 +1498,7 @@
           "name": "packet",
           "type": "MMH3_MEDIA",
           "links": [
-            67
+            69
           ]
         },
         {
@@ -1520,6 +1529,105 @@
       "mode": 0,
       "properties": {
         "Node name for S&R": "MMH3Put"
+      }
+    },
+    {
+      "id": 42,
+      "type": "MMH3VideoReferenceSettings",
+      "title": "Video reference · optional timeline",
+      "pos": [
+        1230,
+        665
+      ],
+      "size": [
+        400,
+        220
+      ],
+      "flags": {},
+      "order": 18,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "link": 69
+        },
+        {
+          "name": "video_timing",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "video_timing"
+          }
+        },
+        {
+          "name": "source_start_seconds",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "source_start_seconds"
+          }
+        },
+        {
+          "name": "source_video",
+          "type": "VIDEO",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": [
+            67
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MMH3VideoReferenceSettings"
+      },
+      "widgets_values": [
+        "full",
+        -1.0
+      ]
+    },
+    {
+      "id": 43,
+      "type": "LoadVideo",
+      "title": "Optional video · connect to source_video",
+      "pos": [
+        90,
+        1810
+      ],
+      "size": [
+        400,
+        300
+      ],
+      "flags": {},
+      "order": 19,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "file",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "file"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        ""
+      ],
+      "properties": {
+        "Node name for S&R": "LoadVideo"
       }
     }
   ],
@@ -1838,7 +1946,7 @@
     ],
     [
       67,
-      41,
+      42,
       0,
       37,
       0,
@@ -1851,6 +1959,14 @@
       33,
       13,
       "MMH3_MEDIA"
+    ],
+    [
+      69,
+      41,
+      0,
+      42,
+      0,
+      "MMH3_MEDIA"
     ]
   ],
   "groups": [
@@ -1860,8 +1976,8 @@
       "bounding": [
         65,
         65,
-        430,
-        1745
+        450,
+        2120
       ],
       "color": "#355070",
       "font_size": 24,
@@ -1886,8 +2002,8 @@
       "bounding": [
         1205,
         65,
-        430,
-        600
+        450,
+        895
       ],
       "color": "#6d597a",
       "font_size": 24,
@@ -1900,7 +2016,7 @@
         1775,
         65,
         430,
-        1680
+        1679
       ],
       "color": "#8d6a4a",
       "font_size": 24,
@@ -1913,7 +2029,7 @@
         2345,
         65,
         430,
-        1810
+        1785
       ],
       "color": "#52796f",
       "font_size": 24,

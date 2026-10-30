@@ -1102,6 +1102,14 @@
           "type": "VAE",
           "link": 15,
           "label": "Audio VAE"
+        },
+        {
+          "name": "reuse_video_reference_window",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "reuse_video_reference_window"
+          }
         }
       ],
       "outputs": [
@@ -1156,7 +1164,8 @@
       },
       "widgets_values": [
         "",
-        -1
+        -1,
+        false
       ]
     },
     {

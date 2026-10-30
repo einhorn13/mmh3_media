@@ -20,6 +20,7 @@ class MaterializedVideoReference:
     source_fps: float
     target_fps: float
     source_frames: int
+    source_window: tuple[int, int] | None = None
 
     def info_json(self) -> str:
         return json.dumps(
@@ -29,6 +30,7 @@ class MaterializedVideoReference:
                 "source_frames": self.source_frames,
                 "output_frames": int(self.frames.shape[0]),
                 "has_audio": self.audio is not None,
+                "source_window_24fps": self.source_window,
             },
             ensure_ascii=False,
             indent=2,
@@ -74,21 +76,32 @@ def materialize_video_reference(
     video = get_resource_payload(packet, raw_descriptor)
     if not hasattr(video, "get_components"):
         raise MMH3ResourceError(f"Video reference {resource_id!r} does not expose get_components()")
-    components = video.get_components()
-    frames = getattr(components, "images", None)
-    frame_rate = getattr(components, "frame_rate", None)
-    try:
-        source_fps = float(frame_rate)
-    except (TypeError, ValueError, ZeroDivisionError) as exc:
-        raise MMH3ResourceError(f"Video reference {resource_id!r} has invalid frame rate {frame_rate!r}") from exc
-    output_frames = _resample_frames(frames, source_fps, float(target_fps))
+    from .video_reference_timeline import video_reference_window
+    window = video_reference_window(packet, resource_id)
+    if window is not None:
+        if target_fps != 24:
+            raise MMH3ResourceError("Follow timeline requires 24 FPS")
+        from .video_reference_reader import read_video_reference_window
+        output_frames, embedded_audio, source_fps, source_frames = read_video_reference_window(
+            video, *window, include_audio=include_embedded_audio and not paired_audio_resource_id)
+    else:
+        components = video.get_components()
+        frames = getattr(components, "images", None)
+        frame_rate = getattr(components, "frame_rate", None)
+        try:
+            source_fps = float(frame_rate)
+        except (TypeError, ValueError, ZeroDivisionError) as exc:
+            raise MMH3ResourceError(f"Video reference {resource_id!r} has invalid frame rate {frame_rate!r}") from exc
+        output_frames = _resample_frames(frames, source_fps, float(target_fps))
+        source_frames = int(frames.shape[0])
+        embedded_audio = getattr(components, "audio", None) if include_embedded_audio else None
 
     # The resolver owns reference ordering.  An embedded soundtrack has no
     # independent resource ID, so consuming it implicitly would make the
     # runtime graph disagree with the resolver report.  It is therefore an
     # explicit low-level adapter option; packet-native expansion only enables
     # audio through an audio reference -> video reference binding.
-    audio = getattr(components, "audio", None) if include_embedded_audio else None
+    audio = embedded_audio
     if paired_audio_resource_id:
         raw_audio_descriptor = packet.get_by_id(paired_audio_resource_id)
         if raw_audio_descriptor is None:
@@ -100,5 +113,8 @@ def materialize_video_reference(
                 f"Paired resource {paired_audio_resource_id!r} is {audio_descriptor.get('role')}/{audio_descriptor.get('kind')}, expected reference/audio"
             )
         audio = get_resource_payload(packet, raw_audio_descriptor)
+        if window is not None:
+            from .video_reference_reader import slice_reference_audio
+            audio = slice_reference_audio(audio, *window)
 
-    return MaterializedVideoReference(output_frames, audio, source_fps, float(target_fps), int(frames.shape[0]))
+    return MaterializedVideoReference(output_frames, audio, source_fps, float(target_fps), source_frames, window)

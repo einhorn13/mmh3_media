@@ -94,6 +94,7 @@ def conditioning_key(packet, resolved, *, clip, video_vae, audio_vae, contract,
                      ref_image_size="match", ref_image_short_edge=None):
     """Seed, packet metadata and downstream sampler settings do not condition H3."""
     try:
+        from .video_reference_timeline import video_timeline_conditioning_state
         selected = []
         for resource in resolved.selected_resources:
             descriptor = packet.get_by_id(resource.resource_id)
@@ -104,6 +105,7 @@ def conditioning_key(packet, resolved, *, clip, video_vae, audio_vae, contract,
                  "resources": selected, "order": [r.to_dict() for r in resolved.reference_order],
                  "models": [_model_signature(m) for m in (clip, video_vae, audio_vae)],
                  "reference_size": [ref_image_size, ref_image_short_edge],
+                 "video_reference_window": video_timeline_conditioning_state(packet),
                  "reference_conditioning": packet.manifest.get("extensions", {}).get("minimax_h3", {}).get("reference_conditioning", "encoder_and_vae")}
         return hashlib.sha256(json_dumps_canonical(value).encode()).hexdigest()
     except (ValueError, TypeError, RuntimeError):

@@ -33,7 +33,12 @@ def reference_card_settings(packet, scene_id="scene_1"):
         defaults = {"alias": alias, "scenes": scenes,
                     "enabled": bool(scenes) if alias else reference.get("enabled", True),
                     "purposes": reference.get("purposes", ["unknown"])}
-        cards.append({**defaults, **saved.get(resource["id"], {}), "key": key, "resource_id": resource["id"]})
+        card = {**defaults, **saved.get(resource["id"], {}), "key": key, "resource_id": resource["id"]}
+        if resource["kind"] == "video":
+            from .video_reference_timeline import video_reference_timing
+            timing = video_reference_timing(resource)
+            card.update(video_timing=timing["mode"], video_start_seconds=timing["source_start_frame"] / 24)
+        cards.append(card)
     return cards
 
 
@@ -55,7 +60,10 @@ def apply_reference_cards(packet, cards_json="[]", scene_id="scene_1", prompt=""
         if not isinstance(key, str) or key not in cards or key in seen:
             raise MMH3ResourceError(f"Unknown or duplicate reference card {key!r}; refresh cards after changing inputs")
         seen.add(key)
-        cards[key].update({k: v for k, v in update.items() if k in {"alias", "scenes", "enabled", "purposes"}})
+        if not key.startswith("video:") and any(k in update for k in ("video_timing", "video_start_seconds")):
+            raise MMH3ResourceError("Timeline timing is available only on video reference cards")
+        cards[key].update({k: v for k, v in update.items() if k in {
+            "alias", "scenes", "enabled", "purposes", "video_timing", "video_start_seconds"}})
 
     out, aliases, scenes, normalized = packet, {}, [scene_id], []
     for card in cards.values():
@@ -74,8 +82,13 @@ def apply_reference_cards(packet, cards_json="[]", scene_id="scene_1", prompt=""
         if alias and (not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", alias) or alias in aliases):
             raise MMH3ResourceError("Reference aliases must be unique names using letters, digits and underscores")
         out = configure_reference(out, card["resource_id"],
-            inclusion="include" if active and scene_id in selected else "exclude", purposes=card["purposes"]).packet
+            inclusion="include" if active and scene_id in selected else "exclude", purposes=card["purposes"],
+            video_timing=card.get("video_timing", "keep"), video_start_seconds=card.get("video_start_seconds")).packet
         purposes = out.get_by_id(card["resource_id"])["extensions"]["minimax_h3"]["reference"]["purposes"]
+        if card["key"].startswith("video:"):
+            from .video_reference_timeline import video_reference_timing
+            timing = video_reference_timing(out.get_by_id(card["resource_id"]))
+            card = {**card, "video_timing": timing["mode"], "video_start_seconds": timing["source_start_frame"] / 24}
         normalized.append({**card, "alias": alias, "purposes": purposes})
         scenes.extend(selected)
         if alias:

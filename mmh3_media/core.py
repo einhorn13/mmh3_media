@@ -361,10 +361,10 @@ class MMH3Media:
         return tuple(refs)
 
     def get_by_role_order(self, role: str, order: int | None = None) -> dict[str, Any] | None:
-        for res in self.resources():
-            if res["role"] == role and res.get("order") == order:
-                return res
-        return None
+        matches = [res for res in self.resources() if res["role"] == role and res.get("order") == order]
+        if len(matches) > 1:
+            raise MMH3ResourceError(f"Multiple resources match {role}@{order}; select an explicit resource_id")
+        return matches[0] if matches else None
 
     def select(self, *, role: str | None = None, order: int | None = None, resource_id: str = "") -> dict[str, Any] | None:
         if resource_id:

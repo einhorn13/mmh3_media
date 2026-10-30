@@ -166,7 +166,7 @@ def build_stitch_upscale_expansion(packets, *, width, height, denoise, models, c
                                    video_vae, audio_vae, upscaler_model=DEFAULT_UPSCALER,
                                    graph_builder_factory=None, steps_override=0, manual_sigmas='',
                                    attention='Default', fp16_accumulation='Default', force_unload=True,
-                                   upscaler_api='plus_v1', decode_mode='vae', trt_decoder='auto', sage_attention='disabled', sage_allow_compile=False, turbo_loras_json='', streaming='auto', keep_source_audio=True):
+                                   upscaler_api='plus_v1', decode_mode='vae', trt_decoder='auto', sage_attention='disabled', sage_allow_compile=False, turbo_loras_json='', streaming='auto', keep_source_audio=True, video_reference_timing='keep'):
     if not 0 <= steps_override <= 100:
         raise MMH3ResourceError('Upscale steps must be within 0–100 (0 inherits source)')
     explicit_sigmas = parse_upscale_sigmas(manual_sigmas)
@@ -213,10 +213,13 @@ def build_stitch_upscale_expansion(packets, *, width, height, denoise, models, c
         recipe.info['overrides'] = dict(steps=steps_override, manual_sigmas=explicit_sigmas)
         # HR packets have new latent revisions. The original low-resolution
         # packets remain authoritative for final PCM ownership and chronology.
-        high_source = packet
+        from .video_reference_timeline import apply_video_reference_settings
+        if video_reference_timing not in {'keep', 'full'}:
+            raise MMH3ResourceError('Refinement video timing must be keep or full')
+        high_source = apply_video_reference_settings(packet, video_reference_timing)
         source_context = packet.manifest.get('extensions', {}).get('minimax_h3', {})
         if source_context.get('audio_timeline') or source_context.get('audio_preservation', {}).get('enabled'):
-            high_source = packet.set_extension_value('minimax_h3', 'audio_timeline', None)
+            high_source = high_source.set_extension_value('minimax_h3', 'audio_timeline', None)
             high_source = high_source.set_extension_value('minimax_h3', 'audio_preservation', {'enabled': False})
         prepare = graph.node('MMH3H3LatentUpscalePrepare', packet=high_source, geometry_mode='target_dimensions',
                              scale=1.0, target_width=width, target_height=height, target_megapixels=0.0,
@@ -231,7 +234,8 @@ def build_stitch_upscale_expansion(packets, *, width, height, denoise, models, c
                                **optimization_inputs)
         condition = graph.node('MMH3H3AutoCondition', packet=prepare.out(0), prompt_override='', seed_override=-1,
                                clip=loras.out(1), video_vae=video_vae, audio_vae=audio_vae,
-                               width_override=width, height_override=height, frames_override=prepare.out(5))
+                               width_override=width, height_override=height, frames_override=prepare.out(5),
+                               reuse_video_reference_window=True)
         report = graph.node('MMH3H3LatentUpscaleReport', geometry_report_json=prepare.out(8),
                             source_lora_report_json=loras.out(4), process_loras_json='[]',
                             tile_plan_json='', tile_run_report_json='', native_tile_adapter_json='',
