@@ -450,7 +450,8 @@ def serialize_video(payload: Any, path: Path) -> dict[str, Any]:
     if not hasattr(payload, "save_to"):
         raise MMH3ResourceError("VIDEO resource does not expose ComfyUI's save_to() API")
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload.save_to(str(path))
+    from .video_encoding import save_video
+    save_video(payload, path)
     metadata: dict[str, Any] = {"container": path.suffix.lower().lstrip(".")}
     save_stats = getattr(payload, "last_save_stats", None)
     if isinstance(save_stats, dict):

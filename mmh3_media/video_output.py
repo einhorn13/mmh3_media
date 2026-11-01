@@ -150,7 +150,8 @@ def save_output_video(video, path, *, packet=None, reader_factory, **encode_opti
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.stem}.{uuid.uuid4().hex}.tmp{path.suffix}")
     try:
-        video.save_to(str(temporary), **encode_options)
+        from .video_encoding import save_video
+        save_video(video, temporary, **encode_options)
         if not temporary.is_file() or temporary.stat().st_size == 0:
             raise MMH3ResourceError("Video encoder did not produce a non-empty output file")
         os.replace(temporary, path)
