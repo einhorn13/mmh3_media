@@ -6,10 +6,8 @@ from .node_support import (
     CATEGORY,
     MMH3,
     MMH3ResourceError,
-    TILE_BACKEND_OVERLAP_MODES,
     TILE_BLEND_MODES,
     TILE_CONTEXT_SOURCES,
-    TILE_GUIDER_NODE_ID,
     TILE_OVERLAP_MODES,
     TILE_TRAVERSALS,
     UPSCALE_GEOMETRY_MODES,
@@ -20,18 +18,14 @@ from .node_support import (
     build_latent_upscale_refine_sampling,
     build_latent_upscale_refine_target,
     concat_h3_av_latent,
-    deep_copy_json,
-    finalize_external_tile_video,
     folder_paths,
     h3_expected_audio_t,
     io,
     json,
     nested_parts,
     plan_spatial_tiles,
-    prepare_decoded_packet_latent_upscale,
     prepare_packet_latent_upscale,
     run_native_h3_tile_refine,
-    tile_backend_fingerprint_from_preflight,
     torch,
     validate_h3_av_latent,
 )
@@ -63,7 +57,7 @@ class MMH3H3LearnedUpscale(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3LearnedUpscale",
             display_name="MMH3 H3 Learned Upscale",
-            category=CATEGORY,
+            category=CATEGORY + "/Refine",
             description=(
                 "MMH3 adapter for Plus and original LBH MinimaxH3LatentUpscaler3D APIs. "
                 "Upscales video only to the exact prepared dimensions."
@@ -129,7 +123,7 @@ class MMH3H3LatentUpscalePrepare(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3LatentUpscalePrepare",
             display_name="MMH3 H3 Latent Upscale Prepare",
-            category=CATEGORY,
+            category=CATEGORY + "/Refine",
             description=(
                 "F07 packet/provenance/geometry boundary for a replaceable learned video-latent upscaler. "
                 "Returns the original audio latent unchanged and exact aligned target dimensions."
@@ -198,7 +192,7 @@ class MMH3H3LatentUpscaleTarget(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3LatentUpscaleTarget",
             display_name="MMH3 H3 Latent Upscale Refine Target",
-            category=CATEGORY,
+            category=CATEGORY + "/Refine",
             description=(
                 "Build a strict joint H3 refine target from upscaled video and source audio. "
                 "Native nested masks denoise video and lock audio."
@@ -219,93 +213,13 @@ class MMH3H3LatentUpscaleTarget(io.ComfyNode):
         )
 
 
-class MMH3H3DecodedUpscalePrepare(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MMH3H3DecodedUpscalePrepare",
-            display_name="MMH3 H3 Decoded Upscale Prepare",
-            category=CATEGORY,
-            description=(
-                "F07 decoded-video entry path. Normalizes primary packet AV to the H3 grid, VAE-encodes it, "
-                "preserves the audio latent and returns aligned learned-upscale geometry with vae_encoded provenance."
-            ),
-            inputs=[
-                MMH3.Input("packet"),
-                io.Vae.Input("video_vae"),
-                io.Vae.Input("audio_vae"),
-                io.Combo.Input("missing_audio_policy", options=["error", "silence"], default="error"),
-                io.Combo.Input("geometry_mode", options=list(UPSCALE_GEOMETRY_MODES), default="target_megapixels"),
-                io.Float.Input("scale", default=2.0, min=1.0, max=4.0, step=0.05),
-                io.Int.Input("target_width", default=0, min=0, max=4096, step=32, advanced=True),
-                io.Int.Input("target_height", default=0, min=0, max=4096, step=32, advanced=True),
-                io.Float.Input("target_megapixels", default=2.1, min=0.1, max=8.0, step=0.1),
-                io.Int.Input("align", default=32, min=32, max=512, step=32, advanced=True),
-                io.Boolean.Input("enable_chunking", default=True, advanced=True),
-            ],
-            outputs=[
-                MMH3.Output("packet"),
-                io.Latent.Output("video_latent"),
-                io.Latent.Output("audio_latent"),
-                io.Int.Output("target_width"),
-                io.Int.Output("target_height"),
-                io.Int.Output("frames"),
-                io.String.Output("source_resource_id"),
-                io.String.Output("summary"),
-                io.String.Output("process_info_json"),
-            ],
-        )
-
-    @classmethod
-    def execute(
-        cls,
-        packet,
-        video_vae,
-        audio_vae,
-        missing_audio_policy: str,
-        geometry_mode: str,
-        scale: float,
-        target_width: int,
-        target_height: int,
-        target_megapixels: float,
-        align: int,
-        enable_chunking: bool,
-    ) -> io.NodeOutput:
-        prepared = prepare_decoded_packet_latent_upscale(
-            _packet(packet),
-            video_vae=video_vae,
-            audio_vae=audio_vae,
-            missing_audio_policy=missing_audio_policy,
-            geometry_mode=geometry_mode,
-            scale=float(scale),
-            target_width=int(target_width),
-            target_height=int(target_height),
-            target_megapixels=float(target_megapixels),
-            align=int(align),
-            enable_chunking=bool(enable_chunking),
-        )
-        report = prepared.plan.to_dict()
-        report["source_adapter"] = deep_copy_json(prepared.source_adapter)
-        return io.NodeOutput(
-            prepared.packet,
-            prepared.video_latent,
-            prepared.audio_latent,
-            prepared.plan.target_width,
-            prepared.plan.target_height,
-            prepared.plan.frames,
-            prepared.source_resource_id,
-            prepared.plan.summary() + " · source=decoded/vae_encoded",
-            json.dumps(report, ensure_ascii=False, indent=2),
-        )
-
-
 class MMH3H3UpscaleRefineSampling(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MMH3H3UpscaleRefineSampling",
             display_name="MMH3 H3 Upscale Refine Sampling",
-            category=CATEGORY,
+            category=CATEGORY + "/Refine",
             description=(
                 "Derive the HR second-pass sampler from the source MMH3 packet. Inherits task family, "
                 "sampler/scheduler and AV shifts. Steps inherit the source unless explicitly overridden. "
@@ -364,7 +278,7 @@ class MMH3H3LatentUpscaleReport(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3LatentUpscaleReport",
             display_name="MMH3 H3 Latent Upscale Report",
-            category=CATEGORY,
+            category=CATEGORY + "/Refine",
             description=(
                 "Merge F07 geometry, source-LoRA and process-LoRA facts into the atomic pack diagnostics "
                 "and exact applied model stack, with optional validated spatial tile plan/run reports. "
@@ -485,69 +399,13 @@ class MMH3H3LatentUpscaleReport(io.ComfyNode):
         )
 
 
-class MMH3H3ExternalTileFinalize(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MMH3H3ExternalTileFinalize",
-            display_name="MMH3 H3 External Tile Finalize",
-            category=CATEGORY,
-            description=(
-                "Encode an IMAGE-only external tile result through the supplied VideoVAE, recombine exact source "
-                "audio and emit derived provenance. Does not sample or decode."
-            ),
-            inputs=[
-                io.Image.Input("video"),
-                io.Vae.Input("video_vae"),
-                io.Latent.Input("source_audio_latent"),
-                io.String.Input("preflight_info_json", multiline=True),
-                io.Combo.Input("overlap_mode", options=list(TILE_BACKEND_OVERLAP_MODES), default="Context Only Overlap"),
-                io.String.Input("backend_settings_json", default="{}", multiline=True, advanced=True),
-            ],
-            outputs=[
-                io.Latent.Output("latent"),
-                io.String.Output("finalize_report_json"),
-                io.String.Output("summary"),
-            ],
-        )
-
-    @classmethod
-    def execute(
-        cls,
-        video,
-        video_vae,
-        source_audio_latent,
-        preflight_info_json: str,
-        overlap_mode: str,
-        backend_settings_json: str,
-    ) -> io.NodeOutput:
-        settings = _parse_object(backend_settings_json or "{}", "backend_settings_json")
-        preflight_info = _parse_object(preflight_info_json, "preflight_info_json")
-        backend_schema_fingerprint = tile_backend_fingerprint_from_preflight(preflight_info)
-        result = finalize_external_tile_video(
-            video,
-            source_audio_latent,
-            lambda pixels: {"samples": video_vae.encode(pixels)},
-            backend_node_id=TILE_GUIDER_NODE_ID,
-            backend_schema_fingerprint=backend_schema_fingerprint,
-            overlap_mode=overlap_mode,
-            batch_size=1,
-            settings=settings,
-        )
-        return io.NodeOutput(
-            result.latent,
-            json.dumps(result.report, ensure_ascii=False, indent=2),
-            result.summary(),
-        )
-
-
 class MMH3H3NativeTileRefine(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MMH3H3NativeTileRefine",
             display_name="MMH3 H3 Native Tile Refine",
-            category=CATEGORY,
+            category=CATEGORY + "/Refine",
             description=(
                 "Sequentially refine a decoded H3 video in spatial tiles using the supplied Guider/Sampler/Sigmas. "
                 "Every tile carries the complete timeline, video uses an all-one noise mask, source audio uses an "
@@ -829,7 +687,7 @@ class MMH3H3LatentStitchUpscaleTarget(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3LatentStitchUpscaleTarget",
             display_name="MMH3 H3 Latent Stitch Upscale Target",
-            category=f"{CATEGORY}/Internal",
+            category=CATEGORY + "/Advanced", is_dev_only=True,
             description=(
                 "F05 segment-upscale continuation target. Uses the learned-upscaled current video as the HR initializer, "
                 "optionally overwrites its prefix with the exact joint-AV tail of the previous HR sampler output, and "

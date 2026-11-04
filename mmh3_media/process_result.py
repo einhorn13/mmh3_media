@@ -37,7 +37,7 @@ class PackedH3Result:
 
     def summary(self) -> str:
         resources = ", ".join(f"{role}={resource_id}" for role, resource_id in self.resource_ids.items())
-        return f"PACKED Â· {self.operation} Â· mode={self.mode or 'unspecified'} Â· {resources}"
+        return f"PACKED · {self.operation} · mode={self.mode or 'unspecified'} · {resources}"
 
 
 @dataclass(frozen=True)

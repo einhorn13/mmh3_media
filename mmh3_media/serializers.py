@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import struct
 from pathlib import Path
@@ -20,6 +21,9 @@ from .h3 import (
     validate_h3_av_latent,
 )
 from .util import is_jsonable, safe_filename_component
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def infer_kind(payload: Any) -> str:
@@ -90,7 +94,7 @@ def validate_payload_contract(payload: Any, kind: str, *, descriptor: dict[str, 
             raise MMH3ResourceError(f"Unsupported audio channel count: {waveform.shape[1]}")
         try:
             sample_rate = int(payload["sample_rate"])
-        except Exception as e:
+        except (KeyError, TypeError, ValueError) as e:
             raise MMH3ResourceError("AUDIO sample_rate must be an integer") from e
         if sample_rate <= 0:
             raise MMH3ResourceError("AUDIO sample_rate must be positive")
@@ -127,10 +131,11 @@ def _tensor_field_to_safetensors(
     field_layout: dict[str, Any],
     *,
     h3_samples: bool = False,
+    copy_cpu: bool = True,
 ) -> None:
     if isinstance(value, torch.Tensor):
         name = key if key != "samples" else "samples"
-        tensors[name] = value.detach().to(device="cpu").contiguous()
+        tensors[name] = value.detach().to(device="cpu").contiguous() if copy_cpu else value.detach()
         field_layout[key] = {"type": "tensor", "keys": [name]}
         return
     if is_nested_tensor(value):
@@ -143,7 +148,7 @@ def _tensor_field_to_safetensors(
         for name, part in zip(tensor_names, parts):
             if not isinstance(part, torch.Tensor):
                 raise MMH3ResourceError(f"LATENT field {key!r} contains a non-tensor nested part")
-            tensors[name] = part.detach().to(device="cpu").contiguous()
+            tensors[name] = part.detach().to(device="cpu").contiguous() if copy_cpu else part.detach()
             names.append(name)
         field_layout[key] = {"type": "nested", "keys": names}
         return
@@ -166,7 +171,7 @@ def _has_h3_latent_contract(res: dict[str, Any]) -> bool:
     return isinstance(h3, dict) and isinstance(h3.get("latent"), dict)
 
 
-def serialize_latent(payload: dict, path: Path, *, h3: bool = False) -> dict[str, Any]:
+def _latent_parts(payload: dict, *, h3: bool = False, copy_cpu: bool = True):
     if not isinstance(payload, dict) or "samples" not in payload:
         raise MMH3ResourceError("LATENT resource must be a dict containing 'samples'")
     if h3:
@@ -176,7 +181,7 @@ def serialize_latent(payload: dict, path: Path, *, h3: bool = False) -> dict[str
     extras: dict[str, Any] = {}
     for key, value in payload.items():
         if isinstance(value, torch.Tensor) or is_nested_tensor(value):
-            _tensor_field_to_safetensors(key, value, tensors, field_layout, h3_samples=(h3 and key == "samples"))
+            _tensor_field_to_safetensors(key, value, tensors, field_layout, h3_samples=(h3 and key == "samples"), copy_cpu=copy_cpu)
         else:
             if not is_jsonable(value):
                 raise MMH3ResourceError(
@@ -185,9 +190,7 @@ def serialize_latent(payload: dict, path: Path, *, h3: bool = False) -> dict[str
             extras[key] = value
     if not tensors:
         raise MMH3ResourceError("LATENT contains no tensor fields")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    safe_save_file(tensors, str(path))
-    return {
+    result = {
         "serializer": "mmh3.safetensors.latent.v1",
         "media_type": "application/x-safetensors",
         "descriptor_patch": {
@@ -195,6 +198,68 @@ def serialize_latent(payload: dict, path: Path, *, h3: bool = False) -> dict[str
             **({"latent_extras": extras} if extras else {}),
         },
     }
+    return tensors, result
+
+
+def serialize_latent(payload: dict, path: Path, *, h3: bool = False) -> dict[str, Any]:
+    tensors, result = _latent_parts(payload, h3=h3)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    safe_save_file(tensors, str(path))
+    return result
+
+
+def latent_stream_parts(payload: dict, *, h3: bool = False):
+    """Prepare the ordinary latent descriptor without copying tensor storage."""
+    return _latent_parts(payload, h3=h3, copy_cpu=False)
+
+
+_STREAM_DTYPES = {
+    torch.float64: "F64", torch.float32: "F32", torch.float16: "F16", torch.bfloat16: "BF16",
+    torch.int64: "I64", torch.int32: "I32", torch.int16: "I16", torch.int8: "I8",
+    torch.uint8: "U8", torch.bool: "BOOL", torch.complex64: "C64",
+}
+for _name, _code in (("float8_e4m3fn", "F8_E4M3"), ("float8_e5m2", "F8_E5M2"),
+                     ("float8_e4m3fnuz", "F8_E4M3FNUZ"), ("float8_e5m2fnuz", "F8_E5M2FNUZ"),
+                     ("uint16", "U16"), ("uint32", "U32"), ("uint64", "U64")):
+    if hasattr(torch, _name):
+        _STREAM_DTYPES[getattr(torch, _name)] = _code
+
+
+def can_stream_latent(tensors):
+    import sys
+    return sys.byteorder == "little" and all(t.dtype in _STREAM_DTYPES and t.layout == torch.strided for t in tensors.values())
+
+
+def write_latent_stream(tensors, output, *, block_bytes=8 * 1024 * 1024):
+    """Write safetensors to a non-seekable ZIP member in bounded CPU blocks."""
+    header, offset = {}, 0
+    for name, tensor in tensors.items():
+        length = tensor.numel() * tensor.element_size()
+        header[name] = {"dtype": _STREAM_DTYPES[tensor.dtype], "shape": list(tensor.shape),
+                        "data_offsets": [offset, offset + length]}
+        offset += length
+    body = json.dumps(header, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    body += b" " * ((-len(body)) % 8)
+    output.write(struct.pack("<Q", len(body)))
+    output.write(body)
+    def blocks(tensor):
+        if not tensor.numel():
+            return
+        if tensor.numel() * tensor.element_size() <= block_bytes:
+            raw = tensor.detach().to(device="cpu").contiguous().reshape(-1).view(torch.uint8)
+            output.write(memoryview(raw.numpy()))
+            return
+        if tensor.is_contiguous():
+            raw = tensor.detach().view(-1).view(torch.uint8)
+            for block in raw.split(block_bytes):
+                output.write(memoryview(block.to(device="cpu").numpy()))
+            return
+        dimension = next(i for i, size in enumerate(tensor.shape) if size > 1)
+        for part in tensor.unbind(dimension):
+            blocks(part)
+
+    for tensor in tensors.values():
+        blocks(tensor)
 
 
 def _load_owned_tensors(path: Path) -> dict[str, torch.Tensor]:
@@ -236,7 +301,7 @@ def deserialize_latent(path: Path, res: dict[str, Any]) -> dict:
     return out
 
 
-def serialize_image(payload: torch.Tensor, path: Path) -> dict[str, Any]:
+def image_stream_descriptor(payload: torch.Tensor) -> dict[str, Any]:
     if not isinstance(payload, torch.Tensor) or payload.ndim != 4:
         raise MMH3ResourceError(f"IMAGE must be [B,H,W,C], got {getattr(payload, 'shape', None)}")
     if payload.shape[0] != 1:
@@ -245,6 +310,15 @@ def serialize_image(payload: torch.Tensor, path: Path) -> dict[str, Any]:
         )
     if payload.shape[-1] not in (1, 3, 4):
         raise MMH3ResourceError(f"IMAGE channels must be 1, 3, or 4; got {payload.shape[-1]}")
+    return {
+        "serializer": "mmh3.png8.image.v1", "media_type": "image/png",
+        "descriptor_patch": {"shape": list(payload.shape), "encoding": "png8",
+            "note": "Comfy IMAGE tensors are archived as standard 8-bit PNG; latent/mask tensors remain exact safetensors."},
+    }
+
+
+def write_image_stream(payload: torch.Tensor, output) -> None:
+    image_stream_descriptor(payload)
     arr = payload[0].detach().to(device="cpu", dtype=torch.float32).clamp(0.0, 1.0).numpy()
     arr = np.rint(arr * 255.0).astype(np.uint8)
     if arr.shape[-1] == 1:
@@ -252,17 +326,15 @@ def serialize_image(payload: torch.Tensor, path: Path) -> dict[str, Any]:
         mode = "L"
     else:
         mode = "RGBA" if arr.shape[-1] == 4 else "RGB"
+    Image.fromarray(arr, mode=mode).save(output, format="PNG", optimize=False)
+
+
+def serialize_image(payload: torch.Tensor, path: Path) -> dict[str, Any]:
+    result = image_stream_descriptor(payload)
     path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(arr, mode=mode).save(path, format="PNG", optimize=False)
-    return {
-        "serializer": "mmh3.png8.image.v1",
-        "media_type": "image/png",
-        "descriptor_patch": {
-            "shape": list(payload.shape),
-            "encoding": "png8",
-            "note": "Comfy IMAGE tensors are archived as standard 8-bit PNG; latent/mask tensors remain exact safetensors.",
-        },
-    }
+    with path.open("wb") as output:
+        write_image_stream(payload, output)
+    return result
 
 
 def deserialize_image(path: Path) -> torch.Tensor:
@@ -441,8 +513,8 @@ def video_source_path(payload: Any) -> tuple[Path | None, str | None]:
             p = Path(src)
             if p.is_file():
                 return p, p.suffix.lower() or ".mp4"
-    except Exception:
-        pass
+    except Exception:  # Foreign VIDEO implementation; fall back to re-encoding.
+        _LOGGER.debug("VIDEO stream source is unavailable; it will be re-encoded", exc_info=True)
     return None, None
 
 
@@ -470,8 +542,8 @@ def serialize_video(payload: Any, path: Path) -> dict[str, Any]:
             try:
                 value = getattr(payload, method)()
                 metadata[key] = list(value) if isinstance(value, tuple) else value
-            except Exception:
-                pass
+            except Exception:  # Foreign VIDEO implementation; metadata is best effort.
+                _LOGGER.debug("VIDEO %s() failed while serializing", method, exc_info=True)
     return {
         "serializer": "comfy.video.v1",
         "media_type": "video/mp4",
@@ -482,7 +554,7 @@ def serialize_video(payload: Any, path: Path) -> dict[str, Any]:
 def deserialize_video(path: Path):
     try:
         from comfy_api.latest import InputImpl  # type: ignore
-    except Exception as e:
+    except ImportError as e:
         raise MMH3ResourceError("VIDEO extraction requires a current ComfyUI comfy_api.latest runtime") from e
     return InputImpl.VideoFromFile(str(path))
 

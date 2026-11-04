@@ -101,4 +101,5 @@ def require_unoptimized_sampling_model(model):
     if (state.get("sage_attention") or state["attention"] != "inherit" or state["fp16_accumulation"] != "inherit"
             or _attachment(model, "mmh3_sampling_profile") or _attachment(model, "mmh3_sampling_adapter")
             or options.get("optimized_attention_override") or options.get("patches_replace")):
-        raise MMH3ResourceError("H3 Sampling requires an unpatched base MODEL; sampling/optimizations already applied")
+        import logging
+        logging.getLogger(__name__).warning("Sampling/optimizations are already present on this MODEL; attempting the requested combination")

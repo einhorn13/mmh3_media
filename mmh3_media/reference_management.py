@@ -11,6 +11,27 @@ from .resolution import ResolvedReferenceSet, resolve_reference_set
 from .h3_resource_semantics import make_reference_contract, reference_contract
 
 
+def append_reference_order(packet: MMH3Media, kind: str) -> tuple[MMH3Media, int]:
+    """Choose the next position without changing existing per-kind prompt tags.
+
+    Legacy unordered references sort after ordered ones; assign those references
+    explicit positions in their current order before appending a new resource.
+    """
+    import logging
+    references = list(packet.filter_resource_refs(role="reference"))
+    next_order = max((r.order for r in references if r.order is not None), default=-1) + 1
+    unordered = [r for r in references if r.kind == kind and r.order is None]
+    if unordered:
+        logging.getLogger(__name__).warning(
+            "Assigning positions to %d unordered %s reference(s) before adding another; use resource IDs for stable selection.",
+            len(unordered), kind,
+        )
+        for ref in unordered:
+            packet = packet.update_resource(ref.resource_id, order=next_order, record_history=False)
+            next_order += 1
+    return packet, next_order
+
+
 @dataclass(frozen=True)
 class ReferenceConfigurationResult:
     packet: MMH3Media

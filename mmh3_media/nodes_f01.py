@@ -1,0 +1,747 @@
+"""Compact generate, continue, edit and save interfaces; expansions use the ordinary H3 nodes."""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import PurePosixPath
+
+from .errors import MMH3ResourceError
+from .node_support import CATEGORY, MMH3, _packet, folder_paths, io
+from .engine_selection import parse_engine_config, select_asset, select_checkpoint, select_control_checkpoint, warn_model_family
+from .segment_plan import SEGMENT_ACTIONS
+from .h3_fun_model_patch import available_h3_fun_checkpoints
+
+LOGGER = logging.getLogger(__name__)
+
+
+def _selected_profile(profile, family, checkpoint, lora_files, lora_config=""):
+    from .fasth3_v2 import is_fasth3_v2_checkpoint
+    from .sampling_presets import build_sampling_preset, TURBO_4_PROFILE
+    selected = dict(profile) if isinstance(profile, dict) else {"profile": str(profile)}
+    if selected.get("profile") == "Auto":
+        if is_fasth3_v2_checkpoint(checkpoint):
+            selected = {"profile": "FastH3 V2 - 8 steps"}
+        else:
+            from .sampling_presets import resolve_installed_lora
+            from .turbo_loras import turbo_lora_mode
+            recipe = build_sampling_preset(profile=TURBO_4_PROFILE, task_family=family)
+            installed = resolve_installed_lora(recipe.lora_candidates, lora_files) is not None
+            auto_adapter = turbo_lora_mode(lora_config) in {"auto", "extension"}
+            selected = {"profile": "Turbo - 4 steps" if auto_adapter and installed else "Standard - 20 steps"}
+        LOGGER.info("H3 Engine: Auto sampling selected %s", selected["profile"])
+    return selected
+
+
+def _preset_speed(profile):
+    """Optimizations Off follows the preset's own optimizations, skipping backends this ComfyUI lacks."""
+    from importlib.util import find_spec
+    from .sampling_presets import preset_optimizations
+    label = profile.get("profile") if isinstance(profile, dict) else profile
+    speed = preset_optimizations(label)
+    if speed is None:
+        return None
+    import nodes as comfy_nodes
+    available = getattr(comfy_nodes, "NODE_CLASS_MAPPINGS", {})
+    if speed["attention"]["attention"] == "Sol (ComfyUI)" and "BlockSparseAttention" not in available:
+        LOGGER.warning("H3 Engine: %s skips Sol attention; this ComfyUI has no BlockSparseAttention", label)
+        speed["attention"] = "Default"
+    if speed["sage_attention"] != "disabled" and not (
+            {"PathchSageAttentionKJ", "PatchSageAttentionKJ"} & set(available) and find_spec("sageattention")):
+        LOGGER.warning("H3 Engine: %s skips SageAttention; install ComfyUI-KJNodes and sageattention to use it", label)
+        speed["sage_attention"] = "disabled"
+    LOGGER.info("H3 Engine: optimizations follow the %s preset", label)
+    return {"speed": "Custom", **speed}
+
+
+def _dynamic_inputs(name, value):
+    """Encode a V3 DynamicCombo as graph inputs, including nested widgets."""
+    value = dict(value) if isinstance(value, dict) else {name: value}
+    result = {name: value.pop(name)}
+    def add(prefix, items):
+        for key, item in items.items():
+            full = f"{prefix}.{key}"
+            if isinstance(item, dict) and key in item:
+                result[full] = item[key]
+                add(full, {k: v for k, v in item.items() if k != key})
+            else:
+                result[full] = item
+    add(name, value)
+    return result
+
+
+def _build_engine(graph, config, task, *, source_packet=None):
+    """Load models and apply sampling/optimizations for one task.
+
+    Every input is a string or number, so ComfyUI reuses this branch across prompt,
+    seed and media changes. ``source_packet`` inherits recorded LoRAs and is passed
+    only when the source records some, because a packet literal is never cached.
+    """
+    from types import SimpleNamespace
+    from .fasth3_v2 import is_fasth3_v2_checkpoint
+    family = "ref2va" if task == "ref2va" else "fl2va"
+    checkpoint = select_checkpoint(config.get("checkpoint", "Auto"), family, folder_paths.get_filename_list("diffusion_models"))
+    warn_model_family(task, checkpoint)
+    profile = _selected_profile(config.get("profile", "Auto"), family, checkpoint, folder_paths.get_filename_list("loras"), config.get("loras", ""))
+    fast = is_fasth3_v2_checkpoint(checkpoint)
+    model = (graph.node("MMH3FastH3V2Model", checkpoint=checkpoint) if fast
+             else graph.node("UNETLoader", unet_name=checkpoint, weight_dtype="default"))
+    clip = graph.node("CLIPLoader", clip_name=select_asset("text_encoders", config.get("clip_name", "Auto"), ("qwen", "minimax", "h3")),
+                      type="minimax", device="default")
+    video_vae = graph.node("VAELoader", vae_name=select_asset("vae", config.get("video_vae_name", "Auto"), ("minimax", "h3", "video"), ("audio",)))
+    audio_vae = graph.node("VAELoader", vae_name=select_asset("vae", config.get("audio_vae_name", "Auto"), ("minimax", "h3", "audio")))
+    sampling_inputs = dict(model=model.out(0), task_family=family, turbo_loras_json=config.get("loras", ""),
+                           **_dynamic_inputs("profile", profile))
+    if source_packet is not None:
+        sampling_inputs.update(source_packet=source_packet, source_clip=clip.out(0))
+    sampling = graph.node("MMH3H3SamplingPreset", **sampling_inputs)
+    speed = config.get("speed", "Off")
+    speed = speed if isinstance(speed, dict) else {"speed": speed}
+    if speed.get("speed") == "Off":
+        speed = _preset_speed(profile) or speed
+    attention = speed.get("attention", "Default") if speed.get("speed") == "Custom" else "Default"
+    optimization_inputs = dict(model=sampling.out(6), fp16_accumulation=speed.get("fp16_accumulation", "Default"),
+                               sage_attention=speed.get("sage_attention", "disabled"),
+                               sage_allow_compile=speed.get("sage_allow_compile", False))
+    optimization_inputs.update(_dynamic_inputs("attention", attention))
+    optimized = graph.node("MMH3H3ModelOptimizations", **optimization_inputs)
+    # base_model may still be patched (H3 Control); _sample applies the sigma shift last.
+    return SimpleNamespace(family=family, checkpoint=checkpoint, profile=profile, fast=fast,
+                           clip=sampling.out(8) if source_packet is not None else clip.out(0),
+                           video_vae=video_vae.out(0), audio_vae=audio_vae.out(0),
+                           sampling=sampling, optimized=optimized, base_model=optimized.out(0))
+
+
+def _sample(graph, engine, conditioning, seed, latent):
+    model = graph.node("MiniMaxH3SigmaShift", model=engine.base_model, shift_video=engine.sampling.out(2),
+                       shift_audio=engine.sampling.out(3)).out(0)
+    guider = graph.node("BasicGuider", model=model, conditioning=conditioning)
+    noise = graph.node("RandomNoise", noise_seed=seed)
+    sampler = graph.node("KSamplerSelect", sampler_name=engine.sampling.out(4))
+    sigmas = graph.node("MMH3H3Scheduler", model=model, scheduler=engine.sampling.out(5), steps=engine.sampling.out(1), denoise=1.0)
+    return graph.node("SamplerCustomAdvanced", noise=noise.out(0), guider=guider.out(0), sampler=sampler.out(0),
+                      sigmas=sigmas.out(0), latent_image=latent).out(0)
+
+
+def _provenance(engine):
+    """PackH3Result inputs recording how the engine sampled."""
+    return dict(sampling_profile_json=engine.sampling.out(0), applied_loras_json=engine.sampling.out(7),
+                optimization_profile_json=engine.optimized.out(1))
+
+
+def _decode_inputs():
+    from .video_output import trt_decoder_options
+    return [io.Combo.Input("decode_mode", display_name="Video decoder", options=["vae", "draft", "trt"], default="vae",
+                           tooltip="draft previews quickly with TAEH3; re-decode the saved latent later for the final file."),
+            io.Combo.Input("trt_decoder", options=trt_decoder_options(), default="auto"),
+            io.Combo.Input("streaming", options=["auto", "off", "stream"], default="auto")]
+
+
+def _decode_and_pack(graph, engine, *, packet, latent, audio, operation, mode="", status="", info="", settings=None,
+                     options=None, latent_origin="sampler_output", control_info=""):
+    """Decode the sampled AV latent and record a result packet; returns (packet, video) links."""
+    options = options or {}
+    separated = graph.node("MMH3H3AVSeparate", av_latent=latent)
+    decoded = graph.node("MMH3H3DecodeVideo", samples=separated.out(0), vae=engine.video_vae, audio=audio,
+                         decode_mode=options.get("decode_mode", "vae"), trt_decoder=options.get("trt_decoder", "auto"),
+                         streaming=options.get("streaming", "auto"))
+    packed = graph.node("MMH3PackH3Result", packet=packet, latent=latent, video=decoded.out(0), audio=audio,
+                        operation=operation, mode=mode, status=status, process_info_json=info,
+                        generation_settings_json=json.dumps(settings) if settings else "", latent_origin=latent_origin,
+                        control_process_info_json=control_info, **_provenance(engine))
+    return packed.out(0), decoded.out(0)
+
+
+def _generation_settings(packet):
+    settings = packet.manifest.get("extensions", {}).get("minimax_h3", {}).get("generation_settings", {})
+    settings = settings if isinstance(settings, dict) else {}
+    return settings, settings.get("effective_overrides", {}) or {}
+
+
+def _summary(engine, label=""):
+    name = PurePosixPath(engine.checkpoint.replace(chr(92), "/")).name
+    profile = engine.profile["profile"] if isinstance(engine.profile, dict) else engine.profile
+    return " · ".join(part for part in (label, engine.family.upper(), name, profile) if part)
+
+
+def _apply_control(graph, engine, packet, packet_link, width, height, frames):
+    """Patch the engine model with the packet's H3 Control; returns the provenance link or ""."""
+    from .control_contract import get_control_configuration
+    from .control_provider import h3_fun_control_video_required
+    config = get_control_configuration(packet)
+    if config is None or config.strength == 0.0:
+        return ""
+    stored = packet.manifest.get("extensions", {}).get("minimax_h3", {}).get("control_checkpoint", "Auto")
+    inputs = dict(packet=packet_link, model=engine.base_model, vae=engine.video_vae, width=width, height=height,
+                  target_frames=frames, control_checkpoint=select_control_checkpoint(stored, config.effective_algorithm))
+    if h3_fun_control_video_required(config):
+        inputs["control_video"] = graph.node("MMH3ControlVideo", packet=packet_link, usage="control_video",
+                                             resource_id=config.control_video_resource_id, target_fps=24.0).out(0)
+    if config.control_kind == "inpaint":
+        inputs["source_video"] = graph.node("MMH3ControlVideo", packet=packet_link, usage="inpaint_source",
+                                            resource_id=config.inpaint_source_resource_id, target_fps=24.0).out(0)
+        inputs["mask"] = packet.ref(config.mask_resource_id).materialize()
+    control = graph.node("MMH3H3FunControl", **inputs)
+    engine.base_model = control.out(0)
+    return control.out(3)
+
+
+class MMH3H3Engine(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        from .nodes_optimization import MMH3H3SamplingPreset, h3_optimization_inputs
+        profile = MMH3H3SamplingPreset.define_schema().inputs[0]
+        profile.options.insert(0, io.DynamicCombo.Option("Auto", []))
+        return io.Schema(node_id="MMH3H3Engine", display_name="H3 Engine", category=CATEGORY + "/Generate",
+            essentials_category="MMH3", search_aliases=["H3 models", "H3 quality", "H3 sampling"],
+            description="Choose models, sampling, LoRAs and optimizations. Auto selects the task checkpoint and uses Turbo only when its matching LoRA is available.",
+            inputs=[
+                io.Combo.Input("checkpoint", options=["Auto"] + folder_paths.get_filename_list("diffusion_models"), default="Auto", tooltip="Auto follows the task; select any model explicitly to use it with any task."),
+                io.Combo.Input("clip_name", display_name="Text encoder", options=["Auto"] + folder_paths.get_filename_list("text_encoders"), default="Auto"),
+                io.Combo.Input("video_vae_name", display_name="Video VAE", options=["Auto"] + folder_paths.get_filename_list("vae"), default="Auto"),
+                io.Combo.Input("audio_vae_name", display_name="Audio VAE", options=["Auto"] + folder_paths.get_filename_list("vae"), default="Auto"),
+                profile,
+                io.Combo.Input("mode", display_name="LoRA mode", options=["auto", "custom", "extension", "disabled"], default="auto"),
+                io.String.Input("lora_entries_json", default="[]", multiline=True, advanced=True),
+                io.Combo.Input("lora_catalog", options=["None"] + folder_paths.get_filename_list("loras"), default="None", advanced=True),
+                io.DynamicCombo.Input("speed", display_name="Optimizations", options=[
+                    io.DynamicCombo.Option("Off", []),
+                    io.DynamicCombo.Option("Custom", h3_optimization_inputs()),
+                ], tooltip="Off uses ComfyUI defaults, or the preset's own optimizations (Einhorn). Custom exposes attention, FP16 and SageAttention options."),
+            ], outputs=[io.String.Output("engine", display_name="Engine")])
+
+    @classmethod
+    def execute(cls, checkpoint, clip_name, video_vae_name, audio_vae_name, profile,
+                mode="auto", lora_entries_json="[]", lora_catalog="None", speed="Off"):
+        from .turbo_loras import build_lora_selection
+        config = {"checkpoint": checkpoint, "clip_name": clip_name, "video_vae_name": video_vae_name,
+                  "audio_vae_name": audio_vae_name, "profile": profile,
+                  "loras": build_lora_selection(mode, lora_entries_json), "speed": speed}
+        return io.NodeOutput(json.dumps(config, ensure_ascii=False, sort_keys=True))
+
+    @classmethod
+    def fingerprint_inputs(cls, **_kwargs):
+        # Auto selection must notice a model or LoRA added since the last run.
+        return {name: sorted(folder_paths.get_filename_list(name))
+                for name in ("diffusion_models", "text_encoders", "vae", "loras")}
+
+
+class MMH3F01Generate(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id="MMH3F01Generate", display_name="H3 Generate", category=CATEGORY + "/Generate",
+            essentials_category="MMH3", search_aliases=["generate video", "text to video", "reference to video"],
+            description="Generate video and an editable MMH3 packet. Video Settings controls format; Engine controls models and quality.",
+            inputs=[MMH3.Input("packet"), io.String.Input("engine", force_input=True),
+                io.DynamicCombo.Input("sound", display_name="Source audio", options=[
+                    io.DynamicCombo.Option("Generate", []),
+                    io.DynamicCombo.Option("Keep source", [
+                        io.Combo.Input("audio_fit", display_name="Audio fit", options=["cut", "stretch"], default="cut"),
+                        io.String.Input("audio_source", display_name="Audio source", default="auto", advanced=True),
+                    ]),
+                ]),
+                io.Audio.Input("source_audio", optional=True, tooltip="Optional soundtrack override when Keep source is selected."),
+                io.DynamicCombo.Input("options", display_name="Generation options", options=[
+                    io.DynamicCombo.Option("Default", []),
+                    io.DynamicCombo.Option("Advanced", _decode_inputs() + [
+                        io.Combo.Input("keyframe_fit", options=["crop", "contain", "stretch"], default="crop"),
+                        io.Combo.Input("reference_size", options=["match", "max", "custom"], default="match"),
+                        io.Int.Input("reference_short_edge", default=768, min=32, max=2048, step=32),
+                        io.Combo.Input("video_timing", options=["keep", "full", "follow_timeline"], default="keep"),
+                        io.Float.Input("video_start_seconds", default=-1.0, min=-1.0, max=86400.0, step=0.01),
+                        io.String.Input("prompt_override", default="", multiline=True),
+                    ]),
+                ]),
+            ], outputs=[MMH3.Output("packet"), io.Video.Output("video")], enable_expand=True)
+
+    @classmethod
+    def execute(cls, packet, engine, sound="Generate", source_audio=None, options="Default"):
+        from comfy_execution.graph_utils import GraphBuilder
+        from .reference_sizing import normalize_reference_image_sizing
+        from .video_reference_timeline import apply_video_reference_settings
+        options = options if isinstance(options, dict) else {"options": options}
+        config = parse_engine_config(engine)
+        packet = _packet(packet)
+        task = packet.manifest.get("generation", {}).get("task", "t2va")
+        sound = sound if isinstance(sound, dict) else {"sound": sound}
+        preserve = sound.get("sound") == "Keep source"
+        size_mode, short_edge = normalize_reference_image_sizing(options.get("reference_size", "match"), options.get("reference_short_edge", 768))
+        packet = packet.set_extension_value("minimax_h3", "reference_image_sizing", {"mode": size_mode, "short_edge": short_edge})
+        video_timing, video_start = options.get("video_timing", "keep"), options.get("video_start_seconds", -1.0)
+        if video_timing != "keep" or video_start != -1:
+            packet = apply_video_reference_settings(packet, video_timing, video_start)
+        settings, overrides = _generation_settings(packet)
+        generation = packet.manifest.get("generation", {})
+        width = int(overrides.get("width") or generation.get("width") or 0)
+        height = int(overrides.get("height") or generation.get("height") or 0)
+        if not width or not height:
+            # Without Video Settings follow the frame/reference proportions, as its Auto mode does.
+            from .generation_settings import adapt_h3_canvas, auto_source_geometry
+            source = auto_source_geometry(packet)
+            width, height = adapt_h3_canvas(source["width"], source["height"])
+        frames = int(overrides.get("frames") or generation.get("frames") or 73)
+        graph = GraphBuilder()
+        engine = _build_engine(graph, config, task)
+        if engine.fast and (engine.family == "ref2va" or preserve):
+            LOGGER.warning("FastH3 V2 was designed for text-to-video with generated audio; attempting the requested settings")
+        keyframes = graph.node("MMH3PacketKeyframes", packet=packet, width=width, height=height, fit=options.get("keyframe_fit", "crop"), background=0.0)
+        condition = graph.node("MMH3H3AutoCondition", packet=keyframes.out(0), clip=engine.clip, video_vae=engine.video_vae,
+                               audio_vae=engine.audio_vae, prompt_override=options.get("prompt_override", ""), seed_override=-1,
+                               width_override=width, height_override=height, frames_override=frames)
+        audio_args = dict(packet=condition.out(3), latent=condition.out(1), audio_vae=engine.audio_vae,
+                          preserve_audio=preserve, audio_fit=sound.get("audio_fit", "cut"), audio_source=sound.get("audio_source", "auto"))
+        if source_audio is not None:
+            audio_args["source_audio"] = source_audio
+        protected = graph.node("MMH3H3AudioPreservationPrepare", **audio_args)
+        control = _apply_control(graph, engine, packet, condition.out(3), width, height, frames)
+        sampled = _sample(graph, engine, condition.out(0), condition.out(2), protected.out(0))
+        finished = graph.node("MMH3H3AudioPreservationFinish", packet=protected.out(1), protected_source=protected.out(0),
+                              sampled=sampled, audio_vae=engine.audio_vae)
+        result, video = _decode_and_pack(graph, engine, packet=protected.out(1), latent=finished.out(0), audio=finished.out(1),
+                                         operation="generate", mode=condition.out(4), status=condition.out(5),
+                                         info=condition.out(6), settings=settings, options=options, control_info=control)
+        from .node_support import ui
+        return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(_summary(engine)))
+
+
+class MMH3F01Save(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id="MMH3F01Save", display_name="MMH3 Save Result", category=CATEGORY + "/Generate",
+            essentials_category="MMH3", search_aliases=["save video", "save archive"],
+            description="Save video and/or MMH3 in one node. When both are enabled, the archive reuses the encoded video file.",
+            inputs=[MMH3.Input("packet"), io.Video.Input("video", optional=True, tooltip="Blank uses the packet's primary video."),
+                    io.String.Input("filename_prefix", default="MMH3/Generate"),
+                    io.Boolean.Input("save_video", default=True), io.Boolean.Input("save_archive", default=True),
+                    io.DynamicCombo.Input("options", display_name="Encoding", options=[
+                        io.DynamicCombo.Option("Auto", []), io.DynamicCombo.Option("Custom", [
+                            io.Combo.Input("format", options=["auto", "mp4", "mkv", "webm"], default="auto"),
+                            io.Combo.Input("codec", options=["auto", "h264", "av1"], default="auto"),
+                        ]),
+                    ])],
+            outputs=[MMH3.Output("packet"), io.String.Output("archive_path")],
+            hidden=[io.Hidden.prompt, io.Hidden.extra_pnginfo], is_output_node=True)
+
+    @classmethod
+    def execute(cls, packet, video=None, filename_prefix="MMH3/Generate", save_video=True, save_archive=True, options="Auto"):
+        # Save here rather than expanding: the frontend keeps only the last UI
+        # message per node, so an expansion would replace the video player.
+        from .nodes_delivery import save_video_result
+        from .nodes_packet import save_archive_result
+        options = options if isinstance(options, dict) else {"options": options}
+        result, path, preview = _packet(packet), "", {}
+        if save_video:
+            if video is None:
+                resource = result.get_primary("video")
+                if resource is None:
+                    raise MMH3ResourceError("Connect a video or disable Save video")
+                video = result.ref(resource["id"]).materialize()
+            _, result, shown = save_video_result(video, filename_prefix, options.get("format", "auto"), options.get("codec", "auto"),
+                                                 result, prompt=cls.hidden.prompt, extra_pnginfo=cls.hidden.extra_pnginfo)
+            preview.update(shown.as_dict())
+        if save_archive:
+            result, path, card = save_archive_result(result, filename_prefix)
+            preview.update(card)
+        return io.NodeOutput(result, str(path), ui=preview or None)
+
+
+_DECODED_ACTION = "Continue from video"
+
+
+class MMH3F02Continue(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id="MMH3F02Continue", display_name="H3 Continue", category=CATEGORY + "/Continue",
+            essentials_category="MMH3", search_aliases=["continue video", "extend video", "next segment", "reroll", "new scene"],
+            description="Extend a saved result, reroll an accepted segment, start a new scene or reanchor on an image. "
+                        "Continue from video uses the decoded tail of any packet video. Review H3 Segment accepts the result.",
+            inputs=[MMH3.Input("packet", display_name="Source"), io.String.Input("engine", force_input=True),
+                io.Combo.Input("action", options=list(SEGMENT_ACTIONS) + [_DECODED_ACTION], default="Continue",
+                               tooltip="Continue keeps the exact AV prefix. Reroll accepted needs the chain loader; Reanchor needs an image. "
+                                       "Continue from video re-encodes the decoded tail, for sources without a sampler latent."),
+                io.String.Input("prompts", default="", multiline=True, dynamic_prompts=False,
+                                tooltip="Separate segment prompts with a line containing ---. Blank inherits the saved plan."),
+                io.Int.Input("seed", default=-1, min=-1, max=0xFFFFFFFFFFFFFFFF, tooltip="-1 inherits the saved seed. Change it to try another draft."),
+                io.DynamicCombo.Input("sound", display_name="Audio mode", options=[
+                    io.DynamicCombo.Option("Generate", []),
+                    io.DynamicCombo.Option("Continue source", []),
+                    io.DynamicCombo.Option("New audio", [
+                        io.Combo.Input("new_audio_fit", display_name="New audio fit", options=["cut", "stretch"], default="cut"),
+                        io.String.Input("audio_source", display_name="New audio source", default="auto", advanced=True),
+                        io.Float.Input("new_audio_offset_seconds", display_name="New audio start (s)", default=0.0,
+                                       min=0.0, max=86400.0, step=0.01, advanced=True),
+                    ]),
+                ], tooltip="Continue source reads the next window of the protected source track. New audio places a track at the first new frame."),
+                io.String.Input("target_segment_id", default="", advanced=True, tooltip="Reroll only. Blank selects the last accepted segment."),
+                io.DynamicCombo.Input("options", display_name="Continuation options", options=[
+                    io.DynamicCombo.Option("Default", []),
+                    io.DynamicCombo.Option("Advanced", [
+                        io.Int.Input("context_frames", default=39, min=39, max=3600, step=51,
+                                     tooltip="Exact synchronized boundaries are 39, 90, 141, ... frames."),
+                        io.Combo.Input("task_family", options=["auto", "fl2va", "ref2va"], default="auto",
+                                       tooltip="Future conditioning. Auto follows the source task."),
+                        io.Combo.Input("video_timing", options=["keep", "full", "follow_timeline"], default="keep"),
+                        io.Float.Input("video_start_seconds", default=-1.0, min=-1.0, max=86400.0, step=0.01),
+                        io.Combo.Input("missing_audio", options=["error", "silence"], default="error",
+                                       tooltip="Continue from video: allow a source without enough sound."),
+                    ] + _decode_inputs()),
+                ]),
+                MMH3.Input("chain_packet", optional=True, tooltip="Reroll only: latest accepted chain. Source must be the target's parent."),
+                io.Image.Input("reanchor_image", optional=True, tooltip="Reanchor only: first frame of a fresh scene."),
+                io.Image.Input("last_frame", display_name="End frame", optional=True, tooltip="Optional endpoint for a latent continuation."),
+                io.Audio.Input("new_audio", optional=True, tooltip="New audio mode: the track to introduce."),
+            ], outputs=[MMH3.Output("packet"), io.Video.Output("video")], enable_expand=True)
+
+    @classmethod
+    def execute(cls, packet, engine, action="Continue", prompts="", seed=-1, sound="Generate", target_segment_id="",
+                options="Default", chain_packet=None, reanchor_image=None, last_frame=None, new_audio=None):
+        from comfy_execution.graph_utils import GraphBuilder
+        from .lora_provenance import get_generation_loras
+        from .node_support import ui
+        from .video_reference_timeline import apply_video_reference_settings
+        options = options if isinstance(options, dict) else {"options": options}
+        sound = sound if isinstance(sound, dict) else {"sound": sound}
+        config = parse_engine_config(engine)
+        source = _packet(packet)
+        video_timing, video_start = options.get("video_timing", "keep"), options.get("video_start_seconds", -1.0)
+        if video_timing != "keep" or video_start != -1:
+            source = apply_video_reference_settings(source, video_timing, video_start)
+        generation = source.manifest.get("generation", {})
+        settings, overrides = _generation_settings(source)
+        # Zero keeps the source canvas, as Video Settings · Source does.
+        width, height = int(overrides.get("width") or 0), int(overrides.get("height") or 0)
+        frames = int(overrides.get("frames") or generation.get("frames") or 124)
+        family = options.get("task_family", "auto")
+        task = (generation.get("task") if family == "auto" else family) or "fl2va"
+        recorded = get_generation_loras(source)
+        if recorded is None:
+            LOGGER.warning("H3 Continue: the source does not record its LoRAs; using the H3 Engine selection only")
+        graph = GraphBuilder()
+        engine_graph = _build_engine(graph, config, task, source_packet=source if recorded else None)
+        clip, video_vae, audio_vae = engine_graph.clip, engine_graph.video_vae, engine_graph.audio_vae
+        audio_mode = sound.get("sound", "Generate")
+        if action == _DECODED_ACTION:
+            tail = graph.node("MMH3H3DecodedContinuation", packet=source, video_vae=video_vae, audio_vae=audio_vae,
+                              target_frames=frames, prefix_frames=int(options.get("context_frames", 39)),
+                              missing_audio_policy=options.get("missing_audio", "error"),
+                              width=width, height=height, audio_feather_frames=0)
+            condition = graph.node("MMH3H3AutoCondition", packet=tail.out(0), clip=clip, video_vae=video_vae, audio_vae=audio_vae,
+                                   prompt_override=prompts.strip(), seed_override=int(seed), width_override=width,
+                                   height_override=height, frames_override=frames)
+            positive, seed_link, outputs = condition.out(0), condition.out(2), [condition.out(i) for i in (4, 5, 6)]
+            controlled = (source, condition.out(3), frames)
+            prepared = graph.node("MMH3H3AudioPreservationPrepare", packet=condition.out(3), latent=tail.out(1),
+                                  audio_vae=audio_vae, preserve_audio=False,
+                                  audio_fit="cut", audio_source="auto")
+            operation, summary = "decoded_continuation", "Continue from video"
+            if last_frame is not None or audio_mode != "Generate":
+                LOGGER.warning("H3 Continue: end frame and audio modes apply to latent continuations only")
+        else:
+            from .segment_plan import prepare_segment
+            plan = prepare_segment(source, action=action, prompts=prompts, seed=seed, frames=frames,
+                                   context_frames=int(options.get("context_frames", 39)),
+                                   chain_packet=_packet(chain_packet) if chain_packet is not None else None,
+                                   target_segment_id=target_segment_id, reanchor_image=reanchor_image)
+            generated = plan.info["timing"]["generated_frames"]
+            common = dict(packet=plan.packet, prompt_override="", seed_override=-1, clip=clip, video_vae=video_vae,
+                          audio_vae=audio_vae, width_override=width, height_override=height, frames_override=generated)
+            operation, summary = plan.info["operation"], plan.summary
+            if operation == "continuation":
+                handover = graph.node("MMH3H3ContinuationHandover", packet=plan.packet, target_frames=generated,
+                                      video_handover_frames=plan.info["timing"]["context_frames"],
+                                      audio_handover_frames=0, audio_feather_frames=0, target_width=width, target_height=height)
+                condition = graph.node("MMH3H3ContinuationCondition", **common, task_family=engine_graph.family,
+                                       handover_info_json=handover.out(3))
+                positive, seed_link, outputs = condition.out(0), condition.out(1), [condition.out(i) for i in (3, 4, 5)]
+                controlled = (plan.packet, condition.out(2), generated)
+                if last_frame is not None:
+                    positive = graph.node("MMH3H3ContinuationGuide", positive=positive, latent=handover.out(1),
+                                          video_vae=video_vae, last_frame=last_frame).out(0)
+                audio_args = dict(packet=condition.out(2), latent=handover.out(1), audio_vae=audio_vae,
+                                  handover_info_json=handover.out(3), audio_mode=audio_mode,
+                                  new_audio_fit=sound.get("new_audio_fit", "cut"), audio_source=sound.get("audio_source", "auto"),
+                                  new_audio_offset_seconds=sound.get("new_audio_offset_seconds", 0.0))
+                if new_audio is not None:
+                    audio_args["new_audio"] = new_audio
+                prepared = graph.node("MMH3H3AudioContinuationPrepare", **audio_args)
+            else:
+                if audio_mode != "Generate" or last_frame is not None:
+                    LOGGER.warning("H3 Continue: %s starts a fresh timeline; end frame and audio modes apply to continuations", action)
+                condition = graph.node("MMH3H3AutoCondition", **common)
+                positive, seed_link, outputs = condition.out(0), condition.out(2), [condition.out(i) for i in (4, 5, 6)]
+                controlled = (plan.packet, condition.out(3), generated)
+                prepared = graph.node("MMH3H3AudioPreservationPrepare", packet=condition.out(3), latent=condition.out(1),
+                                      audio_vae=audio_vae, preserve_audio=False,
+                                  audio_fit="cut", audio_source="auto")
+        control_packet, control_link, control_frames = controlled
+        control_width, control_height = width, height
+        if not control_width or not control_height:
+            # H3 Fun Control needs the explicit canvas that Video Settings · Source would choose.
+            from .generation_settings import build_generation_settings
+            from .inspection import inspect_packet
+            canvas = build_generation_settings(inspect_packet(source).get("geometry"), geometry_mode="source")
+            control_width, control_height = canvas.width_override, canvas.height_override
+        control = _apply_control(graph, engine_graph, control_packet, control_link, control_width, control_height, control_frames)
+        sampled = _sample(graph, engine_graph, positive, seed_link, prepared.out(0))
+        finished = graph.node("MMH3H3AudioPreservationFinish", packet=prepared.out(1), protected_source=prepared.out(0),
+                              sampled=sampled, audio_vae=audio_vae)
+        mode, status, info = outputs
+        result, video = _decode_and_pack(graph, engine_graph, packet=prepared.out(1), latent=finished.out(0), audio=finished.out(1),
+                                         operation=operation, mode=mode, status=status, info=info, settings=settings, options=options,
+                                         control_info=control)
+        return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(_summary(engine_graph, summary)))
+
+
+class MMH3H3Edit(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id="MMH3H3Edit", display_name="H3 Edit", category=CATEGORY + "/Edit",
+            essentials_category="MMH3", search_aliases=["edit video", "edit audio", "bridge clips", "regenerate area"],
+            description="Regenerate the picture, the sound or a masked area of a saved result, or generate a bridge between two clips. "
+                        "Protected parts are restored exactly after sampling.",
+            inputs=[MMH3.Input("packet", display_name="Source A"), io.String.Input("engine", force_input=True),
+                io.DynamicCombo.Input("mode", display_name="Edit", options=[
+                    io.DynamicCombo.Option("Video and audio", [
+                        io.Combo.Input("video_policy", options=["mask", "all", "preserve"], default="all",
+                                       tooltip="all regenerates the picture; mask only the connected video mask; preserve keeps it."),
+                        io.Boolean.Input("preserve_audio", display_name="Keep source audio", default=True),
+                        io.Combo.Input("audio_policy", options=["preserve", "all", "intervals", "follow_video"], default="preserve",
+                                       advanced=True, tooltip="Used when Keep source audio is off."),
+                        io.String.Input("audio_intervals_json", default="[]", multiline=True, advanced=True),
+                        io.Combo.Input("delivery_policy", display_name="Delivery audio", options=["original_when_preserved", "decoded_latent"],
+                                       default="original_when_preserved", advanced=True),
+                        io.Combo.Input("audio_fit", options=["cut", "stretch"], default="cut", advanced=True),
+                        io.String.Input("audio_source", default="auto", advanced=True),
+                    ]),
+                    io.DynamicCombo.Option("Bridge two clips", [
+                        io.Int.Input("context_a", default=39, min=1, max=1000),
+                        io.Int.Input("context_b", default=39, min=1, max=1000),
+                        io.Int.Input("gap_frames", default=46, min=1, max=3600),
+                        io.Combo.Input("missing_audio", options=["error", "silence", "generate"], default="error"),
+                    ]),
+                ]),
+                io.String.Input("prompt", default="", multiline=True, dynamic_prompts=False,
+                                tooltip="Describe the edited result. Blank keeps the source prompt."),
+                io.Int.Input("seed", default=-1, min=-1, max=0xFFFFFFFFFFFFFFFF, tooltip="-1 keeps the source seed."),
+                io.DynamicCombo.Input("options", display_name="Decoding", options=[
+                    io.DynamicCombo.Option("Default", []), io.DynamicCombo.Option("Advanced", _decode_inputs())]),
+                io.Mask.Input("video_mask", optional=True, tooltip="Area to regenerate with video policy mask."),
+                MMH3.Input("packet_b", display_name="Source B", optional=True, tooltip="Bridge two clips: the clip after the bridge."),
+            ], outputs=[MMH3.Output("packet"), io.Video.Output("video")], enable_expand=True)
+
+    @classmethod
+    def execute(cls, packet, engine, mode="Video and audio", prompt="", seed=-1, options="Default", video_mask=None, packet_b=None):
+        from comfy_execution.graph_utils import GraphBuilder
+        from .node_support import ui
+        mode = mode if isinstance(mode, dict) else {"mode": mode}
+        options = options if isinstance(options, dict) else {"options": options}
+        config = parse_engine_config(engine)
+        source = _packet(packet)
+        graph = GraphBuilder()
+        engine_graph = _build_engine(graph, config, source.manifest.get("generation", {}).get("task", "t2va"))
+        video_vae, audio_vae = engine_graph.video_vae, engine_graph.audio_vae
+        bridge = mode.get("mode") == "Bridge two clips"
+        if bridge:
+            if packet_b is None:
+                raise MMH3ResourceError("Bridge two clips needs Source B")
+            prepared = graph.node("MMH3TwoClipAVBridge", packet_a=source, packet_b=_packet(packet_b), video_vae=video_vae,
+                                  audio_vae=audio_vae, context_a=mode.get("context_a", 39), context_b=mode.get("context_b", 39),
+                                  gap_frames=mode.get("gap_frames", 46), missing_audio=mode.get("missing_audio", "error"))
+            geometry = dict(width_override=prepared.out(4), height_override=prepared.out(5), frames_override=prepared.out(3))
+        else:
+            if packet_b is not None:
+                LOGGER.warning("H3 Edit: Source B is used only by Bridge two clips")
+            unpack = graph.node("MMH3Unpack", packet=source)
+            policy = dict(packet=source, latent=unpack.out(0), video_policy=mode.get("video_policy", "all"),
+                          audio_policy=mode.get("audio_policy", "preserve"), audio_intervals_json=mode.get("audio_intervals_json", "[]"),
+                          preserve_audio=mode.get("preserve_audio", True))
+            if video_mask is not None:
+                policy["video_mask"] = video_mask
+            prepared = graph.node("MMH3AVEditPolicy", **policy)
+            geometry = dict(width_override=unpack.out(12), height_override=unpack.out(13), frames_override=unpack.out(14))
+        condition = graph.node("MMH3H3AutoCondition", packet=prepared.out(0), clip=engine_graph.clip, video_vae=video_vae,
+                               audio_vae=audio_vae, prompt_override=prompt.strip(), seed_override=int(seed), **geometry)
+        sampled = _sample(graph, engine_graph, condition.out(0), condition.out(2), prepared.out(1))
+        restored = graph.node("MMH3AVProtectionRestore", protected_source=prepared.out(1), sampled=sampled)
+        separated = graph.node("MMH3H3AVSeparate", av_latent=restored.out(0))
+        audio = graph.node("VAEDecodeAudio", samples=separated.out(1), vae=audio_vae).out(0)
+        result_packet = prepared.out(0)
+        if not bridge:
+            delivered = graph.node("MMH3AVEditAudio", packet=prepared.out(0), decoded_audio=audio,
+                                   delivery_policy=mode.get("delivery_policy", "original_when_preserved"),
+                                   audio_fit=mode.get("audio_fit", "cut"), audio_source=mode.get("audio_source", "auto"))
+            audio, result_packet = delivered.out(0), delivered.out(1)
+        result, video = _decode_and_pack(graph, engine_graph, packet=result_packet, latent=restored.out(0), audio=audio,
+                                         operation="two_clip_av_bridge" if bridge else "independent_av_edit",
+                                         info=prepared.out(2), options=options, latent_origin="derived")
+        if bridge:
+            # Deliver only the generated middle; the packet keeps the full bridged timeline.
+            video = graph.node("MMH3BridgeMiddle", video=video, bridge_info_json=prepared.out(2)).out(0)
+        label = "Bridge" if bridge else "Edit"
+        return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(_summary(engine_graph, label)))
+
+
+class MMH3H3Control(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        def window():
+            return [io.Float.Input("start_percent", default=0.0, min=0.0, max=1.0, step=0.01, advanced=True),
+                    io.Float.Input("end_percent", default=1.0, min=0.0, max=1.0, step=0.01, advanced=True),
+                    io.Combo.Input("temporal_policy", options=["strict", "trim", "pad_hold_last"], default="trim", advanced=True,
+                                   tooltip="trim shortens a longer control video; pad_hold_last repeats its last frame; strict requires an exact length.")]
+        return io.Schema(node_id="MMH3H3Control", display_name="H3 Control", category=CATEGORY + "/Control",
+            essentials_category="MMH3", search_aliases=["controlnet", "pose control", "depth control", "inpaint"],
+            description="Guide the next Generate, Continue or Refine with a pose/depth/edge video, or regenerate a masked area. "
+                        "Connect a preprocessed control video; the packet keeps it with the result.",
+            inputs=[MMH3.Input("packet"),
+                io.DynamicCombo.Input("mode", display_name="Control", options=[
+                    io.DynamicCombo.Option("Structure", [
+                        io.Combo.Input("control_kind", display_name="Type", options=["pose", "depth", "canny", "hed", "mlsd"], default="pose",
+                                       tooltip="Must match how the control video was made (e.g. a DWPose or depth preprocessor)."),
+                        io.Float.Input("strength", default=1.0, min=0.0, max=10.0, step=0.05)] + window()),
+                    io.DynamicCombo.Option("Inpaint", [
+                        io.Float.Input("strength", default=1.0, min=0.0, max=10.0, step=0.05)] + window()),
+                    io.DynamicCombo.Option("Off", []),
+                ], tooltip="Inpaint regenerates the white area of the mask over the packet video. Off removes control from the packet."),
+                io.Combo.Input("control_checkpoint", display_name="Control model", options=["Auto"] + available_h3_fun_checkpoints(folder_paths), default="Auto",
+                               advanced=True, tooltip="Auto selects an installed H3 Fun Control checkpoint, preferring INT8 ConvRot."),
+                io.MultiType.Input("control_video", types=[io.Image, io.Video], optional=True,
+                                   tooltip="Structure: preprocessed control frames. Inpaint: optional pose guidance."),
+                io.Mask.Input("mask", optional=True, tooltip="Inpaint: white = regenerate."),
+                io.MultiType.Input("source_video", types=[io.Image, io.Video], optional=True,
+                                   tooltip="Inpaint: video to edit. Blank uses the packet's video."),
+            ], outputs=[MMH3.Output("packet")])
+
+    @classmethod
+    def execute(cls, packet, mode="Structure", control_checkpoint="Auto", control_video=None, mask=None, source_video=None):
+        from .control_contract import build_control_configuration, set_control_configuration
+        from .h3_resource_semantics import find_control_resource, make_control_resource_contract
+        from .node_support import ui
+        mode = mode if isinstance(mode, dict) else {"mode": mode}
+        value = _packet(packet)
+        selected = mode.get("mode", "Structure")
+        if selected == "Off":
+            return io.NodeOutput(value.set_extension_value("mmh3_media", "control", None), ui=ui.PreviewText("Control off"))
+        checkpoint = select_control_checkpoint(control_checkpoint)
+        algorithm = "fun_controlnet_union_bf16" if "bf16" in checkpoint.lower() else "fun_controlnet_union_int8_convrot"
+        inpaint = selected == "Inpaint"
+        kind = "inpaint" if inpaint else mode.get("control_kind", "pose")
+        ids = {}
+        if control_video is not None:
+            value, ids["control_video_resource_id"] = _put_control(value, _as_video(control_video), "control_video", "pose" if inpaint else kind)
+        elif not inpaint:
+            existing = find_control_resource(value, "control_video")
+            if existing is None:
+                raise MMH3ResourceError("Connect a control video for Structure control")
+            ids["control_video_resource_id"] = existing["id"]
+        if inpaint:
+            if mask is None:
+                raise MMH3ResourceError("Inpaint control needs a mask (white = regenerate)")
+            if source_video is None:
+                resource = value.get_primary("video")
+                if resource is None:
+                    raise MMH3ResourceError("Inpaint control needs a source video or a packet with a video")
+                source_video = value.ref(resource["id"]).materialize()
+            value, ids["inpaint_source_resource_id"] = _put_control(value, _as_video(source_video), "inpaint_source")
+            value, ids["mask_resource_id"] = value.put_with_id(mask, kind="mask", role="control", name="Inpaint mask",
+                tags=["inpaint-mask", "white-regenerate"], descriptor={"tensor": {"shape": list(mask.shape), "dtype": str(mask.dtype)}},
+                extensions={"minimax_h3": {"control": make_control_resource_contract(usage="mask")}}, record_history=False)
+        references = bool(value.filter_resource_refs(role="reference"))
+        config = build_control_configuration(
+            requested_algorithm=algorithm, control_kind=kind, strength=mode.get("strength", 1.0),
+            start_percent=mode.get("start_percent", 0.0), end_percent=mode.get("end_percent", 1.0),
+            temporal_policy=mode.get("temporal_policy", "trim"), reference_composition=references and not inpaint,
+            preprocessor_name="" if inpaint and "control_video_resource_id" not in ids else f"external_{'pose' if inpaint else kind}",
+            **ids)
+        value = set_control_configuration(value, config).set_extension_value("minimax_h3", "control_checkpoint", checkpoint)
+        summary = f"{kind} control · strength {config.strength:g} · {PurePosixPath(checkpoint.replace(chr(92), '/')).name}"
+        return io.NodeOutput(value, ui=ui.PreviewText(summary))
+
+
+def _as_video(value):
+    """IMAGE frames become a 24 fps VIDEO resource; VIDEO passes through."""
+    if hasattr(value, "get_components"):
+        return value
+    from fractions import Fraction
+    from .node_support import InputImpl, Types
+    return InputImpl.VideoFromComponents(Types.VideoComponents(images=value, audio=None, frame_rate=Fraction(24, 1)))
+
+
+def _put_control(packet, video, usage, control_kind=None):
+    from .h3_resource_semantics import make_control_resource_contract
+    from .node_support import describe_media_payload
+    from .resource_model import descriptor_from_media_metadata
+    return packet.put_with_id(video, kind="video", role="control" if usage == "control_video" else "context",
+        name=f"{control_kind or usage} control video" if usage == "control_video" else "Inpaint source video",
+        tags=[usage.replace("_", "-")], descriptor=descriptor_from_media_metadata("video", describe_media_payload(video, "video")),
+        extensions={"minimax_h3": {"control": make_control_resource_contract(usage=usage, control_kind=control_kind)}},
+        record_history=False)
+
+
+class MMH3H3Redecode(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        from .video_output import trt_decoder_options
+        return io.Schema(node_id="MMH3H3Redecode", display_name="H3 Re-decode Latent", category=CATEGORY + "/Generate",
+            essentials_category="MMH3", search_aliases=["final decode", "decode without resampling"],
+            description="Re-decode a saved H3 latent without running the sampler again. Existing packet audio is reused.",
+            inputs=[MMH3.Input("packet"),
+                    io.Combo.Input("video_vae_name", display_name="Video VAE", options=["Auto"] + folder_paths.get_filename_list("vae"), default="Auto"),
+                    io.Combo.Input("decode_mode", display_name="Video decoder", options=["vae", "draft", "trt"], default="vae"),
+                    io.Combo.Input("trt_decoder", options=trt_decoder_options(), default="auto", advanced=True),
+                    io.Combo.Input("streaming", options=["auto", "off", "stream"], default="auto", advanced=True),
+                    io.Audio.Input("audio", optional=True)],
+            outputs=[MMH3.Output("packet"), io.Video.Output("video")], enable_expand=True)
+
+    @classmethod
+    def execute(cls, packet, video_vae_name="Auto", decode_mode="vae", trt_decoder="auto", streaming="auto", audio=None):
+        from comfy_execution.graph_utils import GraphBuilder
+        value = _packet(packet)
+        latent = value.get_primary("latent")
+        if latent is None:
+            raise MMH3ResourceError("No latent found in the packet; save a generated packet with its latent first")
+        audio_resource = value.get_primary("audio")
+        if audio is None and audio_resource is not None:
+            audio = value.ref(audio_resource["id"]).materialize()
+        graph = GraphBuilder()
+        separated = graph.node("MMH3H3AVSeparate", av_latent=value.ref(latent["id"]).materialize())
+        vae_name = select_asset("vae", video_vae_name, ("minimax", "h3", "video"), ("audio",))
+        vae = graph.node("VAELoader", vae_name=vae_name)
+        if audio is None:
+            audio_name = select_asset("vae", "Auto", ("minimax", "h3", "audio"))
+            audio_vae = graph.node("VAELoader", vae_name=audio_name)
+            audio = graph.node("VAEDecodeAudio", samples=separated.out(1), vae=audio_vae.out(0)).out(0)
+        decoded = graph.node("MMH3H3DecodeVideo", samples=separated.out(0), vae=vae.out(0), audio=audio,
+                             decode_mode=decode_mode, trt_decoder=trt_decoder, streaming=streaming)
+        packed = graph.node("MMH3PackH3Result", packet=value, video=decoded.out(0), audio=audio,
+                            operation="redecode", mode=decode_mode, status="Decoded existing latent without sampling",
+                            process_info_json="{}", latent_origin="sampler_output")
+        return io.NodeOutput(packed.out(0), decoded.out(0), expand=graph.finalize())
+
+
+class MMH3H3CacheSettings(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id="MMH3H3CacheSettings", display_name="H3 Conditioning Cache", category=CATEGORY + "/Advanced",
+            description="Optional process-wide memory cache budget. Connect before Generate. Zero disables it; reducing the budget evicts old entries.",
+            inputs=[MMH3.Input("packet"), io.Int.Input("memory_mb", default=256, min=0, max=65536),
+                    io.Int.Input("entries", default=4, min=0, max=1024)],
+            outputs=[MMH3.Output("packet"), io.String.Output("cache_info")], has_intermediate_output=True)
+
+    @classmethod
+    def fingerprint_inputs(cls, **_kwargs):
+        from .conditioning_reuse import conditioning_memory
+        stats = conditioning_memory.stats()
+        return (stats["max_bytes"], stats["max_entries"])
+
+    @classmethod
+    def execute(cls, packet, memory_mb=256, entries=4):
+        from .conditioning_reuse import conditioning_memory
+        from .node_support import ui
+        conditioning_memory.configure(int(memory_mb) * 1024 * 1024, entries)
+        stats = conditioning_memory.stats()
+        # This node runs before Generate, so hits/misses describe earlier runs.
+        summary = (f"Cache before this run: {stats['bytes'] / 1048576:.1f}/{memory_mb} MiB · "
+                   f"{stats['entries']}/{entries} entries · {stats['hits']} hits · {stats['misses']} misses")
+        if stats["last_skip_reason"]:
+            summary += f" · last skip: {stats['last_skip_reason']}"
+        return io.NodeOutput(_packet(packet), json.dumps(stats), ui=ui.PreviewText(summary))

@@ -246,6 +246,14 @@
           }
         },
         {
+          "name": "media_json",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "media_json"
+          }
+        },
+        {
           "name": "first_frame",
           "type": "IMAGE",
           "link": null,
@@ -276,7 +284,8 @@
         0,
         "fixed",
         "F18 Long Video Lipsync",
-        "Interactive native-H3 lipsync diagnostic/shot workflow. Source video is converted to a silent Ref2VA video reference; vocals are the sole Audio 1 and timeline guide."
+        "Interactive native-H3 lipsync diagnostic/shot workflow. Source video is converted to a silent Ref2VA video reference; vocals are the sole Audio 1 and timeline guide.",
+        "[]"
       ]
     },
     {
@@ -1468,25 +1477,28 @@
       ]
     },
     {
-      "id": 30,
-      "type": "MMH3SaveVideo",
-      "title": "Save Video · encode once",
+      "title": "Save result",
       "pos": [
         2370,
         125
       ],
       "size": [
-        380,
-        490
+        400,
+        560
       ],
       "flags": {},
-      "order": 29,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3F01Save"
+      },
+      "order": 29,
+      "id": 30,
+      "type": "MMH3F01Save",
       "inputs": [
         {
-          "name": "video",
-          "type": "VIDEO",
-          "link": 51
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "link": 71
         },
         {
           "name": "filename_prefix",
@@ -1497,48 +1509,52 @@
           }
         },
         {
-          "name": "format",
-          "type": "COMBO",
+          "name": "save_video",
+          "type": "BOOLEAN",
           "link": null,
           "widget": {
-            "name": "format"
+            "name": "save_video"
           }
         },
         {
-          "name": "codec",
-          "type": "COMBO",
+          "name": "save_archive",
+          "type": "BOOLEAN",
           "link": null,
           "widget": {
-            "name": "codec"
+            "name": "save_archive"
           }
         },
         {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "link": 71
+          "name": "options",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "options"
+          }
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 51
         }
       ],
       "outputs": [
         {
-          "name": "video",
-          "type": "VIDEO",
+          "name": "packet",
+          "type": "MMH3_MEDIA",
           "links": []
         },
         {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "links": [
-            61
-          ]
+          "name": "archive_path",
+          "type": "STRING",
+          "links": []
         }
       ],
-      "properties": {
-        "Node name for S&R": "MMH3SaveVideo"
-      },
       "widgets_values": [
-        "video/MMH3_F18_LONG_VIDEO_LIPSYNC",
-        "auto",
-        "auto"
+        "MMH3/MMH3_F18_LONG_VIDEO_LIPSYNC",
+        true,
+        true,
+        "Auto"
       ]
     },
     {
@@ -1703,74 +1719,6 @@
         "",
         "",
         ""
-      ]
-    },
-    {
-      "id": 32,
-      "type": "MMH3Save",
-      "title": "Save MMH3",
-      "pos": [
-        2370,
-        690
-      ],
-      "size": [
-        380,
-        490
-      ],
-      "flags": {},
-      "order": 31,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "link": 61
-        },
-        {
-          "name": "filename_prefix",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "filename_prefix"
-          },
-          "label": "Filename"
-        },
-        {
-          "name": "target",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "target"
-          }
-        },
-        {
-          "name": "overwrite",
-          "type": "BOOLEAN",
-          "link": null,
-          "widget": {
-            "name": "overwrite"
-          }
-        }
-      ],
-      "outputs": [
-        {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "links": []
-        },
-        {
-          "name": "path",
-          "type": "STRING",
-          "links": []
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "MMH3Save"
-      },
-      "widgets_values": [
-        "mmh3/MMH3_F18_LONG_VIDEO_LIPSYNC",
-        "output",
-        false
       ]
     },
     {
@@ -2413,7 +2361,7 @@
       29,
       0,
       30,
-      0,
+      5,
       "VIDEO"
     ],
     [
@@ -2489,14 +2437,6 @@
       "STRING"
     ],
     [
-      61,
-      30,
-      1,
-      32,
-      0,
-      "MMH3_MEDIA"
-    ],
-    [
       63,
       19,
       7,
@@ -2565,7 +2505,7 @@
       31,
       0,
       30,
-      4,
+      0,
       "MMH3_MEDIA"
     ],
     [

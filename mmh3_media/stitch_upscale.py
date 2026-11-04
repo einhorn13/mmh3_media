@@ -6,7 +6,8 @@ import torch
 from .errors import MMH3ResourceError
 from .h3 import make_nested_tensor, nested_parts, validate_h3_av_latent
 from .latent_stitch import inspect_h3_latent_stitch_packets
-from .latent_upscale import build_latent_upscale_refine_sampling, _source_upscale_identity, prepare_packet_latent_upscale
+from .latent_upscale import prepare_packet_latent_upscale
+from .latent_upscale_refine import build_latent_upscale_refine_sampling, _source_upscale_identity
 from .lora_provenance import get_generation_loras
 from .upscale_overrides import parse_upscale_sigmas
 from .upscaler_adapter import UPSCALER_NODE, build_upscaler_inputs

@@ -1,0 +1,26 @@
+[project]
+name = "comfyui-mmh3-media"
+description = "MiniMax H3 video/audio nodes for ComfyUI: MMH3 media packets, continuation, stitching, upscale/refine and long-video automation."
+version = "0.3.0"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+# Runtime dependencies (torch, torchaudio, numpy, Pillow, safetensors, aiohttp, av)
+# are supplied by the host ComfyUI installation; see requirements.txt.
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/einhorn13/mmh3_media"
+"Bug Tracker" = "https://github.com/einhorn13/mmh3_media/issues"
+
+[tool.comfy]
+PublisherId = "einhorn13"
+DisplayName = "MMH3 Media (MiniMax H3)"
+Icon = ""
+includes = []
+
+[tool.pytest.ini_options]
+# Collect only the package tests; local dependency/audit folders contain foreign test files.
+testpaths = ["tests"]
+pythonpath = [".", "tests", "tools"]
+python_files = ["test_*.py"]
+addopts = "-p no:cacheprovider"

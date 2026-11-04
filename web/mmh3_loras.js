@@ -1,6 +1,6 @@
 import { app } from "/scripts/app.js";
 
-const NODE = "MMH3H3TurboLoRAs";
+const NODES = new Set(["MMH3H3TurboLoRAs", "MMH3H3Engine"]);
 let comboId = 0;
 
 function searchableLoRA(names, selected, label, commit) {
@@ -123,7 +123,7 @@ app.registerExtension({
             }
         };
         labels();
-        if (node.comfyClass !== NODE) return;
+        if (!NODES.has(node.comfyClass)) return;
         const widget = name => node.widgets?.find(w => w.name === name);
         const state = widget("lora_entries_json");
         if (!state) return;
@@ -183,6 +183,9 @@ app.registerExtension({
                 if (w.element) w.element.hidden = true;
             }
             rows.replaceChildren();
+            const compact = node.comfyClass === "MMH3H3Engine" && ["auto", "disabled"].includes(mode.value);
+            rows.style.display = compact ? "none" : "grid";
+            add.style.display = compact ? "none" : "block";
             let entries;
             try { entries = read(); }
             catch (error) { status.textContent = error.message; return; }
@@ -225,11 +228,30 @@ app.registerExtension({
                 : mode.value === "disabled" ? "Preset LoRAs disabled. This list is retained."
                 : mode.value === "extension" ? "Adds this ordered list to preset/source LoRAs."
                 : "Replaces preset LoRAs with this ordered list.";
-            status.textContent = hint;
+            let message = hint;
+            if (node.comfyClass === "MMH3H3Engine") {
+                const warnings = [];
+                for (const [key, label] of [["checkpoint", "diffusion model"], ["clip_name", "text encoder"],
+                    ["video_vae_name", "video VAE"], ["audio_vae_name", "audio VAE"]]) {
+                    const field = widget(key);
+                    let values = field?.options?.values ?? [];
+                    if (typeof values === "function") values = values();
+                    if (Array.isArray(values) && values.filter(v => v !== "Auto").length === 0) warnings.push(`No ${label} found`);
+                    else if (field?.value !== "Auto" && Array.isArray(values) && !values.includes(field.value)) warnings.push(`${label} not found`);
+                }
+                const creates = (node.graph?._nodes ?? []).filter(n => n.comfyClass === "MMH3Create");
+                const task = creates.length === 1 ? creates[0].widgets?.find(w => w.name === "task")?.value : null;
+                const model = String(widget("checkpoint")?.value ?? "").toLowerCase();
+                if (task === "References to video" && model.includes("fl2va") && !model.includes("ref2va"))
+                    warnings.push("FL2VA model selected for references — generation is allowed");
+                message = `${widget("profile")?.value ?? "Auto"} · ${widget("speed")?.value ?? "Off"} optimizations · ${hint}`;
+                if (warnings.length) message += `  ⚠ ${warnings.join("; ")}`;
+            }
+            status.textContent = message;
             resize();
             node.graph?.setDirtyCanvas(true, true);
         };
-        let height = 180;
+        let height = node.comfyClass === "MMH3H3Engine" && ["auto", "disabled"].includes(mode.value) ? 60 : 180;
         node.addDOMWidget("mmh3_lora_editor", "LoRA list", root,
             { serialize: false, hideOnZoom: false, getMinHeight: () => height, getMaxHeight: () => height });
         const resize = () => {
@@ -250,7 +272,8 @@ app.registerExtension({
         const removed = node.onRemoved;
         node.onRemoved = function(...args) { observer.disconnect(); return removed?.apply(this, args); };
         add.addEventListener("click", () => edit(items => { items.push({ name: "None", strength: 1 }); }));
-        for (const w of [state, mode]) {
+        for (const w of [state, mode, ...(node.comfyClass === "MMH3H3Engine" ?
+            ["checkpoint", "clip_name", "video_vae_name", "audio_vae_name", "profile", "speed"].map(widget).filter(Boolean) : [])]) {
             if (w._mmh3LoraCallback) continue;
             w._mmh3LoraCallback = true;
             const previous = w.callback;

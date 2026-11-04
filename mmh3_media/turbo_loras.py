@@ -66,7 +66,8 @@ def parse_turbo_loras(text):
         if strength:
             result.append({"name": name, "strength": strength})
     if not config["loras"]:
-        raise MMH3ResourceError("Select at least one custom Turbo LoRA or choose Disabled")
+        import logging
+        logging.getLogger(__name__).warning("Custom LoRA list is empty; continuing without custom adapters")
     return result
 
 

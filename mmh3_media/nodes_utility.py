@@ -42,7 +42,7 @@ class MMH3Compare(io.ComfyNode):
         return io.Schema(
             node_id="MMH3Compare",
             display_name="MMH3 Compare",
-            category=CATEGORY,
+            category=CATEGORY + "/Advanced",
             description="Semantic packet comparison. Preview cache is ignored by default.",
             inputs=[
                 MMH3.Input("packet_a"),
@@ -64,7 +64,7 @@ class MMH3Export(io.ComfyNode):
         return io.Schema(
             node_id="MMH3Export",
             display_name="MMH3 Export",
-            category=CATEGORY,
+            category=CATEGORY + "/Advanced",
             description="Export packet.json and resources into a normal directory tree for interoperability/debugging.",
             inputs=[
                 MMH3.Input("packet"),
@@ -93,7 +93,7 @@ class MMH3Preview(io.ComfyNode):
         return io.Schema(
             node_id="MMH3Preview",
             display_name="MMH3 Preview",
-            category=CATEGORY,
+            category=CATEGORY + "/Advanced",
             description=(
                 "Explicitly reuse or generate a disposable representation of the primary H3 latent. "
                 "Representations live outside resources[] and never become primary/resource semantics."
@@ -135,7 +135,7 @@ class _MMH3GetBase(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id=cls.NODE_ID, display_name=cls.DISPLAY_NAME, category=CATEGORY,
+            node_id=cls.NODE_ID, display_name=cls.DISPLAY_NAME, category=CATEGORY + "/Advanced",
             description=f"Materialize one canonical {cls.KIND.upper()} resource by ID or generic role/order. Empty auxiliary/null selection resolves the explicit primary binding first.",
             inputs=[
                 MMH3.Input("packet"),
@@ -190,7 +190,7 @@ class MMH3GetJSON(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MMH3GetJSON", display_name="MMH3 Get JSON", category=CATEGORY,
+            node_id="MMH3GetJSON", display_name="MMH3 Get JSON", category=CATEGORY + "/Advanced",
             inputs=[
                 MMH3.Input("packet"),
                 io.Combo.Input("role", options=list(CORE_RESOURCE_ROLES), default="auxiliary"),

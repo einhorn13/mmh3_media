@@ -12,13 +12,13 @@ from typing import Any, Callable, Mapping
 
 from .automation_execution import (
     acquire_next_execution_job,
-    build_execution_summary,
     commit_execution_artifact,
     commit_execution_candidate,
     save_execution_ledger,
     load_execution_ledger,
     transition_execution_job,
 )
+from .automation_summary import build_execution_summary
 from .errors import MMH3ResourceError
 from .util import deep_copy_json
 
@@ -387,7 +387,7 @@ def _run_execution_ledger(ledger, workflow_template, *, checkpoint_path, client,
                     "settings_sha256": current["effective_settings_sha256"]}
                 workflow = stamp_submission_workflow(workflow, submission["receipt"])
                 submission["workflow_sha256"] = hashlib.sha256(json.dumps(workflow, sort_keys=True).encode()).hexdigest()
-            except Exception as exc:
+            except Exception as exc:  # Job boundary: every failure is recorded in the ledger.
                 current = transition_execution_job(current, job_id, "fail", error=str(exc), lease_id=lease["lease_id"])
                 save_execution_ledger(current, checkpoint_path)
                 if continue_on_error:

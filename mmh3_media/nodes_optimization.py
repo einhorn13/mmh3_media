@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from .sampling_runtime import sampler_options, scheduler_options, scheduler_sigmas
 
 
@@ -42,7 +43,7 @@ class MMH3H3VDNApply(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3VDNApply",
             display_name="MMH3 VDN-H3 Apply",
-            category=f"{CATEGORY}/Internal",
+            category=CATEGORY + "/Advanced", is_dev_only=True,
             description=(
                 "Fail-closed adapter for Saganaki22/ComfyUI-VDN-H3 ApplyVDNH3. "
                 "Supports FL2VA and Ref2VA packed layouts; validates the external node contract before patching."
@@ -103,7 +104,7 @@ class MMH3H3SLAApply(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3SLAApply",
             display_name="MMH3 H3 SLA Apply (PlagueKind v1.3.6)",
-            category=f"{CATEGORY}/Internal",
+            category=CATEGORY + "/Advanced", is_dev_only=True,
             description=(
                 "Fail-closed F07 adapter for PlagueKind H3SLAAttention v1.3.6. "
                 "Verifies the external schema and the materialized ModelPatcher hooks before sampling."
@@ -191,7 +192,7 @@ class MMH3H3FP16AccumulationPatch(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3FP16AccumulationPatch",
             display_name="MMH3 H3 FP16 Accumulation Patch",
-            category=f"{CATEGORY}/Internal",
+            category=CATEGORY + "/Advanced", is_dev_only=True,
             description="Scope FP16 accumulation to one MODEL sampling lifecycle.",
             inputs=[
                 io.Model.Input("model"),
@@ -230,7 +231,7 @@ class MMH3H3SageAttentionPatch(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="MMH3H3SageAttentionPatch", display_name="H3 SageAttention composition",
-            category=CATEGORY, inputs=[io.Model.Input("model"), io.String.Input("sage_attention"),
+            category=CATEGORY + "/Generate", inputs=[io.Model.Input("model"), io.String.Input("sage_attention"),
                 io.Boolean.Input("allow_compile", default=False),
                 io.Boolean.Input("preserve_strategy", default=True)], outputs=[io.Model.Output("model")])
 
@@ -249,7 +250,7 @@ class MMH3H3OptimizationRecord(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MMH3H3OptimizationRecord", category=f"{CATEGORY}/Internal",
+            node_id="MMH3H3OptimizationRecord", category=CATEGORY + "/Advanced", is_dev_only=True,
             inputs=[io.Model.Input("model"), io.String.Input("attention_mode"),
                     io.String.Input("fp16_accumulation")],
             outputs=[io.Model.Output("model")],
@@ -262,10 +263,45 @@ class MMH3H3OptimizationRecord(io.ComfyNode):
         return io.NodeOutput(patched)
 
 
+def _recipe_lora_names(value):
+    """Adapter filenames anywhere in a preset recipe, including task overrides and extras."""
+    if isinstance(value, dict):
+        return [n for key, item in value.items() for n in
+                ([item] if key in {"recommended_lora", "name"} and isinstance(item, str)
+                 else list(item) if key == "alternative_loras" and isinstance(item, list)
+                 else _recipe_lora_names(item))]
+    if isinstance(value, list):
+        return [n for item in value for n in _recipe_lora_names(item)]
+    return []
+
+
+def _selection_lora_names(text):
+    try:
+        return [str(entry.get("name")) for entry in json.loads(text).get("loras", []) if isinstance(entry, dict)]
+    except (TypeError, ValueError, AttributeError):
+        return []
+
+
+def lora_file_stamps(names):
+    """Filesystem identity of installed LoRAs whose basename matches one of ``names``."""
+    wanted = {str(n).replace("\\", "/").rsplit("/", 1)[-1].lower() for n in names if n}
+    result = []
+    for name in folder_paths.get_filename_list("loras") if wanted else []:
+        if name.replace("\\", "/").rsplit("/", 1)[-1].lower() not in wanted:
+            continue
+        path = folder_paths.get_full_path("loras", name)
+        try:
+            stat = os.stat(path) if path else None
+            result.append((name, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino) if stat else (name, None))
+        except OSError:
+            result.append((name, None))
+    return sorted(result)
+
+
 class MMH3H3TurboLoRAs(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3H3TurboLoRAs", display_name="Load LoRAs", category=CATEGORY,
+        return io.Schema(node_id="MMH3H3TurboLoRAs", display_name="Load LoRAs", category=CATEGORY + "/Generate",
             description="Add LoRA files and strengths with + Add LoRA. Sampling or Refine Source LoRAs loads the ordered model-only list. Custom replaces preset LoRAs; Extension adds to them; Auto preserves the preset/source. Actual files and strengths are recorded in MMH3.",
             inputs=[io.Combo.Input("mode", display_name="LoRA mode", options=["auto", "custom", "extension", "disabled"], default="auto", tooltip="auto: use preset/source LoRAs. custom: replace preset LoRAs with your selection. extension: keep preset LoRAs and add your selection. disabled: no preset LoRAs."),
                 io.String.Input("lora_entries_json", default="[]", multiline=True, advanced=True,
@@ -274,6 +310,15 @@ class MMH3H3TurboLoRAs(io.ComfyNode):
                                tooltip="Installed filename catalog for the searchable editor."),
             ],
             outputs=[io.String.Output("turbo_loras_json", display_name="LoRAs")])
+
+    @classmethod
+    def fingerprint_inputs(cls, lora_entries_json="[]", **_kwargs):
+        # Replacing a selected file under the same name must reload it downstream.
+        try:
+            entries = json.loads(lora_entries_json)
+        except (TypeError, ValueError):
+            return []
+        return lora_file_stamps([e.get("name") for e in entries if isinstance(e, dict)] if isinstance(entries, list) else [])
 
     @classmethod
     def execute(cls, mode="auto", lora_entries_json="[]", lora_catalog="None"):
@@ -290,7 +335,7 @@ def fasth3_v2_checkpoint_options():
 class MMH3FastH3V2Model(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3FastH3V2Model", display_name="H3 FastH3 V2 Model", category=CATEGORY,
+        return io.Schema(node_id="MMH3FastH3V2Model", display_name="H3 FastH3 V2 Model", category=CATEGORY + "/Generate",
             description="Load a complete FastH3 V2 Comfy checkpoint and validate all 50 VSA gates. Use FastH3 V2 Sampling for text-to-audio-video. No base-model LoRA substitution.",
             inputs=[io.Combo.Input("checkpoint", options=fasth3_v2_checkpoint_options())],
             outputs=[io.Model.Output("model")])
@@ -308,7 +353,7 @@ class MMH3H3SamplingPreset(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3SamplingPreset",
             display_name="H3 Sampling",
-            category=CATEGORY,
+            category=CATEGORY + "/Generate",
             description="Select a sampling recipe; matching Turbo/FastH3 loading and actual adapter provenance follow automatically. Connect the unpatched H3 base model. An optional Load LoRAs block replaces or extends automatic adapters.",
             inputs=[
                 io.DynamicCombo.Input(
@@ -322,6 +367,7 @@ class MMH3H3SamplingPreset(io.ComfyNode):
                         io.DynamicCombo.Option("Taomate - 3 steps (experimental)", []),
                         io.DynamicCombo.Option("Taomate - 6 steps (experimental)", []),
                         io.DynamicCombo.Option("Taomate Ref2VA - 8 steps (experimental)", []),
+                        io.DynamicCombo.Option("Einhorn - 6 steps", []),
                         io.DynamicCombo.Option("VDN-H3 DMD - 8 steps (experimental)", []),
                         io.DynamicCombo.Option("VDN-H3 Stage-B - 50 steps (experimental)", []),
                         io.DynamicCombo.Option("FastH3 dense - 6 steps (experimental)", [
@@ -360,6 +406,20 @@ class MMH3H3SamplingPreset(io.ComfyNode):
         )
 
     @classmethod
+    def fingerprint_inputs(cls, profile=None, turbo_loras_json=None, **_kwargs):
+        # A replaced LoRA must invalidate ComfyUI's node cache even when its
+        # filename and widget values stay the same. Only files this recipe can
+        # load are checked, so adding an unrelated LoRA keeps the model cached.
+        # A linked LoRA list is absent here; Load LoRAs fingerprints its own files.
+        from .sampling_presets import PROFILE_PRESETS, TURBO_RECIPES, UI_PROFILE_NAMES
+        selected = profile if isinstance(profile, dict) else {"profile": profile}
+        label = UI_PROFILE_NAMES.get(selected.get("profile"), selected.get("profile"))
+        names = [selected.get("lora_name")] + _recipe_lora_names(PROFILE_PRESETS.get(label)) + _recipe_lora_names(TURBO_RECIPES.get(label))
+        if isinstance(turbo_loras_json, str):
+            names += _selection_lora_names(turbo_loras_json)
+        return lora_file_stamps(names)
+
+    @classmethod
     def execute(
         cls,
         profile: dict | str,
@@ -371,23 +431,16 @@ class MMH3H3SamplingPreset(io.ComfyNode):
     ) -> io.NodeOutput:
         if model is None:
             raise MMH3ResourceError("H3 Sampling requires the unpatched base MODEL input")
-        if getattr(model, "patches", None) or getattr(model, "object_patches", None):
-            raise MMH3ResourceError("H3 Sampling requires an unpatched base; apply creative LoRAs after Sampling")
+        already_patched = bool(getattr(model, "patches", None) or getattr(model, "object_patches", None))
+        if already_patched:
+            import logging
+            logging.getLogger(__name__).warning("H3 Sampling received an already patched model; attempting the selected recipe")
         require_unoptimized_sampling_model(model)
         selected = profile if isinstance(profile, dict) else {"profile": profile}
         label = str(selected.get("profile") or "Turbo - 4 steps")
-        profile_names = {
-            "Standard - 20 steps": "standard (20 steps)",
-            "Turbo - 4 steps": "turbo (4 steps)",
-            "Turbo - 8 steps": "turbo (8 steps)",
-            "FastH3 V2 - 8 steps": "fasth3 v2 native (8 steps)",
-            "FastH3 dense - 6 steps (experimental)": "fasth3 dense experimental (6 steps)",
-            "VDN-H3 DMD - 8 steps (experimental)": "vdn-h3 dmd (8 steps)",
-            "VDN-H3 Stage-B - 50 steps (experimental)": "vdn-h3 stage-b (50 steps)",
-            "Custom": "custom",
-        }
+        from .sampling_presets import UI_PROFILE_NAMES
         preset = build_sampling_preset(
-            profile=profile_names.get(label, label),
+            profile=UI_PROFILE_NAMES.get(label, label),
             task_family=task_family,
             custom_steps=int(selected.get("steps", 20)),
             custom_video_shift=float(selected.get("video_shift", 12.0)),
@@ -399,47 +452,74 @@ class MMH3H3SamplingPreset(io.ComfyNode):
         from .fasth3 import FASTH3_PROFILE, apply_fasth3
         applied_loras = []
         info = preset.to_dict()
+        if already_patched:
+            info["external_patches_present"] = True
+            info["runtime_validated"] = False
+            info["warnings"] = ["Model had existing patches whose provenance is not known to H3 Sampling"]
+        def required_adapter(load, label):
+            # A selected recipe without its adapter is a different, unvalidated
+            # trajectory: stop instead of sampling the base model with it.
+            try:
+                return load()
+            except OSError as exc:
+                raise MMH3ResourceError(f"{label} could not be read: {exc}") from exc
+            except MMH3ResourceError as exc:
+                raise MMH3ResourceError(f"{label}: {exc}") from exc
         from .turbo_loras import parse_turbo_loras, turbo_lora_mode
         turbo_selection = parse_turbo_loras(turbo_loras_json)
         lora_mode = turbo_lora_mode(turbo_loras_json)
         from .fasth3_v2 import FASTH3_V2_PROFILE, FASTH3_V2_SOURCE, apply_fasth3_v2_recipe
         if source_packet is not None:
             if preset.profile in {FASTH3_PROFILE, FASTH3_V2_PROFILE}:
-                raise MMH3ResourceError("FastH3 architecture recipes cannot inherit a source LoRA stack; use Refine Source LoRAs with an explicit acceleration policy")
+                import logging
+                logging.getLogger(__name__).warning("Combining a FastH3 recipe with a source LoRA stack is experimental")
             # The source stack owns adapters; do not also load the preset adapter.
             turbo_selection = []
         if getattr(model, "get_attachment", lambda key: None)(FASTH3_V2_SOURCE) and preset.profile != FASTH3_V2_PROFILE:
-            raise MMH3ResourceError("FastH3 V2 Model requires the matching FastH3 V2 sampling preset")
+            import logging
+            logging.getLogger(__name__).warning("FastH3 V2 checkpoint normally uses its matching sampling preset; attempting %s", preset.profile)
         if preset.profile == FASTH3_V2_PROFILE:
             if turbo_selection is not None:
-                raise MMH3ResourceError("FastH3 V2 uses its complete checkpoint; keep Load LoRAs in auto mode")
+                import logging
+                logging.getLogger(__name__).warning("FastH3 V2 uses a complete checkpoint; additional LoRAs may be incompatible")
             model = apply_fasth3_v2_recipe(model, info)
         if turbo_selection is not None and preset.profile == FASTH3_PROFILE:
-            raise MMH3ResourceError("FastH3 owns its architecture adapter; keep Load LoRAs in auto mode")
+            import logging
+            logging.getLogger(__name__).warning("FastH3 with custom LoRAs is experimental")
         if source_packet is not None or (turbo_selection is not None and lora_mode != "extension"):
             pass  # Explicit replacement/disable skips the preset's LoRA loader.
         elif preset.profile == FASTH3_PROFILE:
             import folder_paths
             name = str(selected.get("lora_name") or "")
-            if name not in folder_paths.get_filename_list("loras"):
-                raise MMH3ResourceError("Select an installed converted FastH3 dense LoRA")
             path = folder_paths.get_full_path("loras", name)
             if not path or not path.lower().endswith(".safetensors"):
-                raise MMH3ResourceError("FastH3 requires a safetensors adapter")
-            model, entry = apply_fasth3(model, path, name)
+                raise MMH3ResourceError(
+                    f"FastH3 dense needs its converted .safetensors LoRA in models/loras; "
+                    f"{name or 'no file'} is not installed. Select the file or choose another sampling preset."
+                )
+            model, entry = required_adapter(lambda: apply_fasth3(model, path, name), "FastH3 dense adapter")
             applied_loras = [entry]
             info["adapter"] = entry
         elif preset.recommended_lora:
+            import folder_paths
             from .fasth3 import apply_packaged_turbo
-            if preset.profile in TAOMATE_RECIPES:
-                model, entry = apply_packaged_turbo(model, preset.recommended_lora, strength=preset.lora_strength)
-            else:
-                model, entry = apply_packaged_turbo(model, preset.recommended_lora)
-            applied_loras = [entry]
-            info["adapter"] = entry
-            for extra in preset.extra_loras:
-                model, extra_entry = apply_packaged_turbo(model, extra["name"], strength=extra["strength"], allow_existing=True)
-                applied_loras.append(extra_entry)
+            from .sampling_presets import missing_lora_error, resolve_installed_lora
+            installed = folder_paths.get_filename_list("loras")
+            # Check every file of the stack before loading any of them.
+            stack = [(preset.lora_candidates, preset.lora_strength if preset.profile in TAOMATE_RECIPES else 1.0)]
+            stack += [((extra["name"],), extra["strength"]) for extra in preset.extra_loras]
+            resolved = []
+            for candidates, strength in stack:
+                name = resolve_installed_lora(candidates, installed)
+                if name is None:
+                    raise missing_lora_error(f"Sampling preset {label!r}", candidates, installed)
+                resolved.append((name, strength))
+            for index, (name, strength) in enumerate(resolved):
+                model, entry = required_adapter(
+                    lambda: apply_packaged_turbo(model, name, strength=strength, allow_existing=index > 0), name)
+                applied_loras.append(entry)
+            info["adapter"] = applied_loras[0]
+            info["recommended_lora"] = resolved[0][0]
             info["adapters"] = applied_loras
 
         if source_packet is not None:
@@ -458,8 +538,8 @@ class MMH3H3SamplingPreset(io.ComfyNode):
         elif turbo_selection is not None:
             from .fasth3 import apply_packaged_turbo
             for item in turbo_selection:
-                model, entry = apply_packaged_turbo(model, item["name"], strength=item["strength"],
-                                                    allow_existing=bool(applied_loras), exact_name=True)
+                model, entry = required_adapter(lambda: apply_packaged_turbo(model, item["name"], strength=item["strength"],
+                                                allow_existing=bool(applied_loras), exact_name=True), item["name"])
                 applied_loras.append(entry)
             info.update(adapter=applied_loras[0] if applied_loras else None, adapters=applied_loras,
                         recommended_lora=applied_loras[0]["name"] if applied_loras else None,
@@ -586,7 +666,7 @@ class MMH3H3ModelOptimizations(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3ModelOptimizations",
             display_name="H3 Optimizations",
-            category=CATEGORY,
+            category=CATEGORY + "/Generate",
             description="Apply one H3 attention/architecture strategy plus independent SageAttention for dense paths and scoped FP16 accumulation. VDN-H3 is an exclusive hybrid-attention architecture extension (FL2VA/Ref2VA) and requires the external ComfyUI-VDN-H3 runtime + VDN stage weights; do not stack it with Sol/SLA.",
             inputs=[
                 io.Model.Input("model"),
@@ -661,7 +741,7 @@ class MMH3H3ModelOptimizations(io.ComfyNode):
 class MMH3H3Scheduler(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3H3Scheduler", display_name="H3 Scheduler", category=CATEGORY,
+        return io.Schema(node_id="MMH3H3Scheduler", display_name="H3 Scheduler", category=CATEGORY + "/Generate",
             inputs=[io.Model.Input("model"), io.Combo.Input("scheduler", options=scheduler_options()),
                     io.Int.Input("steps", default=20, min=1, max=10000),
                     io.Float.Input("denoise", default=1.0, min=0.0, max=1.0, step=0.01)],

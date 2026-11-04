@@ -306,7 +306,7 @@ def require_native_h3_contract(mode: str) -> NativeH3Contract:
     node_id = REFERENCE_TO_VIDEO_NODE_ID if mode == "ref2va" else IMAGE_TO_VIDEO_NODE_ID
     try:
         import nodes as comfy_nodes  # type: ignore
-    except Exception as exc:
+    except ImportError as exc:
         raise MMH3ResourceError("Native H3 contract probe requires a running ComfyUI node registry") from exc
     node_class = getattr(comfy_nodes, "NODE_CLASS_MAPPINGS", {}).get(node_id)
     if node_class is None:
@@ -315,6 +315,6 @@ def require_native_h3_contract(mode: str) -> NativeH3Contract:
         )
     try:
         info = node_class.GET_NODE_INFO_V1()
-    except Exception as exc:
+    except Exception as exc:  # Foreign node schema code.
         raise MMH3ResourceError(f"Could not inspect runtime contract for native node {node_id}: {exc}") from exc
     return parse_native_h3_contract(node_id, info)

@@ -114,7 +114,7 @@ def commit_saved(ledger, lease, packet_path):
 
 
 def job_workflow(ledger, lease):
-    template = json.loads((ROOT / "automation/workflows/mmh3_f18_image_lipsync_api.json").read_text(encoding="utf-8"))
+    template = json.loads((ROOT / "example_workflows/automation/mmh3_f18_image_lipsync_api.json").read_text(encoding="utf-8"))
     workflow = materialize_job_workflow(template, ledger, lease)
     settings = ledger["studio"]["render"]
     workflow["1"]["inputs"]["path_override"] = ledger["effective_settings"]["source_archive"]
@@ -140,7 +140,7 @@ def job_workflow(ledger, lease):
 
 
 def assembly_workflow(ledger, prefix):
-    template = json.loads((ROOT / "automation/workflows/mmh3_f18_long_video_lipsync_assembly_api.json").read_text(encoding="utf-8"))
+    template = json.loads((ROOT / "example_workflows/automation/mmh3_f18_long_video_lipsync_assembly_api.json").read_text(encoding="utf-8"))
     template["3"]["inputs"]["filename_prefix"] = prefix + "/final_video"
     template["4"]["inputs"]["filename_prefix"] = prefix + "/final"
     return materialize_assembly_workflow(template, ledger)

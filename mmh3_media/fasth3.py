@@ -10,22 +10,21 @@ FASTH3_PROFILE = "fasth3 dense experimental (6 steps)"
 
 def _read_adapter(path: str, validate=None):
     """Stream the hash, then memory-map tensors; do not keep a second adapter-sized byte buffer."""
-    import hashlib
     from pathlib import Path
     from safetensors import safe_open
     from safetensors.torch import load_file
+    from .file_hash import sha256_file
 
     source = Path(path)
     before = source.stat()
-    with source.open("rb") as handle:
-        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+    digest = sha256_file(source)
     with safe_open(str(source), framework="pt", device="cpu") as handle:
         metadata = handle.metadata() or {}
         shapes = {key: handle.get_slice(key).get_shape() for key in handle.keys()}
     validation = validate(shapes, metadata) if validate else None
     weights = load_file(str(source), device="cpu")
     after = source.stat()
-    if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
         raise MMH3ResourceError("Adapter file changed while loading; retry from a stable file")
     return weights, metadata, digest, validation
 
@@ -121,7 +120,8 @@ def apply_packaged_turbo(model, recommended_name: str, *, strength=1.0, allow_ex
     import comfy.lora_convert
 
     if not allow_existing and (getattr(model, "patches", None) or getattr(model, "object_patches", None)):
-        raise MMH3ResourceError("Automatic Turbo loading requires the unpatched base model")
+        import logging
+        logging.getLogger(__name__).warning("Applying Turbo to an already patched model; adapter interactions may change the result")
     basename = PurePosixPath(recommended_name.replace("\\", "/")).name
     matches = [n for n in folder_paths.get_filename_list("loras")
                if (n.replace("\\", "/") == recommended_name.replace("\\", "/") if exact_name

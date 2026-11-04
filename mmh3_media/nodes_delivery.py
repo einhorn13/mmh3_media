@@ -10,7 +10,7 @@ class MMH3SaveVideo(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MMH3SaveVideo", display_name="MMH3 Save Video", category=CATEGORY,
+            node_id="MMH3SaveVideo", display_name="MMH3 Save Video", category=CATEGORY + "/Generate",
             description="Save video once and pass its encoded file to MMH3 Save through the output packet.",
             inputs=[io.Video.Input("video"),
                     io.String.Input("filename_prefix", default="video/MMH3"),
@@ -25,35 +25,42 @@ class MMH3SaveVideo(io.ComfyNode):
 
     @classmethod
     def execute(cls, video, filename_prefix, format="auto", codec="auto", packet=None):
-        import os
-        import folder_paths
-        from comfy.cli_args import args
+        saved, out, preview = save_video_result(video, filename_prefix, format, codec, packet,
+                                                prompt=cls.hidden.prompt, extra_pnginfo=cls.hidden.extra_pnginfo)
+        return io.NodeOutput(saved, out, ui=preview)
 
-        if format not in {"auto", "mp4", "mkv", "webm"} or codec not in {"auto", "h264", "av1"}:
-            raise MMH3ResourceError("Unsupported video format or codec")
-        format = ("webm" if codec == "av1" else "mp4") if format == "auto" else format
-        width, height = video.get_dimensions()
-        directory, name, counter, subfolder, _ = folder_paths.get_save_image_path(
-            filename_prefix, folder_paths.get_output_directory(), width, height)
-        filename = f"{name}_{counter:05}_.{format}"
-        metadata = {}
-        if not args.disable_metadata:
-            metadata.update(cls.hidden.extra_pnginfo or {})
-            if cls.hidden.prompt is not None:
-                metadata["prompt"] = cls.hidden.prompt
-        saved, out = save_output_video(
-            video, os.path.join(directory, filename), packet=_packet(packet) if packet is not None else None,
-            reader_factory=InputImpl.VideoFromFile, format=Types.VideoContainer(format),
-            codec=Types.VideoCodec(codec), metadata=metadata or None,
-        )
-        return io.NodeOutput(saved, out, ui=ui.PreviewVideo([ui.SavedResult(filename, subfolder, io.FolderType.output)]))
+
+def save_video_result(video, filename_prefix, format="auto", codec="auto", packet=None, *, prompt=None, extra_pnginfo=None):
+    """Encode once into the output folder; return (video, packet, preview UI)."""
+    import os
+    import folder_paths
+    from comfy.cli_args import args
+
+    if format not in {"auto", "mp4", "mkv", "webm"} or codec not in {"auto", "h264", "av1"}:
+        raise MMH3ResourceError("Unsupported video format or codec")
+    format = ("webm" if codec == "av1" else "mp4") if format == "auto" else format
+    width, height = video.get_dimensions()
+    directory, name, counter, subfolder, _ = folder_paths.get_save_image_path(
+        filename_prefix, folder_paths.get_output_directory(), width, height)
+    filename = f"{name}_{counter:05}_.{format}"
+    metadata = {}
+    if not args.disable_metadata:
+        metadata.update(extra_pnginfo or {})
+        if prompt is not None:
+            metadata["prompt"] = prompt
+    saved, out = save_output_video(
+        video, os.path.join(directory, filename), packet=_packet(packet) if packet is not None else None,
+        reader_factory=InputImpl.VideoFromFile, format=Types.VideoContainer(format),
+        codec=Types.VideoCodec(codec), metadata=metadata or None,
+    )
+    return saved, out, ui.PreviewVideo([ui.SavedResult(filename, subfolder, io.FolderType.output)])
 
 
 class MMH3H3VideoDecode(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MMH3H3VideoDecode", display_name="H3 Video Decode", category=CATEGORY,
+            node_id="MMH3H3VideoDecode", display_name="H3 Video Decode", category=CATEGORY + "/Generate",
             description="Final video decode: connected VAE, temporal taeh3 draft, or H3 TensorRT. Encoding and audio are unchanged. Connect decode_info_json to MMH3 Create Video to archive provenance.",
             inputs=[io.Latent.Input("samples"), io.Vae.Input("vae"),
                     io.Combo.Input("decode_mode", options=DECODE_MODES, default="vae", display_name="Video decoder"),
@@ -84,7 +91,7 @@ class MMH3H3VideoDecode(io.ComfyNode):
 class MMH3CreateVideo(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id='MMH3CreateVideo', display_name='MMH3 Create Video', category=CATEGORY,
+        return io.Schema(node_id='MMH3CreateVideo', display_name='MMH3 Create Video', category=CATEGORY + "/Generate",
             inputs=[io.Image.Input('images'), io.Float.Input('fps', default=24.0, min=1.0, max=120.0),
                     io.Audio.Input('audio', optional=True),
                     io.Combo.Input('bit_depth', options=['auto', 8, 10], default=8, optional=True),
@@ -108,8 +115,8 @@ class MMH3H3DecodeVideo(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id='MMH3H3DecodeVideo', display_name='H3 Decode to Video', category=CATEGORY,
-            description='Final H3 delivery without a full IMAGE batch. Auto streams supported TRT/TAEH3 videos over 15 seconds. Off retains ordinary decode. Audio and the joint AV latent remain unchanged.',
+            node_id='MMH3H3DecodeVideo', display_name='H3 Decode to Video', category=CATEGORY + "/Generate",
+            description='Final H3 delivery. Auto streams supported TRT/TAEH3 videos longer than 72 frames; other decoders use ordinary decode. Audio and the joint AV latent remain unchanged.',
             inputs=[io.Latent.Input('samples'), io.Vae.Input('vae'),
                     io.Combo.Input('decode_mode', options=DECODE_MODES, default='vae'),
                     io.Combo.Input('trt_decoder', options=trt_decoder_options(), default='auto', advanced=True),
@@ -120,13 +127,25 @@ class MMH3H3DecodeVideo(io.ComfyNode):
     @classmethod
     def execute(cls, samples, vae, decode_mode='vae', trt_decoder='auto', streaming='auto', audio=None):
         import json
+        import logging
         import nodes
         from .streaming_decode import video_latent, backend_kind, select_stream, StreamingDecodedVideo
         from .video_output import load_video_decoder
+        from .h3 import is_nested_tensor, nested_parts, h3_frame_count_from_video_t
         vae, report = load_video_decoder(vae, decode_mode, trt_decoder, nodes.NODE_CLASS_MAPPINGS)
-        z, frames = video_latent(samples)
+        latent = samples['samples']
+        latent = nested_parts(latent)[0] if is_nested_tensor(latent) else latent
+        z = None
+        try:
+            z, frames = video_latent(samples)
+        except MMH3ResourceError:
+            frames = h3_frame_count_from_video_t(latent.shape[2]) if getattr(latent, 'ndim', 0) == 5 else None
+            logging.getLogger(__name__).warning('Streaming H3 decode is unavailable for this latent; using ordinary decode')
         kind = backend_kind(vae.first_stage_model)
-        active = select_stream(streaming, frames, kind is not None)
+        supported = kind is not None and z is not None
+        if streaming == 'stream' and not supported:
+            logging.getLogger(__name__).warning('This decoder does not support streaming; using ordinary decode')
+        active = select_stream(streaming if supported else 'off', frames or 0, supported)
         report.update(frames=frames, streaming='stream' if active else 'off', streaming_requested=streaming)
         if active:
             report['temporal_method'] = 'persistent_memblocks' if kind == 'draft' else '7_token_overlap_blend'
@@ -134,8 +153,9 @@ class MMH3H3DecodeVideo(io.ComfyNode):
         else:
             from comfy_extras.nodes_video import CreateVideo
             images = nodes.NODE_CLASS_MAPPINGS['VAEDecode']().decode(vae, samples)[0]
-            if len(images) != frames:
-                raise MMH3ResourceError(f'Decoder returned {len(images)} frames; expected {frames}')
+            expected = frames * latent.shape[0] if frames is not None and getattr(latent, 'ndim', 0) == 5 else None
+            if expected is not None and len(images) != expected:
+                logging.getLogger(__name__).warning('Decoder returned %s frames; expected %s from the H3 grid', len(images), expected)
             video = DecodedVideo(CreateVideo.execute(images, 24.0, audio, 8, 'sRGB')[0], report)
         return io.NodeOutput(video, json.dumps(report))
 
@@ -144,7 +164,7 @@ class MMH3VideoUpscale(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MMH3VideoUpscale", display_name="MMH3 Video Upscale", category=CATEGORY,
+            node_id="MMH3VideoUpscale", display_name="MMH3 Video Upscale", category=CATEGORY + "/Refine",
             description="Optional RTX VSR after decoding. Keeps the original video, audio and H3 latent; adds a separate delivery video to the packet.",
             inputs=[MMH3.Input("packet"),
                     io.DynamicCombo.Input("upscale", options=[

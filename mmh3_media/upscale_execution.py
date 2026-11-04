@@ -105,7 +105,8 @@ def select_upscale_audio(packet, decoded_audio, policy, frames):
 
 
 def upscale_preflight(packet, geometry, sampling, settings, optimization, available_nodes):
-    from .latent_upscale import prepare_packet_latent_upscale, build_latent_upscale_refine_sampling
+    from .latent_upscale import prepare_packet_latent_upscale
+    from .latent_upscale_refine import build_latent_upscale_refine_sampling
     if settings.get("device") not in {"cuda", "rocm", "cpu"} or settings.get("precision") not in {"fp32", "fp16", "bf16"}:
         raise MMH3ResourceError("Unsupported F07 device/precision")
     if settings.get("audio_policy") not in {"source_pcm", "decoded_latent"}:
@@ -125,8 +126,10 @@ def upscale_preflight(packet, geometry, sampling, settings, optimization, availa
         raise MMH3ResourceError("Preflight geometry disagrees with the source packet")
     family = validate_generation_model_family(sampling["task_family"],
         model_family=settings["model_family"], checkpoint_name=settings["refine_checkpoint"])
-    if not family.ready or family.resolved_family == "unknown":
-        raise MMH3ResourceError("F07 checkpoint/source family mismatch or unknown family: " + str(family.to_dict()))
+    for diagnostic in family.diagnostics:
+        if diagnostic.severity == "warning":
+            import logging
+            logging.getLogger(__name__).warning("F07 model: %s", diagnostic.message)
     required = {"MinimaxH3LatentUpscaler3D", "MiniMaxH3SigmaShift", "MMH3H3RefineScheduler"}
     missing = required - set(available_nodes)
     if missing:

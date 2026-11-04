@@ -1,7 +1,6 @@
 """Restore source adapters before sampling, including CLIP and provenance."""
-import hashlib
-
 from .errors import MMH3ResourceError
+from .file_hash import sha256_file
 from .lora_provenance import get_generation_loras
 from .lora_reapply import build_high_sigma_lora_plan
 from .turbo_loras import parse_turbo_loras, replace_source_turbo_loras, turbo_lora_mode
@@ -24,11 +23,7 @@ def apply_source_sampling_loras(packet, model, clip, selection_json=""):
             continue
         path = folder_paths.get_full_path("loras", name)
         if path:
-            digest = hashlib.sha256()
-            with open(path, "rb") as handle:
-                for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
-                    digest.update(chunk)
-            inventory[normalized] = digest.hexdigest()
+            inventory[normalized] = sha256_file(path)
     plan = build_high_sigma_lora_plan(packet, lora_inventory=inventory)
     if not plan.ready:
         raise MMH3ResourceError("Cannot inherit source LoRAs: " + "; ".join(

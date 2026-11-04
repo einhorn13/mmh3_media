@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass
 import hashlib
+import logging
+import os
 import threading
 import weakref
 
@@ -140,11 +142,13 @@ def _bytes(value):
 
 def _copy(value, *, restore=False):
     if restore and isinstance(value, _TensorCopy):
-        return value.value.to(device=value.device).clone()
+        # Request the independent result during transfer.  A subsequent clone
+        # would allocate and copy the entire tensor again on the target device.
+        return value.value.to(device=value.device, copy=True)
     if restore and isinstance(value, _NestedCopy):
         return value.kind(tuple(_copy(v, restore=True) for v in value.parts))
     if isinstance(value, torch.Tensor):
-        return _TensorCopy(value.detach().to(device="cpu").clone(), value.device)
+        return _TensorCopy(value.detach().to(device="cpu", copy=True), value.device)
     if is_nested_tensor(value):
         return _NestedCopy(type(value), tuple(_copy(v) for v in nested_parts(value)))
     if isinstance(value, dict):
@@ -160,6 +164,13 @@ class ConditioningMemory:
         self._entries = OrderedDict()
         self._lock = threading.RLock()
         self.hits = self.misses = 0
+        self.skips, self.last_skip_reason = 0, None
+
+    def _skip(self, reason):
+        with self._lock:
+            self.skips += 1
+            self.last_skip_reason = reason
+        return False
 
     def get(self, key):
         with self._lock:
@@ -179,11 +190,13 @@ class ConditioningMemory:
 
     def put(self, key, positive, latent):
         if not key:
-            return False
+            return self._skip("missing cache key")
         try:
             count = _bytes((positive, latent))
-            if count > self.max_bytes or self.max_entries < 1:
-                return False
+            if self.max_entries < 1 or self.max_bytes < 1:
+                return self._skip("cache disabled")
+            if count > self.max_bytes:
+                return self._skip("entry exceeds byte limit")
             with self._lock:
                 self._entries.pop(key, None)
                 while self._entries and (len(self._entries) >= self.max_entries
@@ -191,19 +204,44 @@ class ConditioningMemory:
                     self._entries.popitem(last=False)
                 self._entries[key] = (count, _copy((positive, latent)))
             return True
-        except (ValueError, RuntimeError, TypeError):
-            return False
+        except (ValueError, RuntimeError, TypeError) as exc:
+            return self._skip(f"unsupported or unavailable value: {type(exc).__name__}")
 
     def clear(self):
         with self._lock:
             self._entries.clear()
             self.hits = self.misses = 0
+            self.skips, self.last_skip_reason = 0, None
+
+    def configure(self, max_bytes, max_entries):
+        """Set a process-wide budget and immediately evict entries over it."""
+        with self._lock:
+            self.max_bytes = max(0, int(max_bytes))
+            self.max_entries = max(0, int(max_entries))
+            while self._entries and (len(self._entries) > self.max_entries
+                    or sum(entry[0] for entry in self._entries.values()) > self.max_bytes):
+                self._entries.popitem(last=False)
 
     def stats(self):
         with self._lock:
             return {"entries": len(self._entries), "bytes": sum(e[0] for e in self._entries.values()),
-                    "max_bytes": self.max_bytes, "hits": self.hits, "misses": self.misses,
+                    "max_bytes": self.max_bytes, "max_entries": self.max_entries, "hits": self.hits, "misses": self.misses,
+                    "skips": self.skips, "last_skip_reason": self.last_skip_reason,
                     "storage": "memory_only"}
 
 
-conditioning_memory = ConditioningMemory()
+def _env_nonnegative_int(name, default):
+    try:
+        value = int(os.environ.get(name, str(default)))
+        if value < 0:
+            raise ValueError("negative")
+        return value
+    except ValueError:
+        logging.getLogger(__name__).warning("Invalid %s; using %s", name, default)
+        return default
+
+
+conditioning_memory = ConditioningMemory(
+    max_bytes=_env_nonnegative_int("MMH3_CONDITIONING_CACHE_MB", 256) * 1024 * 1024,
+    max_entries=_env_nonnegative_int("MMH3_CONDITIONING_CACHE_ENTRIES", 4),
+)

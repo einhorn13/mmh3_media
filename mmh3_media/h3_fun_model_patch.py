@@ -84,7 +84,7 @@ def _official_modules() -> tuple[Any, Any, Any]:
     try:
         from comfy.ldm.minimax import controlnet as h3_control  # type: ignore
         from comfy_extras import nodes_minimax_h3 as h3_nodes  # type: ignore
-    except Exception as exc:
+    except ImportError as exc:
         raise MMH3ResourceError(
             "Current ComfyUI MiniMax H3 Fun MODEL_PATCH runtime is unavailable; update ComfyUI to a build containing PR #15975"
         ) from exc
@@ -121,7 +121,7 @@ def _base_diffusion_model(model: Any) -> Any:
             value = direct("diffusion_model")
             if value is not None:
                 return value
-        except Exception:
+        except AttributeError:
             pass
     return getattr(getattr(model, "model", None), "diffusion_model", None)
 
@@ -148,7 +148,7 @@ def load_current_h3_fun_patch(folder_paths_module: Any, checkpoint_name: str, mo
     if metadata and metadata.get("control_blocks_places"):
         try:
             injection_layers = tuple(int(v) for v in json.loads(metadata["control_blocks_places"]))
-        except Exception as exc:
+        except (TypeError, ValueError) as exc:
             raise MMH3ResourceError("Invalid control_blocks_places metadata in H3 Fun checkpoint") from exc
     if len(injection_layers) != block_count:
         raise MMH3ResourceError("H3 Fun control_blocks_places count does not match checkpoint control blocks")

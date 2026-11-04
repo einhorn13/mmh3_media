@@ -5,7 +5,8 @@ import json
 import signal
 from pathlib import Path
 
-from mmh3_media.automation_execution import build_execution_summary, load_execution_ledger, save_execution_summary
+from mmh3_media.automation_execution import load_execution_ledger
+from mmh3_media.automation_summary import build_execution_summary, save_execution_summary
 from mmh3_media.automation_runner import ComfyQueueClient, format_execution_summary, run_execution_ledger, run_final_assembly
 from mmh3_media.runner_control import read_runner_control, write_runner_control
 

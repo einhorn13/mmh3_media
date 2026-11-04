@@ -18,7 +18,7 @@ from .errors import MMH3ResourceError
 from .h3 import h3_frame_count_from_video_t, is_nested_tensor, nested_parts
 
 STREAM_MODES = ['off', 'auto', 'stream']
-AUTO_STREAM_FRAMES = 360
+AUTO_STREAM_FRAMES = 72
 
 
 def video_latent(samples):

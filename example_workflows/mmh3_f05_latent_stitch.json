@@ -613,99 +613,28 @@
       ]
     },
     {
-      "id": 11,
-      "type": "MMH3SaveVideo",
-      "title": "Save Video · encode once",
+      "title": "Save result",
       "pos": [
         1800,
         125
       ],
       "size": [
-        380,
-        490
+        400,
+        560
       ],
       "flags": {},
-      "order": 10,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3F01Save"
+      },
+      "order": 10,
+      "id": 11,
+      "type": "MMH3F01Save",
       "inputs": [
-        {
-          "name": "video",
-          "type": "VIDEO",
-          "link": 17
-        },
-        {
-          "name": "filename_prefix",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "filename_prefix"
-          }
-        },
-        {
-          "name": "format",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "format"
-          }
-        },
-        {
-          "name": "codec",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "codec"
-          }
-        },
         {
           "name": "packet",
           "type": "MMH3_MEDIA",
           "link": 19
-        }
-      ],
-      "outputs": [
-        {
-          "name": "video",
-          "type": "VIDEO",
-          "links": []
-        },
-        {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "links": [
-            18
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "MMH3SaveVideo"
-      },
-      "widgets_values": [
-        "video/MMH3_F05_latent_stitch",
-        "auto",
-        "auto"
-      ]
-    },
-    {
-      "id": 12,
-      "type": "MMH3Save",
-      "title": "Save MMH3",
-      "pos": [
-        1800,
-        690
-      ],
-      "size": [
-        380,
-        490
-      ],
-      "flags": {},
-      "order": 11,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "link": 18
         },
         {
           "name": "filename_prefix",
@@ -713,24 +642,36 @@
           "link": null,
           "widget": {
             "name": "filename_prefix"
-          },
-          "label": "Filename"
-        },
-        {
-          "name": "target",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "target"
           }
         },
         {
-          "name": "overwrite",
+          "name": "save_video",
           "type": "BOOLEAN",
           "link": null,
           "widget": {
-            "name": "overwrite"
+            "name": "save_video"
           }
+        },
+        {
+          "name": "save_archive",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "save_archive"
+          }
+        },
+        {
+          "name": "options",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "options"
+          }
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 17
         }
       ],
       "outputs": [
@@ -740,18 +681,16 @@
           "links": []
         },
         {
-          "name": "path",
+          "name": "archive_path",
           "type": "STRING",
           "links": []
         }
       ],
-      "properties": {
-        "Node name for S&R": "MMH3Save"
-      },
       "widgets_values": [
-        "mmh3/MMH3_F05_latent_stitch",
-        "output",
-        false
+        "MMH3/MMH3_F05_latent_stitch",
+        true,
+        true,
+        "Auto"
       ]
     },
     {
@@ -896,23 +835,15 @@
       9,
       0,
       11,
-      0,
+      5,
       "VIDEO"
-    ],
-    [
-      18,
-      11,
-      1,
-      12,
-      0,
-      "MMH3_MEDIA"
     ],
     [
       19,
       10,
       0,
       11,
-      4,
+      0,
       "MMH3_MEDIA"
     ]
   ],
@@ -945,7 +876,7 @@
     },
     {
       "id": 4,
-      "title": "04 · GENERATION / EDIT",
+      "title": "03 · GENERATION / EDIT",
       "bounding": [
         1205,
         65,
@@ -958,7 +889,7 @@
     },
     {
       "id": 5,
-      "title": "05 · REVIEW / SAVE",
+      "title": "04 · REVIEW / SAVE",
       "bounding": [
         1775,
         65,

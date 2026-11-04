@@ -16,8 +16,8 @@ def save_video(video, path, **options):
             raise
         try:
             width, height = video.get_dimensions()
-        except Exception:
-            raise exc
+        except Exception:  # Diagnosis failed; surface the original encoder error.
+            raise exc from None
         if width % 2 or height % 2:
             raise MMH3ResourceError(
                 f"Cannot encode VIDEO {width}x{height}: H.264 YUV 4:2:0 requires "

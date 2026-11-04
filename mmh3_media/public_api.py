@@ -71,7 +71,17 @@ from .branching import build_project_branch
 from .stitch import DecodedSegment, StitchCompatibility, StitchPlan, StitchResult, inspect_stitch_packets, materialize_decoded_segment, pcm_boundary, stitch_decoded_segments
 from .streaming_stitch import StreamingSegment, StreamingStitchResult, StreamingStitchedVideo, build_streaming_stitch, iter_stitched_rgb_frames, materialize_streaming_segment
 from .lora_reapply import LoRAReapplyDiagnostic, LoRAReapplyExpansion, LoRAReapplyPlan, build_high_sigma_lora_plan, build_lora_reapply_expansion
-from .latent_upscale import UPSCALE_GEOMETRY_MODES, LatentUpscalePlan, LatentUpscaleProcessReport, PreparedLatentUpscale, build_latent_upscale_process_report, build_latent_upscale_refine_target, plan_latent_upscale_geometry, prepare_decoded_packet_latent_upscale, prepare_packet_latent_upscale
+from .latent_upscale import (
+    UPSCALE_GEOMETRY_MODES,
+    LatentUpscalePlan,
+    LatentUpscaleProcessReport,
+    PreparedLatentUpscale,
+    build_latent_upscale_process_report,
+    plan_latent_upscale_geometry,
+    prepare_decoded_packet_latent_upscale,
+    prepare_packet_latent_upscale,
+)
+from .latent_upscale_refine import build_latent_upscale_refine_target
 from .spatial_tiles import TILE_BLEND_MODES, TILE_CONTEXT_SOURCES, TILE_MASK_RESIZE_MODES, TILE_OVERLAP_MODES, TILE_TRAVERSALS, SpatialTile, SpatialTilePlan, SpatialTileRunResult, TileRect, plan_spatial_tiles, prepare_spatial_region_mask, run_masked_spatial_video_tiles, run_spatial_video_tiles, validate_masked_spatial_tile_run_report, validate_spatial_tile_plan_report, validate_spatial_tile_run_report
 from .h3_tile_refine import NATIVE_H3_TILE_CONTRACT, NativeH3TileRefineResult, run_native_h3_tile_refine, validate_native_h3_tile_refine_report
 from .tile_backend import TILE_BACKEND_OVERLAP_MODES, TileBackendFinalizeResult, finalize_external_tile_latents, finalize_external_tile_video, tile_backend_fingerprint_from_preflight, validate_external_tile_finalize_report

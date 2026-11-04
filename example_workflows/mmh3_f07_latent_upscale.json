@@ -4,7 +4,7 @@
   "groups": [
     {
       "id": 1,
-      "title": "01 Â· SOURCE / REFERENCES",
+      "title": "01 · SOURCE / REFERENCES",
       "bounding": [
         65,
         65,
@@ -17,7 +17,7 @@
     },
     {
       "id": 2,
-      "title": "02 Â· MODELS / SAMPLING",
+      "title": "02 · MODELS / SAMPLING",
       "bounding": [
         635,
         65,
@@ -30,7 +30,7 @@
     },
     {
       "id": 3,
-      "title": "03 Â· SETTINGS / PLAN",
+      "title": "03 · SETTINGS / PLAN",
       "bounding": [
         1205,
         65,
@@ -43,7 +43,7 @@
     },
     {
       "id": 4,
-      "title": "04 Â· GENERATION / EDIT",
+      "title": "04 · GENERATION / EDIT",
       "bounding": [
         1775,
         65,
@@ -56,7 +56,7 @@
     },
     {
       "id": 5,
-      "title": "05 Â· REVIEW / SAVE",
+      "title": "05 · REVIEW / SAVE",
       "bounding": [
         2345,
         65,
@@ -121,9 +121,9 @@
           "type": "MMH3_MEDIA",
           "links": [
             2,
-            56,
-            60,
-            61
+            55,
+            59,
+            60
           ]
         }
       ],
@@ -276,7 +276,7 @@
           "type": "VAE",
           "links": [
             15,
-            48
+            47
           ]
         }
       ],
@@ -318,7 +318,7 @@
           "type": "VAE",
           "links": [
             19,
-            50
+            49
           ]
         }
       ],
@@ -420,7 +420,7 @@
           "name": "video_latent",
           "type": "LATENT",
           "links": [
-            62
+            61
           ]
         },
         {
@@ -452,7 +452,7 @@
           "type": "INT",
           "links": [
             18,
-            58
+            57
           ]
         },
         {
@@ -470,7 +470,7 @@
           "type": "STRING",
           "links": [
             22,
-            64
+            63
           ]
         }
       ],
@@ -651,7 +651,7 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            59
+            58
           ]
         },
         {
@@ -774,7 +774,7 @@
           "name": "positive",
           "type": "CONDITIONING",
           "links": [
-            44
+            43
           ]
         },
         {
@@ -786,7 +786,7 @@
           "name": "seed",
           "type": "INT",
           "links": [
-            45
+            44
           ]
         },
         {
@@ -855,7 +855,7 @@
           "name": "latent",
           "type": "LATENT",
           "links": [
-            46
+            45
           ]
         },
         {
@@ -1121,8 +1121,8 @@
           "type": "LATENT",
           "links": [
             36,
-            47,
-            49
+            46,
+            48
           ]
         }
       ],
@@ -1293,102 +1293,28 @@
       ]
     },
     {
-      "title": "Save Video Â· encode once",
+      "title": "Save result",
       "pos": [
         2370,
         810
       ],
       "size": [
-        380,
-        490
+        400,
+        560
       ],
       "flags": {},
       "order": 22,
       "mode": 0,
       "properties": {
-        "Node name for S&R": "MMH3SaveVideo"
+        "Node name for S&R": "MMH3F01Save"
       },
       "id": 25,
-      "type": "MMH3SaveVideo",
+      "type": "MMH3F01Save",
       "inputs": [
-        {
-          "name": "video",
-          "type": "VIDEO",
-          "link": 41
-        },
-        {
-          "name": "filename_prefix",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "filename_prefix"
-          }
-        },
-        {
-          "name": "format",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "format"
-          }
-        },
-        {
-          "name": "codec",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "codec"
-          }
-        },
         {
           "name": "packet",
           "type": "MMH3_MEDIA",
           "link": 42
-        }
-      ],
-      "outputs": [
-        {
-          "name": "video",
-          "type": "VIDEO",
-          "links": []
-        },
-        {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "links": [
-            43
-          ]
-        }
-      ],
-      "widgets_values": [
-        "video/MMH3_F07_latent_upscale",
-        "auto",
-        "auto"
-      ]
-    },
-    {
-      "title": "Save MMH3",
-      "pos": [
-        2370,
-        1375
-      ],
-      "size": [
-        380,
-        490
-      ],
-      "flags": {},
-      "order": 23,
-      "mode": 0,
-      "properties": {
-        "Node name for S&R": "MMH3Save"
-      },
-      "id": 23,
-      "type": "MMH3Save",
-      "inputs": [
-        {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "link": 43
         },
         {
           "name": "filename_prefix",
@@ -1399,20 +1325,33 @@
           }
         },
         {
-          "name": "target",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "target"
-          }
-        },
-        {
-          "name": "overwrite",
+          "name": "save_video",
           "type": "BOOLEAN",
           "link": null,
           "widget": {
-            "name": "overwrite"
+            "name": "save_video"
           }
+        },
+        {
+          "name": "save_archive",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "save_archive"
+          }
+        },
+        {
+          "name": "options",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "options"
+          }
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 41
         }
       ],
       "outputs": [
@@ -1422,15 +1361,16 @@
           "links": []
         },
         {
-          "name": "path",
+          "name": "archive_path",
           "type": "STRING",
           "links": []
         }
       ],
       "widgets_values": [
-        "mmh3/MMH3_F07_latent_upscale",
-        "output",
-        false
+        "MMH3/F07_latent_upscale",
+        true,
+        true,
+        "Auto"
       ]
     },
     {
@@ -1455,77 +1395,77 @@
         {
           "name": "model",
           "type": "MODEL",
-          "link": 51
+          "link": 50
         },
         {
           "name": "conditioning",
           "type": "CONDITIONING",
-          "link": 44
+          "link": 43
         },
         {
           "name": "seed",
           "type": "INT",
-          "link": 45
+          "link": 44
         },
         {
           "name": "latent",
           "type": "LATENT",
-          "link": 46
+          "link": 45
         },
         {
           "name": "samples",
           "type": "LATENT",
-          "link": 47
+          "link": 46
         },
         {
           "name": "video_vae",
           "type": "VAE",
-          "link": 48
+          "link": 47
         },
         {
           "name": "samples_2",
           "type": "LATENT",
-          "link": 49
+          "link": 48
         },
         {
           "name": "audio_vae",
           "type": "VAE",
-          "link": 50
+          "link": 49
         },
         {
           "name": "sampler_name",
           "type": "COMBO",
-          "link": 52
+          "link": 51
         },
         {
           "name": "video_shift",
           "type": "FLOAT",
-          "link": 53
+          "link": 52
         },
         {
           "name": "audio_shift",
           "type": "FLOAT",
-          "link": 54
+          "link": 53
         },
         {
           "name": "refine_sampling_json",
           "type": "STRING",
-          "link": 55
+          "link": 54
         },
         {
           "name": "source_packet",
           "type": "MMH3_MEDIA",
-          "link": 56
+          "link": 55
         },
         {
           "name": "settings_json",
           "type": "STRING",
-          "link": 57
+          "link": 56
         },
         {
           "name": "frames",
           "type": "INT",
-          "link": 58
+          "link": 57
         },
         {
           "name": "decode_mode",
@@ -1616,7 +1556,7 @@
         {
           "name": "model",
           "type": "MODEL",
-          "link": 59
+          "link": 58
         },
         {
           "name": "attention",
@@ -1664,7 +1604,7 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            63
+            62
           ]
         },
         {
@@ -1672,7 +1612,7 @@
           "type": "STRING",
           "links": [
             40,
-            67
+            66
           ]
         }
       ],
@@ -1705,7 +1645,7 @@
         {
           "name": "packet",
           "type": "MMH3_MEDIA",
-          "link": 60
+          "link": 59
         },
         {
           "name": "denoise_override",
@@ -1737,8 +1677,8 @@
           "name": "refine_sampling_json",
           "type": "STRING",
           "links": [
-            55,
-            65
+            54,
+            64
           ]
         },
         {
@@ -1755,21 +1695,21 @@
           "name": "video_shift",
           "type": "FLOAT",
           "links": [
-            53
+            52
           ]
         },
         {
           "name": "audio_shift",
           "type": "FLOAT",
           "links": [
-            54
+            53
           ]
         },
         {
           "name": "sampler_name",
           "type": "COMBO",
           "links": [
-            52
+            51
           ]
         },
         {
@@ -1824,7 +1764,7 @@
       ],
       "outputs": [],
       "widgets_values": [
-        "**Optional H3 SLA**\n\nThe normal workflow uses `Attention = Default` and does not require the external SLA backend. To use the former SLA recipe, set **H3 Optimizations â†’ Attention = H3 SLA** and **FP16 accumulation = Disabled**. The SLA controls default to sparsity `0.90`, block `64`, minimum sequence `4096`, one dense final step, protected audio and `comfy_kitchen` dense backend.\n\nSource LoRAs are restored first; Optimizations stay before Sigma Shift and sampling. The selected optimization profile is written into the result packet."
+        "**Optional H3 SLA**\n\nThe normal workflow uses `Attention = Default` and does not require the external SLA backend. To use the former SLA recipe, set **H3 Optimizations → Attention = H3 SLA** and **FP16 accumulation = Disabled**. The SLA controls default to sparsity `0.90`, block `64`, minimum sequence `4096`, one dense final step, protected audio and `comfy_kitchen` dense backend.\n\nSource LoRAs are restored first; Optimizations stay before Sigma Shift and sampling. The selected optimization profile is written into the result packet."
       ]
     },
     {
@@ -1899,8 +1839,8 @@
           "name": "settings_json",
           "type": "STRING",
           "links": [
-            57,
-            66
+            56,
+            65
           ]
         },
         {
@@ -1971,22 +1911,22 @@
         {
           "name": "video_latent",
           "type": "LATENT",
-          "link": 62
+          "link": 61
         },
         {
           "name": "model",
           "type": "MODEL",
-          "link": 63
+          "link": 62
         },
         {
           "name": "packet",
           "type": "MMH3_MEDIA",
-          "link": 61
+          "link": 60
         },
         {
           "name": "geometry_json",
           "type": "STRING",
-          "link": 64,
+          "link": 63,
           "widget": {
             "name": "geometry_json"
           }
@@ -1994,7 +1934,7 @@
         {
           "name": "refine_sampling_json",
           "type": "STRING",
-          "link": 65,
+          "link": 64,
           "widget": {
             "name": "refine_sampling_json"
           }
@@ -2002,7 +1942,7 @@
         {
           "name": "settings_json",
           "type": "STRING",
-          "link": 66,
+          "link": 65,
           "widget": {
             "name": "settings_json"
           }
@@ -2010,7 +1950,7 @@
         {
           "name": "optimization_profile_json",
           "type": "STRING",
-          "link": 67,
+          "link": 66,
           "widget": {
             "name": "optimization_profile_json"
           }
@@ -2028,7 +1968,7 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            51
+            50
           ]
         },
         {
@@ -2430,7 +2370,7 @@
       26,
       1,
       25,
-      0,
+      5,
       "VIDEO"
     ],
     [
@@ -2438,19 +2378,11 @@
       22,
       0,
       25,
-      4,
-      "MMH3_MEDIA"
-    ],
-    [
-      43,
-      25,
-      1,
-      23,
       0,
       "MMH3_MEDIA"
     ],
     [
-      44,
+      43,
       10,
       0,
       26,
@@ -2458,7 +2390,7 @@
       "CONDITIONING"
     ],
     [
-      45,
+      44,
       10,
       2,
       26,
@@ -2466,7 +2398,7 @@
       "INT"
     ],
     [
-      46,
+      45,
       4,
       0,
       26,
@@ -2474,7 +2406,7 @@
       "LATENT"
     ],
     [
-      47,
+      46,
       17,
       0,
       26,
@@ -2482,7 +2414,7 @@
       "LATENT"
     ],
     [
-      48,
+      47,
       8,
       0,
       26,
@@ -2490,7 +2422,7 @@
       "VAE"
     ],
     [
-      49,
+      48,
       17,
       0,
       26,
@@ -2498,7 +2430,7 @@
       "LATENT"
     ],
     [
-      50,
+      49,
       9,
       0,
       26,
@@ -2506,7 +2438,7 @@
       "VAE"
     ],
     [
-      51,
+      50,
       31,
       1,
       26,
@@ -2514,7 +2446,7 @@
       "MODEL"
     ],
     [
-      52,
+      51,
       28,
       5,
       26,
@@ -2522,7 +2454,7 @@
       "COMBO"
     ],
     [
-      53,
+      52,
       28,
       3,
       26,
@@ -2530,7 +2462,7 @@
       "FLOAT"
     ],
     [
-      54,
+      53,
       28,
       4,
       26,
@@ -2538,7 +2470,7 @@
       "FLOAT"
     ],
     [
-      55,
+      54,
       28,
       0,
       26,
@@ -2546,7 +2478,7 @@
       "STRING"
     ],
     [
-      56,
+      55,
       1,
       0,
       26,
@@ -2554,7 +2486,7 @@
       "MMH3_MEDIA"
     ],
     [
-      57,
+      56,
       30,
       0,
       26,
@@ -2562,7 +2494,7 @@
       "STRING"
     ],
     [
-      58,
+      57,
       2,
       5,
       26,
@@ -2570,7 +2502,7 @@
       "INT"
     ],
     [
-      59,
+      58,
       7,
       0,
       27,
@@ -2578,7 +2510,7 @@
       "MODEL"
     ],
     [
-      60,
+      59,
       1,
       0,
       28,
@@ -2586,7 +2518,7 @@
       "MMH3_MEDIA"
     ],
     [
-      61,
+      60,
       1,
       0,
       31,
@@ -2594,7 +2526,7 @@
       "MMH3_MEDIA"
     ],
     [
-      62,
+      61,
       2,
       1,
       31,
@@ -2602,7 +2534,7 @@
       "LATENT"
     ],
     [
-      63,
+      62,
       27,
       0,
       31,
@@ -2610,7 +2542,7 @@
       "MODEL"
     ],
     [
-      64,
+      63,
       2,
       8,
       31,
@@ -2618,7 +2550,7 @@
       "STRING"
     ],
     [
-      65,
+      64,
       28,
       0,
       31,
@@ -2626,7 +2558,7 @@
       "STRING"
     ],
     [
-      66,
+      65,
       30,
       0,
       31,
@@ -2634,7 +2566,7 @@
       "STRING"
     ],
     [
-      67,
+      66,
       27,
       1,
       31,
@@ -2643,7 +2575,7 @@
     ]
   ],
   "last_node_id": 32,
-  "last_link_id": 67,
+  "last_link_id": 66,
   "definitions": {
     "subgraphs": [
       {

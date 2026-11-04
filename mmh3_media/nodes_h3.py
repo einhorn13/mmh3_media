@@ -1,16 +1,14 @@
 from __future__ import annotations
 
-from .h3_contract import h3_latent_contract_from_resource, validate_h3_latent_contract
+from .h3_contract import h3_latent_contract_from_resource
 
 from .node_support import (
     CATEGORY,
-    H3_LATENT_ORIGINS,
     MMH3,
     MMH3ResourceError,
     _packet,
     build_h3_continuation_handover,
     concat_h3_av_latent,
-    deep_copy_json,
     encode_decoded_prefix,
     get_resource_payload,
     io,
@@ -23,7 +21,7 @@ class MMH3H3AudioVAE(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MMH3H3AudioVAE", display_name="H3 Audio VAE · Preserve Onset", category=CATEGORY,
+            node_id="MMH3H3AudioVAE", display_name="H3 Audio VAE · Preserve Onset", category=CATEGORY + "/Advanced",
             description="Prevent generic center cropping before H3 audio encoding. Uses a private VAE wrapper; source PCM and shared loader state are unchanged.",
             inputs=[io.Vae.Input("audio_vae")], outputs=[io.Vae.Output("audio_vae")],
         )
@@ -40,7 +38,7 @@ class MMH3H3ContinuationGuide(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MMH3H3ContinuationGuide", display_name="Continuation End Frame", category=CATEGORY,
+            node_id="MMH3H3ContinuationGuide", display_name="Continuation End Frame", category=CATEGORY + "/Continue",
             description="Optionally guide the end of a continuation. Without an image, conditioning is unchanged.",
             inputs=[
                 io.Conditioning.Input("positive"),
@@ -70,7 +68,7 @@ class MMH3H3AVSeparate(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3AVSeparate",
             display_name="MMH3 H3 AV Separate",
-            category=CATEGORY,
+            category=CATEGORY + "/Advanced",
             description="Strictly split a MiniMax H3 joint AV latent into video and audio branches. Preserves auxiliary LATENT fields and split noise masks without copying tensor storage.",
             inputs=[io.Latent.Input("av_latent")],
             outputs=[
@@ -91,7 +89,7 @@ class MMH3H3AVCombine(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3AVCombine",
             display_name="MMH3 H3 AV Combine",
-            category=CATEGORY,
+            category=CATEGORY + "/Advanced",
             description="Combine separated MiniMax H3 video/audio latents into one joint AV latent. Rejects batch/layout/duration mismatches instead of silently trimming or padding audio.",
             inputs=[
                 io.Latent.Input("video_latent"),
@@ -105,104 +103,13 @@ class MMH3H3AVCombine(io.ComfyNode):
         return io.NodeOutput(concat_h3_av_latent(video_latent, audio_latent))
 
 
-class MMH3H3Provenance(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MMH3H3Provenance",
-            display_name="MMH3 H3 Provenance",
-            category=CATEGORY,
-            description="Declare how the stored H3 AV latent was produced without loading or rewriting the latent payload.",
-            inputs=[
-                MMH3.Input("packet"),
-                io.Combo.Input(
-                    "origin",
-                    options=list(H3_LATENT_ORIGINS),
-                    default="sampler_output",
-                    tooltip="Use sampler_output only when you know this is the direct output of an H3 sampler. This changes metadata only.",
-                ),
-            ],
-            outputs=[MMH3.Output("packet"), io.String.Output("status")],
-        )
-
-    @classmethod
-    def execute(cls, packet, origin: str) -> io.NodeOutput:
-        packet = _packet(packet)
-        res = packet.get_primary("latent")
-        if res is None:
-            raise MMH3ResourceError("Packet has no primary H3 latent")
-        contract = h3_latent_contract_from_resource(res)
-        contract["origin"] = origin
-        contract = validate_h3_latent_contract(contract)
-        extensions = deep_copy_json(res.get("extensions", {}))
-        extensions.setdefault("minimax_h3", {})["latent"] = contract
-        out = packet.update_resource(res["id"], extensions=extensions)
-        binding = contract["binding"]
-        status = f"origin={origin}; geometry={binding['geometry']}; time={binding['time']}"
-        return io.NodeOutput(out, status)
-
-
-class MMH3H3Compatibility(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MMH3H3Compatibility",
-            display_name="MMH3 H3 Compatibility",
-            category=CATEGORY,
-            description="Manifest-only structural compatibility check for two H3 AV packets before a future seam/stitch adapter. Never approves naive latent concatenation.",
-            inputs=[MMH3.Input("packet_a"), MMH3.Input("packet_b")],
-            outputs=[
-                io.Boolean.Output("seam_compatible"),
-                io.String.Output("summary"),
-                io.String.Output("info_json"),
-            ],
-        )
-
-    @classmethod
-    def execute(cls, packet_a, packet_b) -> io.NodeOutput:
-        left = _packet(packet_a).get_primary("latent")
-        right = _packet(packet_b).get_primary("latent")
-        reasons: list[str] = []
-        warnings: list[str] = []
-        if left is None or right is None:
-            reasons.append("both packets require a primary H3 latent")
-        else:
-            a = h3_latent_contract_from_resource(left)
-            b = h3_latent_contract_from_resource(right)
-            if a["canvas"] != b["canvas"]:
-                reasons.append("canvas geometry differs")
-            for key in ("fps", "audio_sample_rate", "audio_latent_rate"):
-                if a["timeline"].get(key) != b["timeline"].get(key):
-                    reasons.append(f"timeline {key} differs")
-            if a["binding"]["geometry"] != "bound" or b["binding"]["geometry"] != "bound":
-                reasons.append("geometry binding is not bound")
-            if a["binding"]["time"] != "bound" or b["binding"]["time"] != "bound":
-                reasons.append("time binding is not bound")
-            if a.get("origin") != "sampler_output" or b.get("origin") != "sampler_output":
-                warnings.append("one or both latents are not direct sampler outputs")
-        result = {
-            "compatible": not reasons,
-            "reasons": reasons,
-            "warnings": warnings,
-            "naive_latent_concat_safe": False,
-        }
-        summary = (
-            "H3 seam source compatibility: OK. Naive latent concatenation remains unsafe."
-            if result["compatible"] else
-            "H3 seam source compatibility: NO — " + "; ".join(reasons)
-        )
-        if warnings:
-            summary += " Warnings: " + " | ".join(warnings)
-        return io.NodeOutput(bool(result["compatible"]), summary, json.dumps(result, ensure_ascii=False, indent=2))
-
-
 class MMH3H3ContinuationHandover(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MMH3H3ContinuationHandover",
             display_name="MMH3 H3 Continuation Handover",
-            category=CATEGORY,
+            category=CATEGORY + "/Continue",
             description=(
                 "Build a fresh joint AV sampling target from the tail of a direct H3 sampler output. "
                 "Creates native per-stream noise masks; never concatenates latents."
@@ -317,7 +224,7 @@ class MMH3H3DecodedContinuation(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3DecodedContinuation",
             display_name="MMH3 H3 Decoded Continuation",
-            category=CATEGORY,
+            category=CATEGORY + "/Continue",
             description=(
                 "Build an H3 continuation target from the synchronized tail of decoded packet video/audio. "
                 "Normalizes to 24 FPS, stereo 32 kHz, VAE-encodes the prefix and records the lossy round trip."

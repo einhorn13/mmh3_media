@@ -5,6 +5,7 @@ from typing import Any, Mapping, Sequence
 
 from .constants import AUDIO_LATENT_FPS, AUDIO_SAMPLE_RATE, FPS
 from .core import MMH3Media
+from .errors import DATA_ERRORS
 from .inspection import inspect_packet
 from .resource_model import resource_facts
 from .h3_contract import validate_h3_continuation_compatibility, validate_h3_refine_compatibility
@@ -243,7 +244,7 @@ def preflight_packet(
                 validate_h3_continuation_compatibility(contract)
             else:
                 validate_h3_refine_compatibility(contract, width=int(width) if width is not None else None, height=int(height) if height is not None else None)
-        except Exception as e:
+        except DATA_ERRORS as e:
             code = "unsafe_latent_origin" if origin != "sampler_output" else "unsafe_h3_latent_contract"
             _add(diagnostics, "error", code, str(e))
     if operation == "stitch":
@@ -333,7 +334,7 @@ def preflight_packet(
         else:
             try:
                 contract = parse_add_guide_contract(runtime_contracts[ADD_GUIDE_NODE_ID])
-            except Exception as exc:
+            except DATA_ERRORS as exc:
                 _add(diagnostics, "error", "add_guide_contract_invalid", str(exc))
             else:
                 add_guide_facts = {
@@ -362,7 +363,7 @@ def preflight_packet(
         else:
             try:
                 contract = parse_tile_guider_contract(runtime_contracts[TILE_GUIDER_NODE_ID])
-            except Exception as exc:
+            except DATA_ERRORS as exc:
                 _add(diagnostics, "error", "tile_guider_contract_invalid", str(exc))
             else:
                 tile_guider_facts = {

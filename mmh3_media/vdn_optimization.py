@@ -66,8 +66,8 @@ def _vdn_model_roots() -> tuple[Path, ...]:
         models_dir = getattr(folder_paths, "models_dir", None)
         if models_dir:
             roots.append(Path(models_dir) / "vdn")
-    except Exception:
-        pass
+    except ImportError:
+        pass  # Outside ComfyUI: only explicit roots are searched.
 
     unique: list[Path] = []
     seen: set[str] = set()

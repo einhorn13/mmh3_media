@@ -623,99 +623,28 @@
       ]
     },
     {
-      "id": 311,
-      "type": "MMH3SaveVideo",
-      "title": "Save Video · encode once",
+      "title": "Save result",
       "pos": [
         1800,
         125
       ],
       "size": [
-        380,
-        490
+        400,
+        560
       ],
       "flags": {},
-      "order": 8,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3F01Save"
+      },
+      "order": 8,
+      "id": 311,
+      "type": "MMH3F01Save",
       "inputs": [
-        {
-          "name": "video",
-          "type": "VIDEO",
-          "link": 9
-        },
-        {
-          "name": "filename_prefix",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "filename_prefix"
-          }
-        },
-        {
-          "name": "format",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "format"
-          }
-        },
-        {
-          "name": "codec",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "codec"
-          }
-        },
         {
           "name": "packet",
           "type": "MMH3_MEDIA",
           "link": 10
-        }
-      ],
-      "outputs": [
-        {
-          "name": "video",
-          "type": "VIDEO",
-          "links": []
-        },
-        {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "links": [
-            8
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "MMH3SaveVideo"
-      },
-      "widgets_values": [
-        "video/MMH3_F05_upscale_stitch",
-        "auto",
-        "auto"
-      ]
-    },
-    {
-      "id": 312,
-      "type": "MMH3Save",
-      "title": "Save MMH3",
-      "pos": [
-        1800,
-        690
-      ],
-      "size": [
-        380,
-        490
-      ],
-      "flags": {},
-      "order": 9,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "link": 8
         },
         {
           "name": "filename_prefix",
@@ -723,24 +652,36 @@
           "link": null,
           "widget": {
             "name": "filename_prefix"
-          },
-          "label": "Filename"
-        },
-        {
-          "name": "target",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "target"
           }
         },
         {
-          "name": "overwrite",
+          "name": "save_video",
           "type": "BOOLEAN",
           "link": null,
           "widget": {
-            "name": "overwrite"
+            "name": "save_video"
           }
+        },
+        {
+          "name": "save_archive",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "save_archive"
+          }
+        },
+        {
+          "name": "options",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "options"
+          }
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 9
         }
       ],
       "outputs": [
@@ -750,18 +691,16 @@
           "links": []
         },
         {
-          "name": "path",
+          "name": "archive_path",
           "type": "STRING",
           "links": []
         }
       ],
-      "properties": {
-        "Node name for S&R": "MMH3Save"
-      },
       "widgets_values": [
-        "mmh3/MMH3_F05_upscale_stitch",
-        "output",
-        false
+        "MMH3/MMH3_F05_upscale_stitch",
+        true,
+        true,
+        "Auto"
       ]
     },
     {
@@ -905,19 +844,11 @@
       "VAE"
     ],
     [
-      8,
-      311,
-      1,
-      312,
-      0,
-      "MMH3_MEDIA"
-    ],
-    [
       9,
       400,
       1,
       311,
-      0,
+      5,
       "VIDEO"
     ],
     [
@@ -925,7 +856,7 @@
       400,
       0,
       311,
-      4,
+      0,
       "MMH3_MEDIA"
     ],
     [

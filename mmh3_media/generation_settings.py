@@ -142,3 +142,18 @@ __all__ = [
     "adapt_h3_canvas",
     "build_generation_settings",
 ]
+
+
+def auto_source_geometry(packet) -> dict[str, Any]:
+    """First usable frame/reference geometry, or the H3 text canvas when the packet has none."""
+    from .inspection import inspect_packet
+    from .resource_model import resource_facts
+    geometry = inspect_packet(packet).get("geometry") or {}
+    if not geometry.get("width") or not geometry.get("height"):
+        # inspect_packet covers keyframes and a single reference video.
+        for ref in packet.filter_resource_refs(kind="image", role="reference"):
+            facts = resource_facts(ref.descriptor)
+            if facts.get("width") and facts.get("height"):
+                return {"width": facts["width"], "height": facts["height"]}
+        return {"width": 1344, "height": 768}
+    return geometry

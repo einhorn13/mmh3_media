@@ -46,7 +46,7 @@ app.registerExtension({
         for (const refresh of refreshers.values()) void refresh();
     },
     nodeCreated(node) {
-        const isSave = node.comfyClass === "MMH3Save";
+        const isSave = node.comfyClass === "MMH3Save" || node.comfyClass === "MMH3F01Save";
         if (!isSave && node.comfyClass !== "MMH3Load") return;
         installStyles();
         const card = element("div", "mmh3-gallery");

@@ -18,7 +18,7 @@ def refinement_template(packet, *, method, scale, checkpoint, clip_name, video_v
     if method == "masked_tiles":
         validate_refinement_mask(mask)
     name = "full" if method == "full_frame" else "tile"
-    template = json.loads((Path(__file__).resolve().parents[1] / f"automation/workflows/mmh3_refine_{name}_api.json").read_text(encoding="utf-8"))
+    template = json.loads((Path(__file__).resolve().parents[1] / f"example_workflows/automation/mmh3_refine_{name}_api.json").read_text(encoding="utf-8"))
     def find(kind):
         found = [(k, n) for k, n in template.items() if n["class_type"] == kind]
         if len(found) != 1:
@@ -51,7 +51,43 @@ def refinement_template(packet, *, method, scale, checkpoint, clip_name, video_v
                     n["inputs"]["decode_info_json"] = ""
             pack["inputs"]["latent"] = ["MaskRestore", 0]
             pack["inputs"]["mode"] = "masked_pixel_composite"
+    _add_control(template, packet, method, prepare_key, pack)
     return template, load_key, pack_key
+
+
+def _add_control(template, packet, method, prepare_key, pack):
+    """Apply the packet's H3 Control at the refined canvas, as H3 Generate does."""
+    from .control_contract import get_control_configuration
+    from .control_provider import h3_fun_control_video_required
+    config = get_control_configuration(packet)
+    if config is None or config.strength == 0.0:
+        return
+    if method == "masked_tiles":
+        raise MMH3ResourceError("masked_tiles composites pixels; use tiles with H3 Control · Inpaint for model-level masked refine")
+    from .engine_selection import select_control_checkpoint
+    video_vae = next(n["inputs"]["vae"] for n in template.values() if n["class_type"] == "MMH3H3VideoDecode")
+    controls = {}
+    if h3_fun_control_video_required(config):
+        template["ControlVideo"] = {"class_type": "MMH3ControlVideo", "inputs": {"packet": [prepare_key, 0], "usage": "control_video",
+                                    "resource_id": config.control_video_resource_id, "target_fps": 24.0}}
+        controls["control_video"] = ["ControlVideo", 0]
+    if config.control_kind == "inpaint":
+        template["ControlSource"] = {"class_type": "MMH3ControlVideo", "inputs": {"packet": [prepare_key, 0], "usage": "inpaint_source",
+                                     "resource_id": config.inpaint_source_resource_id, "target_fps": 24.0}}
+        controls.update(source_video=["ControlSource", 0], mask=packet.ref(config.mask_resource_id).materialize())
+    if method == "tiles":
+        _, tile = next((k, n) for k, n in template.items() if n["class_type"] == "MMH3H3NativeTileRefine")
+        tile["inputs"].update(packet=[prepare_key, 0], control_vae=video_vae, **controls)
+        pack["inputs"]["control_process_info_json"] = [next(k for k, n in template.items() if n is tile), 6]
+        return
+    stored = packet.manifest.get("extensions", {}).get("minimax_h3", {}).get("control_checkpoint", "Auto")
+    shift = next(n for n in template.values() if n["class_type"] == "MiniMaxH3SigmaShift")
+    template["FunControl"] = {"class_type": "MMH3H3FunControl", "inputs": {
+        "packet": [prepare_key, 0], "model": shift["inputs"]["model"], "vae": video_vae,
+        "control_checkpoint": select_control_checkpoint(stored, config.effective_algorithm),
+        "width": [prepare_key, 3], "height": [prepare_key, 4], "target_frames": [prepare_key, 5], **controls}}
+    shift["inputs"]["model"] = ["FunControl", 0]
+    pack["inputs"]["control_process_info_json"] = ["FunControl", 3]
 
 
 class _Ports:

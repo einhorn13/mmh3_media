@@ -9,202 +9,13 @@ from .node_support import (
     MMH3ResourceError,
     _packet,
     build_streaming_stitch,
-    commit_chain_segment,
     inspect_stitch_packets,
     io,
     json,
     materialize_streaming_segment,
     pack_h3_result,
-    start_chain,
     unpack_primary,
-    validate_chain,
-    validate_reroll_source,
 )
-
-class MMH3ChainStart(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MMH3ChainStart",
-            display_name="MMH3 Chain Start",
-            category=CATEGORY,
-            description="Initialize an embedded F04 chain manifest. Existing valid chain state is preserved unchanged.",
-            inputs=[
-                MMH3.Input("packet"),
-                io.String.Input("name", default=""),
-                io.String.Input("chain_id", default="", advanced=True),
-                io.String.Input("scene_id", default="", advanced=True),
-                io.Int.Input("reanchor_every_segments", default=4, min=1, max=1000, advanced=True),
-            ],
-            outputs=[MMH3.Output("packet"), io.String.Output("summary"), io.String.Output("info_json")],
-        )
-
-    @classmethod
-    def execute(
-        cls,
-        packet,
-        name: str,
-        chain_id: str,
-        scene_id: str,
-        reanchor_every_segments: int,
-    ) -> io.NodeOutput:
-        out = start_chain(
-            _packet(packet),
-            name=name,
-            chain_id=chain_id,
-            scene_id=scene_id,
-            reanchor_every_segments=int(reanchor_every_segments),
-        )
-        report = validate_chain(out, require_head_state=False)
-        return io.NodeOutput(out, report.summary(), json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
-
-
-class MMH3ChainCommit(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MMH3ChainCommit",
-            display_name="MMH3 Chain Commit Segment",
-            category=CATEGORY,
-            description=(
-                "Commit the latest atomic process result as append, reroll or re-anchor state. "
-                "Returns the deterministic archive prefix for MMH3 Save."
-            ),
-            inputs=[
-                MMH3.Input("packet"),
-                io.Combo.Input("action", options=["append", "reroll", "reanchor"], default="append"),
-                io.String.Input("target_segment_id", default="", advanced=True),
-                io.String.Input("archive_prefix", default="", advanced=True),
-                MMH3.Input(
-                    "chain_packet",
-                    optional=True,
-                    tooltip="Required for reroll: latest authoritative ledger packet, separate from regenerated result.",
-                ),
-            ],
-            outputs=[
-                MMH3.Output("packet"),
-                io.String.Output("segment_id"),
-                io.String.Output("scene_id"),
-                io.Int.Output("revision"),
-                io.String.Output("filename_prefix"),
-                io.String.Output("summary"),
-                io.String.Output("info_json"),
-            ],
-        )
-
-    @classmethod
-    def execute(
-        cls,
-        packet,
-        action: str,
-        target_segment_id: str,
-        archive_prefix: str,
-        chain_packet=None,
-    ) -> io.NodeOutput:
-        result = commit_chain_segment(
-            _packet(packet),
-            action=action,
-            target_segment_id=target_segment_id,
-            archive_prefix=archive_prefix,
-            chain_packet=_packet(chain_packet) if chain_packet is not None else None,
-        )
-        info = result.validation.to_dict()
-        info.update(
-            {
-                "segment_id": result.segment_id,
-                "scene_id": result.scene_id,
-                "revision": result.revision,
-                "filename_prefix": result.filename_prefix,
-            }
-        )
-        return io.NodeOutput(
-            result.packet,
-            result.segment_id,
-            result.scene_id,
-            result.revision,
-            result.filename_prefix,
-            result.validation.summary(),
-            json.dumps(info, ensure_ascii=False, indent=2),
-        )
-
-
-class MMH3ChainValidate(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MMH3ChainValidate",
-            display_name="MMH3 Chain Validate Resume",
-            category=CATEGORY,
-            description="Validate chain topology and prove that current primary resources match the recorded head.",
-            inputs=[
-                MMH3.Input("packet"),
-                io.Boolean.Input("require_head_state", default=True, advanced=True),
-                io.Boolean.Input("fail_on_invalid", default=True, advanced=True),
-            ],
-            outputs=[
-                MMH3.Output("packet"),
-                io.Boolean.Output("ready"),
-                io.Boolean.Output("should_reanchor"),
-                io.String.Output("summary"),
-                io.String.Output("info_json"),
-            ],
-        )
-
-    @classmethod
-    def execute(cls, packet, require_head_state: bool, fail_on_invalid: bool) -> io.NodeOutput:
-        packet = _packet(packet)
-        report = validate_chain(packet, require_head_state=bool(require_head_state))
-        if bool(fail_on_invalid) and not report.ready:
-            raise MMH3ResourceError("F04 chain resume blocked: " + "; ".join(report.reasons))
-        return io.NodeOutput(
-            packet,
-            report.ready,
-            report.should_reanchor,
-            report.summary(),
-            json.dumps(report.to_dict(), ensure_ascii=False, indent=2),
-        )
-
-
-class MMH3ChainValidateRerollSource(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MMH3ChainValidateRerollSource",
-            display_name="MMH3 Chain Validate Reroll Source",
-            category=CATEGORY,
-            description=(
-                "Prove that a separately loaded source packet matches the parent/root state required "
-                "to regenerate the selected segment."
-            ),
-            inputs=[
-                MMH3.Input("chain_packet"),
-                MMH3.Input("source_packet"),
-                io.String.Input("target_segment_id"),
-            ],
-            outputs=[MMH3.Output("source_packet"), io.String.Output("summary"), io.String.Output("info_json")],
-        )
-
-    @classmethod
-    def execute(cls, chain_packet, source_packet, target_segment_id: str) -> io.NodeOutput:
-        chain_packet = _packet(chain_packet)
-        source_packet = _packet(source_packet)
-        report = validate_reroll_source(
-            chain_packet,
-            source_packet,
-            target_segment_id=target_segment_id,
-        )
-        if not report.ready:
-            raise MMH3ResourceError("F04 reroll source blocked: " + "; ".join(report.reasons))
-        summary = (
-            f"READY · reroll {report.target_segment_id} from "
-            f"{report.expected_parent_segment_id or 'chain root'}"
-        )
-        return io.NodeOutput(
-            source_packet,
-            summary,
-            json.dumps(report.to_dict(), ensure_ascii=False, indent=2),
-        )
-
 
 class MMH3VideoStitch(io.ComfyNode):
     @classmethod
@@ -212,7 +23,7 @@ class MMH3VideoStitch(io.ComfyNode):
         return io.Schema(
             node_id="MMH3VideoStitch",
             display_name="MMH3 Video Stitch",
-            category=CATEGORY,
+            category=CATEGORY + "/Assemble",
             description=(
                 "Streaming decoded RGB/PCM stitch. Auto Seamless analyzes scene continuity and motion inside "
                 "the fixed overlap, choosing either a crossfade or a motion-safe ownership cut. Seam-local "
@@ -325,7 +136,7 @@ class MMH3H3LatentStitch(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3LatentStitch",
             display_name="MMH3 H3 Latent Stitch",
-            category=CATEGORY,
+            category=CATEGORY + "/Assemble",
             description=(
                 "Assemble provenance-linked H3 continuation segments in joint AV latent space. "
                 "Trims duplicated continuation prefixes, preserves H3 video phase, and resolves audio ticks "
@@ -375,7 +186,7 @@ class MMH3Unpack(io.ComfyNode):
         return io.Schema(
             node_id="MMH3Unpack",
             display_name="MMH3 Unpack",
-            category=CATEGORY,
+            category=CATEGORY + "/Advanced",
             description="Explicit interoperability escape hatch. Materializes primary singleton resources; use typed Get nodes when only one heavy resource is needed.",
             inputs=[MMH3.Input("packet")],
             outputs=[

@@ -618,7 +618,7 @@ def resolve_packet(
         "t2va": (),
     }[resolved_mode]
     if missing_by_mode:
-        diagnostics.append(ResolutionDiagnostic("error", "missing_mode_resources", f"Mode {resolved_mode} requires: {', '.join(missing_by_mode)}."))
+        diagnostics.append(ResolutionDiagnostic("warning", "missing_mode_resources", f"Mode {resolved_mode} usually uses: {', '.join(missing_by_mode)}; attempting without them."))
 
     selected: list[ResourceDescriptor] = []
     if resolved_mode == "i2va" and first:

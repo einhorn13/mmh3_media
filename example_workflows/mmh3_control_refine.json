@@ -1,0 +1,753 @@
+{
+  "groups": [
+    {
+      "id": 1,
+      "title": "01 · SOURCE & CONTROL",
+      "bounding": [
+        35,
+        40,
+        460,
+        920
+      ],
+      "color": "#34546a",
+      "font_size": 22,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "02 · CONTROL & ENGINE",
+      "bounding": [
+        505,
+        40,
+        440,
+        700
+      ],
+      "color": "#4b6067",
+      "font_size": 22,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "03 · REFINE & SAVE",
+      "bounding": [
+        965,
+        40,
+        900,
+        640
+      ],
+      "color": "#665d50",
+      "font_size": 22,
+      "flags": {}
+    }
+  ],
+  "nodes": [
+    {
+      "title": "1 · Source",
+      "pos": [
+        60,
+        90
+      ],
+      "size": [
+        380,
+        490
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3Load"
+      },
+      "order": 0,
+      "id": 1,
+      "type": "MMH3Load",
+      "inputs": [
+        {
+          "name": "file",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "file"
+          }
+        },
+        {
+          "name": "verify",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "verify"
+          }
+        },
+        {
+          "name": "path_override",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "path_override"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "widgets_values": [
+        "(none)",
+        "on_access",
+        ""
+      ]
+    },
+    {
+      "title": "2 · Control video · preprocessed pose, depth or edges",
+      "pos": [
+        60,
+        640
+      ],
+      "size": [
+        410,
+        300
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "LoadVideo"
+      },
+      "order": 1,
+      "id": 2,
+      "type": "LoadVideo",
+      "inputs": [
+        {
+          "name": "file",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "file"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "widgets_values": [
+        ""
+      ]
+    },
+    {
+      "title": "Inpaint only · mask image (white = regenerate)",
+      "pos": [
+        -390,
+        90
+      ],
+      "size": [
+        380,
+        490
+      ],
+      "flags": {},
+      "mode": 4,
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "order": 2,
+      "id": 3,
+      "type": "LoadImage",
+      "inputs": [
+        {
+          "name": "image",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "image"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": []
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": [
+            3
+          ]
+        }
+      ],
+      "widgets_values": [
+        ""
+      ]
+    },
+    {
+      "title": "3 · Control",
+      "pos": [
+        530,
+        90
+      ],
+      "size": [
+        390,
+        260
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3H3Control"
+      },
+      "order": 3,
+      "id": 4,
+      "type": "MMH3H3Control",
+      "inputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "link": 1
+        },
+        {
+          "name": "mode",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "mode"
+          }
+        },
+        {
+          "name": "mode.control_kind",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "mode.control_kind"
+          }
+        },
+        {
+          "name": "mode.strength",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "mode.strength"
+          }
+        },
+        {
+          "name": "mode.start_percent",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "mode.start_percent"
+          }
+        },
+        {
+          "name": "mode.end_percent",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "mode.end_percent"
+          }
+        },
+        {
+          "name": "mode.temporal_policy",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "mode.temporal_policy"
+          }
+        },
+        {
+          "name": "control_checkpoint",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "control_checkpoint"
+          }
+        },
+        {
+          "name": "control_video",
+          "type": "*",
+          "link": 2
+        },
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": 3
+        },
+        {
+          "name": "source_video",
+          "type": "*",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": [
+            4
+          ]
+        }
+      ],
+      "widgets_values": [
+        "Structure",
+        "depth",
+        1.0,
+        0.0,
+        1.0,
+        "trim",
+        "Auto"
+      ]
+    },
+    {
+      "title": "4 · Models and quality",
+      "pos": [
+        530,
+        400
+      ],
+      "size": [
+        390,
+        320
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3H3Engine"
+      },
+      "order": 4,
+      "id": 5,
+      "type": "MMH3H3Engine",
+      "inputs": [
+        {
+          "name": "checkpoint",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "checkpoint"
+          }
+        },
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        },
+        {
+          "name": "video_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "video_vae_name"
+          }
+        },
+        {
+          "name": "audio_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio_vae_name"
+          }
+        },
+        {
+          "name": "profile",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "profile"
+          }
+        },
+        {
+          "name": "mode",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "mode"
+          }
+        },
+        {
+          "name": "lora_entries_json",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "lora_entries_json"
+          }
+        },
+        {
+          "name": "lora_catalog",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "lora_catalog"
+          }
+        },
+        {
+          "name": "speed",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "speed"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "engine",
+          "type": "STRING",
+          "links": [
+            5
+          ]
+        }
+      ],
+      "widgets_values": [
+        "Auto",
+        "Auto",
+        "Auto",
+        "Auto",
+        "Auto",
+        "auto",
+        "[]",
+        "None",
+        "Off"
+      ]
+    },
+    {
+      "title": "5 · Refine",
+      "pos": [
+        990,
+        90
+      ],
+      "size": [
+        400,
+        470
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3H3Refine"
+      },
+      "order": 5,
+      "id": 6,
+      "type": "MMH3H3Refine",
+      "inputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "link": 4
+        },
+        {
+          "name": "method",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "method"
+          }
+        },
+        {
+          "name": "scale",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "scale"
+          }
+        },
+        {
+          "name": "checkpoint",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "checkpoint"
+          }
+        },
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        },
+        {
+          "name": "video_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "video_vae_name"
+          }
+        },
+        {
+          "name": "audio_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio_vae_name"
+          }
+        },
+        {
+          "name": "denoise",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "denoise"
+          }
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "steps"
+          }
+        },
+        {
+          "name": "audio_policy",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio_policy"
+          }
+        },
+        {
+          "name": "tile_width",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "tile_width"
+          }
+        },
+        {
+          "name": "tile_height",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "tile_height"
+          }
+        },
+        {
+          "name": "overlap",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "overlap"
+          }
+        },
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": null
+        },
+        {
+          "name": "preserve_audio",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "preserve_audio"
+          }
+        },
+        {
+          "name": "audio_fit",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio_fit"
+          }
+        },
+        {
+          "name": "audio_source",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "audio_source"
+          }
+        },
+        {
+          "name": "engine",
+          "type": "STRING",
+          "link": 5
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": [
+            6
+          ]
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": [
+            7
+          ]
+        }
+      ],
+      "widgets_values": [
+        "full_frame",
+        1.5,
+        "Auto",
+        "Auto",
+        "Auto",
+        "Auto",
+        0.25,
+        0,
+        "source_pcm",
+        640,
+        384,
+        64,
+        true,
+        "cut",
+        "auto"
+      ]
+    },
+    {
+      "title": "6 · Save result",
+      "pos": [
+        1440,
+        90
+      ],
+      "size": [
+        400,
+        560
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3F01Save"
+      },
+      "order": 6,
+      "id": 7,
+      "type": "MMH3F01Save",
+      "inputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "link": 6
+        },
+        {
+          "name": "filename_prefix",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "filename_prefix"
+          }
+        },
+        {
+          "name": "save_video",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "save_video"
+          }
+        },
+        {
+          "name": "save_archive",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "save_archive"
+          }
+        },
+        {
+          "name": "options",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "options"
+          }
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": []
+        },
+        {
+          "name": "archive_path",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "MMH3/ControlRefine",
+        true,
+        true,
+        "Auto"
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      4,
+      0,
+      "MMH3_MEDIA"
+    ],
+    [
+      2,
+      2,
+      0,
+      4,
+      8,
+      "*"
+    ],
+    [
+      3,
+      3,
+      1,
+      4,
+      9,
+      "MASK"
+    ],
+    [
+      4,
+      4,
+      0,
+      6,
+      0,
+      "MMH3_MEDIA"
+    ],
+    [
+      5,
+      5,
+      0,
+      6,
+      17,
+      "STRING"
+    ],
+    [
+      6,
+      6,
+      0,
+      7,
+      0,
+      "MMH3_MEDIA"
+    ],
+    [
+      7,
+      6,
+      1,
+      7,
+      5,
+      "VIDEO"
+    ]
+  ],
+  "last_node_id": 7,
+  "last_link_id": 7,
+  "version": 0.4,
+  "definitions": {
+    "subgraphs": []
+  }
+}

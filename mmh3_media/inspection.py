@@ -4,6 +4,7 @@ import math
 from typing import Any, Mapping
 
 from .core import MMH3Media
+from .errors import DATA_ERRORS
 from .h3 import validate_h3_av_latent
 from .h3_contract import h3_latent_contract_from_resource
 from .h3_resource_semantics import find_context_resource
@@ -46,7 +47,7 @@ def _h3_contract(packet: MMH3Media, warnings: list[str]) -> dict[str, Any] | Non
         return None
     try:
         contract = h3_latent_contract_from_resource(ref.descriptor)
-    except Exception as exc:
+    except DATA_ERRORS as exc:
         warnings.append(f"H3 latent contract: {exc}")
         return None
     if ref.resource_id in packet.payloads:
@@ -59,7 +60,7 @@ def _h3_contract(packet: MMH3Media, warnings: list[str]) -> dict[str, Any] | Non
                 warnings.append("H3 latent payload geometry differs from its canonical contract")
             if info.frames is not None and info.frames != timeline.get("frames"):
                 warnings.append("H3 latent payload frame count differs from its canonical contract")
-        except Exception as exc:
+        except (*DATA_ERRORS, RuntimeError) as exc:
             warnings.append(f"H3 AV latent validation: {exc}")
     return contract
 

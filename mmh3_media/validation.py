@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .constants import FORMAT_NAME, SCHEMA_VERSION
-from .errors import MMH3FormatError
+from .errors import DATA_ERRORS, MMH3FormatError
 from .schema import validate_manifest
 
 
@@ -21,7 +21,7 @@ class ValidationReport:
 def validate_packet_manifest(manifest: Any) -> ValidationReport:
     try:
         validate_manifest(manifest, allow_unknown_kinds=False)
-    except Exception as exc:
+    except DATA_ERRORS as exc:
         return ValidationReport(False, (str(exc),), ())
     warnings: list[str] = []
     if manifest.get("format") != FORMAT_NAME:

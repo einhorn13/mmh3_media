@@ -7,6 +7,8 @@ dist/
 
 # Isolated ComfyUI runtime state and generated evidence are local-only.
 .comfy_test_instance/
+.test-deps/
+.test-local/
 _runtime/
 _audit/
 
@@ -19,18 +21,7 @@ _audit/
 
 # Local development tools and agent workspace (not required by the custom node).
 /tests/
-/workflow_recipes/
-/requirements-dev.txt
-/deploy.py
-/export.py
-/package_manifest.py
-/workflow_generate.py
-/workflow_migrate_ui.py
-/workflow_primary.py
-/workflow_refresh.py
-/workflow_review.py
-/workflow_schema.py
-/workflow_validation.py
+/tools/
 /_robots/
 /.agents/
 /.codex/

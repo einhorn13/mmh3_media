@@ -93,7 +93,7 @@ def _cache_base_root() -> Path:
         import folder_paths  # type: ignore
 
         return Path(folder_paths.get_temp_directory()) / "mmh3_media_cache"
-    except Exception:
+    except (ImportError, AttributeError):
         return Path(tempfile.gettempdir()) / "mmh3_media_cache"
 
 

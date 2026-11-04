@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import torch
 import torch.nn.functional as F
+import logging
 
 from .errors import MMH3ResourceError
 
@@ -22,20 +23,23 @@ def checked_audio(audio):
 def select_source_audio(packet, source="auto", audio=None):
     """Explicit input > selected slot/id > primary > active audio > video sound.
 
-    Independent tracks are never mixed or arbitrarily selected. Historical
-    auxiliary resources are considered only when explicitly selected/primary.
+    Independent tracks are never mixed. If several are available, the first in
+    reference order is used with a warning. Explicit selection remains available.
     """
     if audio is not None:
         checked_audio(audio)
         return audio, {"source": "audio_input"}
     if not isinstance(source, str) or not source.strip():
-        raise MMH3ResourceError("Choose an audio source: auto, audio:0, video:0, or a resource ID")
+        logging.getLogger(__name__).warning("Audio source is empty; selecting automatically")
+        source = "auto"
     source = source.strip()
     resources = packet.manifest["resources"]
     active = [r for r in resources if r["kind"] in {"audio", "video"} and r.get("role") == "reference"
               and r.get("extensions", {}).get("minimax_h3", {}).get("reference", {}).get("enabled", True)]
     from .reference_cards import reference_slots
     slots = {key: r for key, r in reference_slots(packet)}
+    active_ids = {r["id"] for r in active}
+    active = [r for r in slots.values() if r["id"] in active_ids]
 
     def read(resource):
         # A separate paired soundtrack is authoritative over an embedded one.
@@ -63,17 +67,18 @@ def select_source_audio(packet, source="auto", audio=None):
 
     def ambiguous(candidates):
         choices = [next((k for k, r in slots.items() if r["id"] == c["id"]), c["id"]) for c in candidates]
-        raise MMH3ResourceError("Multiple source soundtracks; choose Audio source: " + ", ".join(choices)
-                                + ". They will not be mixed automatically.")
+        logging.getLogger(__name__).warning("Multiple source soundtracks (%s); using %s. Set Audio source to choose another; tracks are not mixed.",
+                                            ", ".join(choices), choices[0])
 
     if source != "auto":
         resource = slots.get(source) or next((r for r in resources if r["id"] == source), None)
         if resource is None or resource["kind"] not in {"audio", "video"}:
-            raise MMH3ResourceError(f"Audio source {source!r} is unavailable; choose auto or an existing audio/video slot")
-        result, report = read(resource)
-        if result is None:
-            raise MMH3ResourceError(f"Selected audio source {source!r} has no soundtrack")
-        return result, report
+            logging.getLogger(__name__).warning("Audio source %r is unavailable; selecting automatically", source)
+        else:
+            result, report = read(resource)
+            if result is not None:
+                return result, report
+            logging.getLogger(__name__).warning("Audio source %r has no soundtrack; selecting automatically", source)
     # Refit the original on a new run, rather than stretching an already fitted
     # output repeatedly. The binding applies only to this protected output slot.
     saved = packet.manifest.get("extensions", {}).get("minimax_h3", {}).get("audio_preservation", {})

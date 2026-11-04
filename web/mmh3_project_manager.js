@@ -17,24 +17,28 @@ function upstream(node, name = "packet") {
     const link = node?.graph?.links?.get?.(id) ?? node?.graph?.links?.[id];
     return link ? node.graph.getNodeById(link.origin_id) : null;
 }
+// Compact workflows use H3 Continue and Save Result in place of the detailed nodes.
+const PREPARE = new Set(["MMH3H3SegmentPrepare", "MMH3F02Continue"]);
+const SAVE = new Set(["MMH3Save", "MMH3F01Save"]);
 function find(node, kind) {
     const seen = new Set();
+    const kinds = kind instanceof Set ? kind : new Set([kind]);
     while (node && !seen.has(node.id)) {
-        if (node.comfyClass === kind) return node;
+        if (kinds.has(node.comfyClass)) return node;
         seen.add(node.id); node = upstream(node);
     }
     return null;
 }
 export function configureWorkflow(origin, handoff) {
     const graph = origin.graph;
-    const prepares = (graph?._nodes || []).filter(n => n.comfyClass === "MMH3H3SegmentPrepare");
-    const prepare = find(origin, "MMH3H3SegmentPrepare") ??
+    const prepares = (graph?._nodes || []).filter(n => PREPARE.has(n.comfyClass));
+    const prepare = find(origin, PREPARE) ??
         prepares.find(n => find(upstream(n), "MMH3Load") === origin) ?? (prepares.length === 1 ? prepares[0] : null);
     const source = find(upstream(prepare), "MMH3Load");
-    const review = (graph?._nodes || []).find(n => n.comfyClass === "MMH3SegmentReview" && find(upstream(n), "MMH3H3SegmentPrepare") === prepare);
+    const review = (graph?._nodes || []).find(n => n.comfyClass === "MMH3SegmentReview" && find(upstream(n), PREPARE) === prepare);
     const chains = [prepare, review].map(n => find(upstream(n, "chain_packet"), "MMH3Load"));
     if (!prepare || !source || !review || (handoff.target_segment_id && chains.some(n => !n || n === source)))
-        throw new Error("Open the F04 Segment Workflow with Source, Prepare, Review and separate chain loaders for reroll.");
+        throw new Error("Open the Continue workflow with Source, H3 Continue, Review and separate chain loaders for reroll.");
     const set = (node, name, value) => {
         const w = node.widgets?.find(w => w.name === name);
         if (!w) throw new Error(`Missing workflow widget: ${name}`);
@@ -48,7 +52,7 @@ export function configureWorkflow(origin, handoff) {
     if (handoff.target_segment_id) for (const chain of new Set(chains))
         changes.push([chain,"file",handoff.chain_file],[chain,"path_override",""]);
     if (changes.some(([node,name]) => !node.widgets?.some(w => w.name === name))) throw new Error("Workflow widgets are incomplete.");
-    for (const node of graph._nodes || []) if (node.comfyClass === "MMH3Save" && find(upstream(node), "MMH3SegmentReview") === review) {
+    for (const node of graph._nodes || []) if (SAVE.has(node.comfyClass) && find(upstream(node), "MMH3SegmentReview") === review) {
         node.properties ??= {}; node.properties.mmh3_project_id = origin.properties?.mmh3_project_id;
     }
     graph.beforeChange?.();
@@ -387,11 +391,11 @@ export async function openProjectManager(origin, initialFile = "") {
 }
 
 app.registerExtension({name:"mmh3.media.project_manager",nodeCreated(node){
-    if(!["MMH3Load","MMH3Save","MMH3SegmentReview"].includes(node.comfyClass))return;
+    if(!["MMH3Load","MMH3Save","MMH3F01Save","MMH3SegmentReview"].includes(node.comfyClass))return;
     let saved=""; const executed=node.onExecuted;
     node.onExecuted=function(message,...args){
         const file=message?.mmh3_saved?.[0]?.file; saved=file||saved;
-        if(file && node.comfyClass === "MMH3Save" && node.properties?.mmh3_project_id) {
+        if(file && SAVE.has(node.comfyClass) && node.properties?.mmh3_project_id) {
             const id=node.properties.mmh3_project_id;
             savedResults.set(id,[...new Set([...(savedResults.get(id)||[]),file])]);
             window.dispatchEvent(new CustomEvent("mmh3-project-saved",{detail:{file,project_id:node.properties.mmh3_project_id}}));

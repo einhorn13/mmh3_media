@@ -7,7 +7,7 @@ from .node_support import CATEGORY, MMH3, _packet, io
 from .errors import MMH3ResourceError
 from .av_edit import apply_av_edit_policy, restore_av_protection
 from .av_bridge import prepare_av_bridge, encode_av_bridge
-from .scheduled_references import configure_reference_schedule, compile_scene_references, parse_schedule_json
+from .scheduled_references import compile_scene_references
 
 
 def require_joint_masks():
@@ -20,7 +20,7 @@ def require_joint_masks():
 class MMH3AVEditPolicy(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3AVEditPolicy", display_name="MMH3 AV Edit Policy", category=CATEGORY,
+        return io.Schema(node_id="MMH3AVEditPolicy", display_name="MMH3 AV Edit Policy", category=CATEGORY + "/Continue",
             inputs=[MMH3.Input("packet"), io.Latent.Input("latent"),
                     io.Combo.Input("video_policy", options=["mask", "all", "preserve"], default="mask"),
                     io.Combo.Input("audio_policy", options=["preserve", "all", "intervals", "follow_video"], default="preserve", advanced=True,
@@ -47,7 +47,7 @@ class MMH3AVEditPolicy(io.ComfyNode):
 class MMH3AVProtectionRestore(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3AVProtectionRestore", display_name="MMH3 AV Protection Restore", category=CATEGORY,
+        return io.Schema(node_id="MMH3AVProtectionRestore", display_name="MMH3 AV Protection Restore", category=CATEGORY + "/Continue",
             inputs=[io.Latent.Input("protected_source"), io.Latent.Input("sampled")],
             outputs=[io.Latent.Output("latent")])
 
@@ -59,7 +59,7 @@ class MMH3AVProtectionRestore(io.ComfyNode):
 class MMH3TwoClipAVBridge(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3TwoClipAVBridge", display_name="MMH3 Two-Clip AV Bridge", category=CATEGORY,
+        return io.Schema(node_id="MMH3TwoClipAVBridge", display_name="MMH3 Two-Clip AV Bridge", category=CATEGORY + "/Continue",
             inputs=[MMH3.Input("packet_a"), MMH3.Input("packet_b"),
                     io.Vae.Input("video_vae"), io.Vae.Input("audio_vae"),
                     io.Int.Input("context_a", default=39, min=1, max=1000),
@@ -105,22 +105,10 @@ class MMH3TwoClipAVBridge(io.ComfyNode):
         return io.NodeOutput(packet, latent, json.dumps(report, ensure_ascii=False, indent=2), report["frames"], width, height)
 
 
-class MMH3ReferenceSchedule(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(node_id="MMH3ReferenceSchedule", display_name="MMH3 Reference Schedule", category=CATEGORY,
-            inputs=[MMH3.Input("packet"), io.String.Input("schedule_json", default='{"scenes":["scene_1"],"aliases":{}}', multiline=True)],
-            outputs=[MMH3.Output("packet")])
-
-    @classmethod
-    def execute(cls, packet, schedule_json):
-        return io.NodeOutput(configure_reference_schedule(_packet(packet), parse_schedule_json(schedule_json)))
-
-
 class MMH3SceneReferences(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3SceneReferences", display_name="MMH3 Scene References / Prompt Preview", category=CATEGORY,
+        return io.Schema(node_id="MMH3SceneReferences", display_name="MMH3 Scene References / Prompt Preview", category=CATEGORY + "/References",
             inputs=[MMH3.Input("packet"), io.String.Input("scene_id", default="scene_1"),
                     io.String.Input("prompt", default="", multiline=True, dynamic_prompts=False)],
             outputs=[MMH3.Output("packet"), io.String.Output("prompt"), io.String.Output("info_json")], is_output_node=True)
@@ -135,7 +123,7 @@ class MMH3SceneReferences(io.ComfyNode):
 class MMH3ReferenceAlias(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3ReferenceAlias", display_name="MMH3 Reference Alias", category=CATEGORY,
+        return io.Schema(node_id="MMH3ReferenceAlias", display_name="MMH3 Reference Alias", category=CATEGORY + "/References",
             inputs=[MMH3.Input("packet"), io.String.Input("resource_id", default="", force_input=True),
                     io.String.Input("alias", default="hero_face"),
                     io.String.Input("scenes_json", default='["scene_1"]', multiline=True)],
@@ -150,7 +138,7 @@ class MMH3ReferenceAlias(io.ComfyNode):
 class MMH3AVEditAudio(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3AVEditAudio", display_name="MMH3 AV Edit Delivery Audio", category=CATEGORY,
+        return io.Schema(node_id="MMH3AVEditAudio", display_name="MMH3 AV Edit Delivery Audio", category=CATEGORY + "/Continue",
             inputs=[MMH3.Input("packet"), io.Audio.Input("decoded_audio"),
                     io.Combo.Input("delivery_policy", options=["original_when_preserved", "decoded_latent"], default="original_when_preserved"),
                     io.Combo.Input("audio_fit", options=["cut", "stretch"], default="cut", optional=True,
@@ -179,7 +167,7 @@ class MMH3AVEditAudio(io.ComfyNode):
 class MMH3BridgeMiddle(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3BridgeMiddle", display_name="MMH3 Bridge Middle for Assembly", category=CATEGORY,
+        return io.Schema(node_id="MMH3BridgeMiddle", display_name="MMH3 Bridge Middle for Assembly", category=CATEGORY + "/Continue",
             inputs=[io.Video.Input("video"), io.String.Input("bridge_info_json", default="{}", force_input=True)],
             outputs=[io.Video.Output("video")])
 

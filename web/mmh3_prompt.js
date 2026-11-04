@@ -3,7 +3,7 @@ import { app } from "/scripts/app.js";
 const NODE_CLASS = "MMH3Create";
 const PROMPT_HEIGHT = 180;
 const MIN_NODE_WIDTH = 360;
-const RESOURCE_NODES = new Set(["MMH3Put", "MMH3Remove", "MMH3Move", "MMH3ReferenceConfigure",
+const RESOURCE_NODES = new Set(["MMH3Put", "MMH3Remove", "MMH3ReferenceConfigure",
     "MMH3GetLatent", "MMH3GetImage", "MMH3GetVideo", "MMH3GetAudio", "MMH3GetMask", "MMH3GetJSON"]);
 
 function labelNodeInputs(node) {

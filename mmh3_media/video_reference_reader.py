@@ -79,7 +79,7 @@ def _file_frames(path, start, end, trim_start=0.0, trim_duration=0.0):
             return torch.stack(output), fps, int(stream.frames or 0)
     except MMH3ResourceError:
         raise
-    except Exception as exc:
+    except Exception as exc:  # PyAV/container errors have no common base class.
         raise MMH3ResourceError(f"Could not read video reference window: {exc}") from exc
 
 
@@ -169,5 +169,5 @@ def read_video_soundtrack(video):
         return {"waveform": output[..., left:right], "sample_rate": 32000}
     except MMH3ResourceError:
         raise
-    except Exception as exc:
+    except Exception as exc:  # PyAV/container errors have no common base class.
         raise MMH3ResourceError(f"Could not read video reference soundtrack: {exc}") from exc

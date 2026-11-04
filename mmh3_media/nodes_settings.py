@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 
-from .generation_settings import build_generation_settings
+from .generation_settings import auto_source_geometry, build_generation_settings
 from .node_support import CATEGORY, MMH3, _packet, inspect_packet, io
 from .reference_sizing import (
     DEFAULT_REFERENCE_SHORT_EDGE,
@@ -43,7 +43,7 @@ def _duration_frames(seconds: float) -> int:
 class MMH3H3GenerationSettings(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
-        resolution_options = [io.DynamicCombo.Option("Source", [])]
+        resolution_options = [io.DynamicCombo.Option("Auto", []), io.DynamicCombo.Option("Source", [])]
         resolution_options.extend(
             io.DynamicCombo.Option(
                 ratio,
@@ -73,7 +73,7 @@ class MMH3H3GenerationSettings(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3GenerationSettings",
             display_name="H3 Video Settings",
-            category=CATEGORY,
+            category=CATEGORY + "/Generate", essentials_category="MMH3",
             description="Set output aspect ratio, resolution and video length with H3-safe alignment.",
             inputs=[
                 MMH3.Input("packet"),
@@ -81,7 +81,7 @@ class MMH3H3GenerationSettings(io.ComfyNode):
                     "resolution",
                     display_name="Aspect ratio",
                     options=resolution_options,
-                    tooltip="Source keeps the original dimensions (aligned to 32), without resizing to a base resolution. Required for direct latent continuation.",
+                    tooltip="Auto follows the first available frame or reference and adapts it to an H3 canvas; text-only defaults to 1344×768. Source keeps original aligned dimensions.",
                 ),
                 io.Float.Input(
                     "duration_seconds",
@@ -106,11 +106,15 @@ class MMH3H3GenerationSettings(io.ComfyNode):
     def execute(cls, packet, resolution: dict | str, duration_seconds: float) -> io.NodeOutput:
         value = _packet(packet)
         selected = resolution if isinstance(resolution, dict) else {"resolution": resolution}
-        mode = str(selected.get("resolution") or "Source")
+        mode = str(selected.get("resolution") or "Auto")
         frames = _duration_frames(duration_seconds)
-        if mode == "Source":
+        geometry = auto_source_geometry(value) if mode == "Auto" else inspect_packet(value).get("geometry") or {}
+        if mode == "Auto":
+            settings = build_generation_settings(geometry, geometry_mode="auto_from_source",
+                                                 timeline_mode="custom", custom_frames=frames)
+        elif mode == "Source":
             settings = build_generation_settings(
-                inspect_packet(value).get("geometry"),
+                geometry,
                 geometry_mode="source",
                 timeline_mode="custom",
                 custom_frames=frames,
@@ -121,19 +125,21 @@ class MMH3H3GenerationSettings(io.ComfyNode):
             else:
                 width, height = _aligned_canvas(mode, float(selected.get("megapixels", 0.98)))
             settings = build_generation_settings(
-                inspect_packet(value).get("geometry"),
+                geometry,
                 geometry_mode="custom",
                 custom_width=width,
                 custom_height=height,
                 timeline_mode="custom",
                 custom_frames=frames,
             )
+        info = settings.to_dict()
+        value = value.set_extension_value("minimax_h3", "generation_settings", info)
         return io.NodeOutput(
             value,
             settings.width_override,
             settings.height_override,
             settings.frames_override,
-            json.dumps(settings.to_dict(), ensure_ascii=False, indent=2),
+            json.dumps(info, ensure_ascii=False, indent=2),
         )
 
 
@@ -143,7 +149,7 @@ class MMH3H3ReferenceImageSettings(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3ReferenceImageSettings",
             display_name="H3 Reference Image Size",
-            category=CATEGORY,
+            category=CATEGORY + "/References",
             description="Choose native match/max sizing or cap reference images by their short edge before Ref2VA conditioning.",
             inputs=[
                 MMH3.Input("packet"),

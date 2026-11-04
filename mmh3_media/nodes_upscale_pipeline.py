@@ -7,7 +7,7 @@ from .upscaler_adapter import UPSCALER_NODE, resolve_upscaler_api
 class MMH3H3UpscaleSettings(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3H3UpscaleSettings", display_name="MMH3 H3 Upscale Settings", category=CATEGORY,
+        return io.Schema(node_id="MMH3H3UpscaleSettings", display_name="MMH3 H3 Upscale Settings", category=CATEGORY + "/Refine",
             inputs=[
                 io.String.Input("upscaler_model", default="minimax_h3_latent_upscaler_3d_bf16.safetensors"),
                 io.String.Input("refine_checkpoint", default="minimax_h3_ref2va_pruned_int8_convrot.safetensors"),
@@ -32,7 +32,7 @@ class MMH3H3UpscaleSettings(io.ComfyNode):
 class MMH3H3UpscalePreflight(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3H3UpscalePreflight", display_name="MMH3 H3 Upscale Preflight", category=CATEGORY,
+        return io.Schema(node_id="MMH3H3UpscalePreflight", display_name="MMH3 H3 Upscale Preflight", category=CATEGORY + "/Refine",
             inputs=[io.Latent.Input("video_latent"), io.Model.Input("model"), MMH3.Input("packet"),
                 io.String.Input("geometry_json"), io.String.Input("refine_sampling_json"),
                 io.String.Input("settings_json"), io.String.Input("optimization_profile_json")],
@@ -54,7 +54,7 @@ class MMH3H3UpscalePreflight(io.ComfyNode):
 class MMH3H3RefineScheduler(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3H3RefineScheduler", display_name="MMH3 H3 Refine Scheduler", category=CATEGORY,
+        return io.Schema(node_id="MMH3H3RefineScheduler", display_name="MMH3 H3 Refine Scheduler", category=CATEGORY + "/Refine",
             inputs=[io.Model.Input("model"), io.String.Input("refine_sampling_json")],
             outputs=[io.Sigmas.Output("SIGMAS"), io.String.Output("refine_sampling_json")])
 
@@ -69,7 +69,7 @@ class MMH3H3RefineScheduler(io.ComfyNode):
 class MMH3H3UpscaleAudio(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3H3UpscaleAudio", display_name="MMH3 H3 Upscale Audio", category=CATEGORY,
+        return io.Schema(node_id="MMH3H3UpscaleAudio", display_name="MMH3 H3 Upscale Audio", category=CATEGORY + "/Refine",
             inputs=[MMH3.Input("packet"), io.Audio.Input("decoded_audio"),
                 io.String.Input("settings_json"), io.Int.Input("frames", default=5, min=1)],
             outputs=[io.Audio.Output("audio"), io.String.Output("audio_delivery_json")])

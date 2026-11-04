@@ -220,7 +220,7 @@ def probe_raw_video(path: str | Path, *, av_module: Any | None = None) -> RawVid
             )
     except MMH3ResourceError:
         raise
-    except Exception as exc:
+    except Exception as exc:  # PyAV/container errors have no common base class.
         raise MMH3ResourceError(f"Could not inspect raw video {source.name}: {exc}") from exc
 
 
@@ -228,7 +228,7 @@ def make_file_backed_video(path: str | Path):
     """Use the same ComfyUI VIDEO abstraction already used by this repository."""
     try:
         from comfy_api.latest import InputImpl  # type: ignore
-    except Exception as exc:  # pragma: no cover - runtime contract
+    except ImportError as exc:  # pragma: no cover - runtime contract
         raise MMH3ResourceError("Raw video import requires current ComfyUI comfy_api.latest.InputImpl") from exc
     video = InputImpl.VideoFromFile(str(Path(path)))
     if not hasattr(video, "get_stream_source") or not hasattr(video, "save_to"):
@@ -383,7 +383,7 @@ def import_raw_video(
     except MMH3ResourceError:
         normalized_video.unlink(missing_ok=True)
         raise
-    except Exception as exc:
+    except Exception as exc:  # Decoder/encoder failure: drop the partial output.
         normalized_video.unlink(missing_ok=True)
         raise MMH3ResourceError(f"Raw video streaming conform failed for {source.name}: {exc}") from exc
     if frame_count < 1:

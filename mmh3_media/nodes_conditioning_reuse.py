@@ -11,7 +11,7 @@ class MMH3H3ReuseConditioning(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="MMH3H3ReuseConditioning", display_name="H3 Conditioning · Memory Reuse",
-            category=f"{CATEGORY}/Internal", inputs=[MMH3.Input("packet"), H3_INPUTS.Input("resolved"),
+            category=CATEGORY + "/Advanced", is_dev_only=True, inputs=[MMH3.Input("packet"), H3_INPUTS.Input("resolved"),
                 io.Clip.Input("clip"), io.Vae.Input("video_vae"),
                 io.String.Input("ref_image_size"), io.Int.Input("ref_image_short_edge", min=-1, max=2048),
                 io.Vae.Input("audio_vae", optional=True)],
@@ -40,7 +40,7 @@ class MMH3H3RememberConditioning(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="MMH3H3RememberConditioning", display_name="H3 Conditioning · Remember",
-            category=f"{CATEGORY}/Internal", inputs=[io.String.Input("key"),
+            category=CATEGORY + "/Advanced", is_dev_only=True, inputs=[io.String.Input("key"),
                 io.Conditioning.Input("positive"), io.Latent.Input("latent")],
             outputs=[io.Conditioning.Output("positive"), io.Latent.Output("latent")])
 

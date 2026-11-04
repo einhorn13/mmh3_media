@@ -9,7 +9,7 @@ class MMH3H3AudioPreservationPrepare(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MMH3H3AudioPreservationPrepare", category=CATEGORY + "/Internal",
+            node_id="MMH3H3AudioPreservationPrepare", category=CATEGORY + "/Advanced", is_dev_only=True,
             description="Prepare one soundtrack and freeze its target audio stream before sampling. Off is a latent pass-through.",
             inputs=[MMH3.Input("packet"), io.Latent.Input("latent"), io.Vae.Input("audio_vae"),
                     io.Boolean.Input("preserve_audio", display_name="Keep source audio", default=False,
@@ -17,11 +17,12 @@ class MMH3H3AudioPreservationPrepare(io.ComfyNode):
                     io.Combo.Input("audio_fit", options=["cut", "stretch"], default="cut", display_name="Audio fit",
                                    tooltip="cut trims excess or pads a short track with silence. stretch fits the whole track while preserving pitch."),
                     io.String.Input("audio_source", default="auto", display_name="Audio source",
-                                    tooltip="auto selects one available soundtrack. Use audio:0 for the first audio reference, video:0 for the first reference video's soundtrack, or a resource ID. Multiple tracks require a choice.")],
+                                    tooltip="auto selects one available soundtrack. Use audio:0 for the first audio reference, video:0 for the first reference video's soundtrack, or a resource ID. Multiple tracks require a choice."),
+                    io.Audio.Input("source_audio", optional=True, tooltip="Optional explicit soundtrack override.")],
             outputs=[io.Latent.Output("latent"), MMH3.Output("packet")])
 
     @classmethod
-    def execute(cls, packet, latent, audio_vae, preserve_audio=False, audio_fit="cut", audio_source="auto"):
+    def execute(cls, packet, latent, audio_vae, preserve_audio=False, audio_fit="cut", audio_source="auto", source_audio=None):
         value = _packet(packet)
         if not preserve_audio:
             value = value.set_extension_value("minimax_h3", "audio_preservation", {"enabled": False})
@@ -31,7 +32,7 @@ class MMH3H3AudioPreservationPrepare(io.ComfyNode):
         from .h3 import validate_h3_av_latent
         require_joint_masks()
         info = validate_h3_av_latent(latent, strict_audio_length=True)
-        value, report = prepare_audio_packet(value, info.frames, fit=audio_fit, source=audio_source)
+        value, report = prepare_audio_packet(value, info.frames, fit=audio_fit, source=audio_source, audio=source_audio)
         from .audio_timeline import initialize_audio_timeline
         value = initialize_audio_timeline(value, info.frames)
         audio = value.ref(value.get_primary("audio")["id"]).materialize()
@@ -45,7 +46,7 @@ class MMH3H3AudioPreservationFinish(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MMH3H3AudioPreservationFinish", category=CATEGORY + "/Internal",
+            node_id="MMH3H3AudioPreservationFinish", category=CATEGORY + "/Advanced", is_dev_only=True,
             description="Restore protected latent values and deliver source PCM; off uses the existing audio decoder.",
             inputs=[MMH3.Input("packet"), io.Latent.Input("protected_source"),
                     io.Latent.Input("sampled"), io.Vae.Input("audio_vae")],
@@ -71,7 +72,7 @@ class MMH3H3AudioPreservationFinish(io.ComfyNode):
 class MMH3H3AudioContinuationPrepare(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3H3AudioContinuationPrepare", category=CATEGORY + "/Internal",
+        return io.Schema(node_id="MMH3H3AudioContinuationPrepare", category=CATEGORY + "/Advanced", is_dev_only=True,
             inputs=[MMH3.Input("packet"), io.Latent.Input("latent"), io.Vae.Input("audio_vae"),
                     io.String.Input("handover_info_json", force_input=True),
                     io.Combo.Input("audio_mode", options=["Continue source", "New audio", "Generate"], default="Continue source", display_name="Audio mode",

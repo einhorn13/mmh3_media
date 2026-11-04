@@ -31,7 +31,7 @@ class MMH3LongVideoStudio(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MMH3LongVideoStudio", display_name="MMH3 Long Video Studio", category=CATEGORY,
+            node_id="MMH3LongVideoStudio", display_name="MMH3 Long Video Studio", category=CATEGORY + "/Continue",
             description="Complete audio-master video workflow. Generate/review scenes, then assemble. Sources and default render settings are frozen; edit individual scene prompts, delivered durations and references in Project Manager. Use a new project for different sources/models.",
             inputs=[
                 io.String.Input("project", default="mmh3_studio/my_video"),
@@ -70,7 +70,7 @@ class MMH3LongVideoStudio(io.ComfyNode):
         from .media_metadata import describe_media_payload
         from .resource_model import descriptor_from_media_metadata
         from .h3_resource_semantics import make_reference_contract
-        from .nodes_automation import MMH3LongAudioTimelinePlan, MMH3LongVideoAudioSyncSettings
+        from .nodes_automation import MMH3LongVideoAudioSyncSettings, plan_audio_master_timeline
         from .automation_execution import create_execution_ledger
         output_root = folder_paths.get_output_directory()
         directory = studio.project_directory(output_root, project)
@@ -100,7 +100,7 @@ class MMH3LongVideoStudio(io.ComfyNode):
                         extensions={"minimax_h3": {"reference": make_reference_contract(kind="image")}})
                 packet, _ = packet.put_primary(master, kind="audio", descriptor=descriptor_from_media_metadata("audio", describe_media_payload(master, "audio")))
                 packet, _ = save_archive(packet, directory / "source.mmh3")
-                plan_json = MMH3LongAudioTimelinePlan.execute(packet, scene_seconds, context_seconds)[1]
+                plan_json = plan_audio_master_timeline(packet, scene_seconds, context_seconds)
                 settings_json = MMH3LongVideoAudioSyncSettings.execute(packet, plan_json, "lipsync", "[]", source_mode="image_reference", require_candidate_review=review_takes)[0]
                 ledger = create_execution_ledger(json.loads(plan_json), operation="long_video_lipsync", effective_settings=json.loads(settings_json))
                 ledger["studio"] = {"default_scene_seconds": scene_seconds, "render": {"prompt": prompt, "model_name": model_name, "clip_name": clip_name,
@@ -121,7 +121,7 @@ class MMH3LongVideoStudio(io.ComfyNode):
 class MMH3LongVideoStudioStep(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3LongVideoStudioStep", category=CATEGORY,
+        return io.Schema(node_id="MMH3LongVideoStudioStep", category=CATEGORY + "/Continue",
             inputs=[io.String.Input("project"), io.Boolean.Input("auto_continue", default=False), io.Boolean.Input("assemble", default=False)],
             outputs=[io.String.Output("ledger_json"), io.String.Output("path"), io.String.Output("status")],
             is_output_node=True, enable_expand=True)
@@ -155,7 +155,7 @@ class MMH3LongVideoStudioStep(io.ComfyNode):
 class MMH3LongVideoStudioComplete(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3LongVideoStudioComplete", category=CATEGORY,
+        return io.Schema(node_id="MMH3LongVideoStudioComplete", category=CATEGORY + "/Continue",
             inputs=[MMH3.Input("packet"), io.String.Input("path"), io.String.Input("project"),
                     io.String.Input("lease_id"), io.String.Input("job_id"), io.Boolean.Input("auto_continue", default=False), io.Video.Input("video", optional=True)],
             outputs=[io.String.Output("ledger_json"), io.String.Output("path"), io.String.Output("status")],

@@ -35,7 +35,7 @@ class MMH3H3SegmentPrepare(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MMH3H3SegmentPrepare", display_name="Prepare H3 Segment", category=CATEGORY,
+            node_id="MMH3H3SegmentPrepare", display_name="Prepare H3 Segment", category=CATEGORY + "/Continue",
             description="One accepted parent, one prompt plan. Repeating a draft never advances the plan. New scene uses fresh generation; Continue preserves the exact AV prefix.",
             inputs=[
                 MMH3.Input("packet", display_name="Source"),
@@ -82,7 +82,7 @@ class MMH3SegmentReview(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MMH3SegmentReview", display_name="Review H3 Segment", category=CATEGORY,
+            node_id="MMH3SegmentReview", display_name="Review H3 Segment", category=CATEGORY + "/Continue",
             description="Draft keeps the accepted parent unchanged. Accept records this result and enables the next prompt. Save the accepted packet and load it as Source to continue.",
             inputs=[MMH3.Input("packet"),
                     io.Combo.Input("decision", options=["Draft", "Accept"], default="Draft"),

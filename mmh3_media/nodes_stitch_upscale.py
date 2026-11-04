@@ -13,7 +13,7 @@ class MMH3H3StitchUpscale(io.ComfyNode):
     def define_schema(cls):
         import folder_paths
         return io.Schema(
-            node_id='MMH3H3StitchUpscale', display_name='H3 Upscale + Stitch', category=CATEGORY,
+            node_id='MMH3H3StitchUpscale', display_name='H3 Upscale + Stitch', category=CATEGORY + "/Assemble",
             description='Upscale an ordered continuation chain, preserve exact AV seams, then decode once. Add more segment inputs; no duplicated generation blocks.',
             inputs=[
                 io.Autogrow.Input('segments', template=io.Autogrow.TemplateNames(
@@ -90,7 +90,7 @@ class MMH3H3UpscaleAVRestore(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id='MMH3H3UpscaleAVRestore', display_name='H3 Restore Upscale AV',
-                         category=CATEGORY, inputs=[io.Latent.Input('sampled'), io.Latent.Input('target')],
+                         category=CATEGORY + "/Assemble", inputs=[io.Latent.Input('sampled'), io.Latent.Input('target')],
                          outputs=[io.Latent.Output('latent')], is_dev_only=True)
 
     @classmethod
@@ -101,7 +101,7 @@ class MMH3H3UpscaleAVRestore(io.ComfyNode):
 class MMH3H3StitchUpscaleAudio(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id='MMH3H3StitchUpscaleAudio', category=CATEGORY + '/Internal',
+        return io.Schema(node_id='MMH3H3StitchUpscaleAudio', category=CATEGORY + "/Advanced", is_dev_only=True,
             inputs=[io.Autogrow.Input('segments', template=io.Autogrow.TemplateNames(MMH3.Input('segment'),
                         names=[f'segment_{i}' for i in range(1, 67)], min=2)),
                     io.Latent.Input('samples'), io.String.Input('assembly_report_json', force_input=True)],

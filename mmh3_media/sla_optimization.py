@@ -94,7 +94,7 @@ def require_h3_sla_node_contract(node_class: type[Any]) -> tuple[str, ...]:
         schema = node_class.define_schema()
         node_id = schema.node_id
         input_ids = tuple(item.id for item in schema.inputs)
-    except Exception as exc:
+    except Exception as exc:  # Foreign node schema code.
         raise MMH3ResourceError("Could not inspect external H3SLAAttention schema") from exc
     supported_inputs = tuple(H3_SLA_INPUTS + H3_SLA_EXTENDED_INPUTS[:count]
                              for count in range(len(H3_SLA_EXTENDED_INPUTS) + 1))

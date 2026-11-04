@@ -7,8 +7,11 @@ import logging
 import os
 import shutil
 import tempfile
+import threading
 import uuid
 import zipfile
+import zlib
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +24,9 @@ from .serializers import (
     deserialize_payload,
     serialize_payload,
     video_source_path,
+    _has_h3_latent_contract,
+    latent_stream_parts, can_stream_latent, write_latent_stream,
+    image_stream_descriptor, write_image_stream,
 )
 from .util import copy_and_hash, get_cache_root, safe_member_path, sha256_file, utc_now_iso
 from .representations import (
@@ -46,7 +52,7 @@ def _read_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
     try:
         raw = zf.read(info)
         manifest = json.loads(raw.decode("utf-8"))
-    except Exception as e:
+    except (OSError, EOFError, NotImplementedError, zipfile.BadZipFile, zlib.error, ValueError) as e:
         raise MMH3FormatError("packet.json is not valid UTF-8 JSON") from e
     validate_archive_manifest(manifest)
     return manifest
@@ -217,6 +223,38 @@ def load_archive(path: str | os.PathLike, verify: str = "on_access") -> MMH3Medi
     )
 
 
+_MANIFEST_CACHE_SIZE = 64
+_manifest_cache: OrderedDict[tuple[str, int, int], MMH3Media] = OrderedDict()
+_manifest_cache_lock = threading.Lock()
+
+
+def load_archive_manifest(path: str | os.PathLike) -> MMH3Media:
+    """Manifest-verified ``load_archive`` memoized by archive path, mtime and size.
+
+    For read-only callers such as browser previews and file cards that may open the
+    same archive many times. Packets are immutable, so a cached instance is shared;
+    any overwrite changes mtime/size and therefore the key.
+    """
+    archive_path = Path(path).expanduser().resolve()
+    try:
+        stat = archive_path.stat()
+    except OSError as exc:
+        raise MMH3FormatError(f"MMH3 file does not exist: {archive_path}") from exc
+    key = (str(archive_path), stat.st_mtime_ns, stat.st_size)
+    with _manifest_cache_lock:
+        packet = _manifest_cache.get(key)
+        if packet is not None:
+            _manifest_cache.move_to_end(key)
+            return packet
+    packet = load_archive(archive_path, verify="manifest")
+    with _manifest_cache_lock:
+        _manifest_cache[key] = packet
+        _manifest_cache.move_to_end(key)
+        while len(_manifest_cache) > _MANIFEST_CACHE_SIZE:
+            _manifest_cache.popitem(last=False)
+    return packet
+
+
 def _cache_path_for(packet: MMH3Media, res: dict[str, Any]) -> Path:
     suffix = Path(res["path"]).suffix or ".bin"
     token = _resource_expected_sha256(res) or f"{packet.manifest['id']}_{res['id']}"
@@ -371,6 +409,26 @@ def _staged_resource(
     return None, staged, suffix if res["kind"] == "video" else None, result
 
 
+class _DigestWriter:
+    """Hash the bytes actually written to one ZIP member."""
+    def __init__(self, target):
+        self.target = target
+        self.digest = hashlib.sha256()
+        self.size = 0
+
+    def write(self, data):
+        written = self.target.write(data)
+        self.digest.update(memoryview(data)[:written])
+        self.size += written
+        return written
+
+    def tell(self):
+        return self.size
+
+    def flush(self):
+        self.target.flush()
+
+
 def _merge_serialization_descriptor(res: dict[str, Any], patch: dict[str, Any]) -> None:
     descriptor = copy.deepcopy(res.get("descriptor", {}))
     storage = descriptor.get("serialization")
@@ -425,12 +483,24 @@ def save_archive(packet: MMH3Media, path: str | os.PathLike) -> tuple[MMH3Media,
 
         # Stage changed resources first because serializer metadata/path may affect packet.json.
         staged: dict[str, tuple[Path | None, Path | None, str | None, dict[str, Any] | None]] = {}
+        streamed = {}
         for res in manifest["resources"]:
             rid = res["id"]
             if rid in packet.payloads:
-                staged[rid] = _staged_resource(packet, res, stage_dir)
+                if res["kind"] == "latent":
+                    parts, result = latent_stream_parts(packet.payloads[rid], h3=_has_h3_latent_contract(res))
+                    if can_stream_latent(parts):
+                        staged[rid] = (None, None, None, result)
+                        streamed[rid] = ("latent", parts)
+                elif res["kind"] == "image":
+                    result = image_stream_descriptor(packet.payloads[rid])
+                    staged[rid] = (None, None, None, result)
+                    streamed[rid] = ("image", packet.payloads[rid])
+                if rid not in staged:
+                    staged[rid] = _staged_resource(packet, res, stage_dir)
                 direct, staged_file, video_suffix, serializer_result = staged[rid]
-                packet = cache_file_preview(packet, rid, direct or staged_file, res["kind"])
+                if rid not in streamed:
+                    packet = cache_file_preview(packet, rid, direct or staged_file, res["kind"])
                 res["path"] = canonical_v03_archive_path(res, video_suffix=video_suffix)
                 if serializer_result:
                     if serializer_result.get("serializer"):
@@ -462,12 +532,22 @@ def save_archive(packet: MMH3Media, path: str | os.PathLike) -> tuple[MMH3Media,
                 if rid in staged:
                     direct, staged_file, _, _ = staged[rid]
                     src_path = direct or staged_file
-                    if src_path is None:
+                    if rid in streamed:
+                        kind, value = streamed[rid]
+                        with out_zf.open(dest_path, "w", force_zip64=True) as dst:
+                            writer = _DigestWriter(dst)
+                            if kind == "latent":
+                                write_latent_stream(value, writer)
+                            else:
+                                write_image_stream(value, writer)
+                            hhex, size = writer.digest.hexdigest(), writer.size
+                    elif src_path is None:
                         raise MMH3FormatError(f"Internal error: no staged source for {rid}")
-                    with open(src_path, "rb") as src, out_zf.open(
-                        dest_path, "w", force_zip64=True
-                    ) as dst:
-                        hhex, size = copy_and_hash(src, dst)
+                    else:
+                        with open(src_path, "rb") as src, out_zf.open(
+                            dest_path, "w", force_zip64=True
+                        ) as dst:
+                            hhex, size = copy_and_hash(src, dst)
                     res.setdefault("content", {})["digest"] = "sha256:" + hhex
                     res["content"]["size"] = size
                 else:

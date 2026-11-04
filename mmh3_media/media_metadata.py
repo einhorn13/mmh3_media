@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def describe_media_payload(payload: Any, kind: str) -> dict[str, Any]:
@@ -57,8 +60,8 @@ def describe_media_payload(payload: Any, kind: str) -> dict[str, Any]:
                         metadata[key] = float(value)
                     else:
                         metadata[key] = int(value)
-                except Exception:
-                    pass
+                except Exception:  # Foreign VIDEO implementations; metadata is best effort.
+                    _LOGGER.debug("VIDEO %s() failed while describing media", method, exc_info=True)
         from .video_reference_reader import video_file_source
         file_path, _, _ = video_file_source(payload)
         if file_path is None and hasattr(payload, "get_components") and not bool(
@@ -76,6 +79,6 @@ def describe_media_payload(payload: Any, kind: str) -> dict[str, Any]:
                     if frame_rate > 0:
                         metadata.setdefault("duration", int(image_shape[0]) / frame_rate)
                         metadata.setdefault("fps", frame_rate)
-            except Exception:
-                pass
+            except Exception:  # Foreign VIDEO implementations; metadata is best effort.
+                _LOGGER.debug("VIDEO get_components() failed while describing media", exc_info=True)
     return metadata

@@ -1,6 +1,9 @@
 import { app } from "/scripts/app.js";
 
-const summaries = new Set(["MMH3H3SegmentPrepare", "MMH3SegmentReview", "MMH3H3ContinuationHandover", "MMH3VideoUpscale", "MMH3H3StitchUpscale"]);
+// H3 Continue is the compact form of Prepare Segment; Save Result of MMH3 Save.
+const PREPARE = new Set(["MMH3H3SegmentPrepare", "MMH3F02Continue"]);
+const SAVE = new Set(["MMH3Save", "MMH3F01Save"]);
+const summaries = new Set([...PREPARE, "MMH3SegmentReview", "MMH3H3ContinuationHandover", "MMH3VideoUpscale", "MMH3H3StitchUpscale"]);
 
 function upstream(node, inputName = "packet") {
     const input = node.inputs?.find(item => item.name === inputName);
@@ -11,8 +14,9 @@ function upstream(node, inputName = "packet") {
 
 function findSource(node, kind) {
     const seen = new Set();
+    const kinds = kind instanceof Set ? kind : new Set([kind]);
     while (node && !seen.has(node.id)) {
-        if (node.comfyClass === kind) return node;
+        if (kinds.has(node.comfyClass)) return node;
         seen.add(node.id);
         node = upstream(node);
     }
@@ -46,7 +50,7 @@ function syncSegmentHelpers(node) {
 app.registerExtension({
     name: "mmh3.media.segments",
     nodeCreated(node) {
-        if (node.comfyClass === "MMH3H3SegmentPrepare") {
+        if (PREPARE.has(node.comfyClass)) {
             const action = node.widgets?.find(item => item.name === "action");
             if (action) {
                 const changed = action.callback;
@@ -61,7 +65,7 @@ app.registerExtension({
             const text = document.createElement("div");
             text.setAttribute("role", "status");
             Object.assign(text.style, { padding: "6px 8px", fontSize: "12px", lineHeight: "1.4", whiteSpace: "pre-wrap", overflow: "auto" });
-            text.textContent = node.comfyClass === "MMH3H3SegmentPrepare"
+            text.textContent = PREPARE.has(node.comfyClass)
                 ? "Prompts: one per segment, separated by ---. Blank inherits the saved plan."
                 : "";
             node.addDOMWidget("mmh3_segment_status", "status", text, {
@@ -74,7 +78,7 @@ app.registerExtension({
                 return result;
             };
         }
-        if (node.comfyClass !== "MMH3Save") return;
+        if (!SAVE.has(node.comfyClass)) return;
         let accepted = null;
         const button = document.createElement("button");
         button.type = "button";
@@ -99,7 +103,7 @@ app.registerExtension({
         button.addEventListener("click", () => {
             if (!accepted) return;
             const review = findSource(upstream(node), "MMH3SegmentReview");
-            const prepare = findSource(review, "MMH3H3SegmentPrepare");
+            const prepare = findSource(review, PREPARE);
             const source = findSource(upstream(prepare ?? {}), "MMH3Load");
             const loads = new Set([source]);
             for (const item of [prepare, review]) {

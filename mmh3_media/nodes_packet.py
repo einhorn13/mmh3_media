@@ -6,30 +6,27 @@ from .node_support import (
     MMH3,
     MMH3Media,
     MMH3ResourceError,
-    _load_options,
-    _file_selector,
     _packet,
     _parse_object,
-    _resolve_load_path,
     _resolve_save_path,
     build_high_sigma_lora_plan,
     build_lora_reapply_expansion,
-    clear_generation_loras,
     describe_media_payload,
     folder_paths,
     get_generation_loras,
-    hashlib,
     infer_kind,
     io,
-    ui,
     json,
     load_archive,
-    lora_provenance_summary,
     save_archive,
     set_generation_loras,
 )
 
+from .errors import DATA_ERRORS
+from .file_library import archive_options, file_selector, resolve_load_path
 from .h3_resource_semantics import make_context_contract, make_reference_contract
+from .constants import REFERENCE_PURPOSES
+from .file_hash import sha256_file
 from .resource_model import CORE_RESOURCE_ROLES, descriptor_from_media_metadata
 from .resolution import _keyframe_mode
 
@@ -49,6 +46,14 @@ def _dynamic_media(group: Any) -> list[Any]:
         return []
     return [group[key] for key in sorted(group, key=lambda name: int(name.rsplit("_", 1)[-1]))
             if group[key] is not None]
+
+
+def _single_image(value):
+    if getattr(value, "ndim", 0) == 4 and value.shape[0] > 1:
+        import logging
+        logging.getLogger(__name__).warning("An image input contains %s frames; using the first frame for this resource", value.shape[0])
+        return value[:1]
+    return value
 
 
 def _require_metadata_action(field: str, action: str) -> None:
@@ -79,7 +84,7 @@ class MMH3Create(io.ComfyNode):
         return io.Schema(
             node_id="MMH3Create",
             display_name="MMH3 Create",
-            category=CATEGORY,
+            category=CATEGORY + "/Start", essentials_category="MMH3",
             description="Describe an H3 generation and attach only the inputs required by the selected task.",
             inputs=[
                 io.String.Input(
@@ -147,6 +152,8 @@ class MMH3Create(io.ComfyNode):
                     placeholder="Optional notes...",
                     tooltip="Optional human note stored in the archive.",
                 ),
+                io.String.Input("media_json", default="[]", multiline=True, advanced=True,
+                                tooltip="Input-folder media managed by the media tray."),
                 # Keep the default DynamicCombo branch socket-free: older frontends
                 # create its children before creating the combo's input socket.
                 io.Image.Input("first_frame", display_name="First frame", optional=True, tooltip="Video mode: optional first frame. Ignored in References mode."),
@@ -165,7 +172,23 @@ class MMH3Create(io.ComfyNode):
         notes: str = "",
         first_frame: Any = None,
         last_frame: Any = None,
+        media_json: str = "[]",
     ) -> io.NodeOutput:
+        from .media_tray import load_tray_entry, tray_entries
+        entries = tray_entries(media_json)
+        label = task.get("task") if isinstance(task, dict) else task
+        active = {"first_frame", "last_frame"} if label == "Video (optional frames)" else {"reference"}
+        loaded = [(entry, load_tray_entry(entry, folder_paths.get_input_directory())) for entry in entries
+                  if entry.get("role", "reference") in active]
+        for entry, media in loaded:
+            if entry.get("role") in {"first_frame", "last_frame"} and entry["kind"] == "image" and (
+                    first_frame is not None if entry["role"] == "first_frame" else last_frame is not None):
+                import logging
+                logging.getLogger(__name__).warning("Media tray %s is ignored because that frame is already supplied", entry["role"])
+            if entry.get("role") == "first_frame" and first_frame is None and entry["kind"] == "image":
+                first_frame = media
+            elif entry.get("role") == "last_frame" and last_frame is None and entry["kind"] == "image":
+                last_frame = media
         task = dict(task) if isinstance(task, dict) else {"task": task}
         if task.get("task") == "Video (optional frames)":
             task.update(first_frame=first_frame, last_frame=last_frame)
@@ -179,6 +202,7 @@ class MMH3Create(io.ComfyNode):
         first_frame = task_inputs.get("first_frame")
         last_frame = task_inputs.get("last_frame")
         if first_frame is not None:
+            first_frame = _single_image(first_frame)
             facts = describe_media_payload(first_frame, "image")
             packet = packet.put(
                 first_frame, kind="image", role="context", order=0,
@@ -187,6 +211,7 @@ class MMH3Create(io.ComfyNode):
                 tags=["first-frame"], record_history=False,
             )
         if last_frame is not None:
+            last_frame = _single_image(last_frame)
             facts = describe_media_payload(last_frame, "image")
             packet = packet.put(
                 last_frame, kind="image", role="context", order=1,
@@ -197,6 +222,8 @@ class MMH3Create(io.ComfyNode):
         reference_order = 0
         for kind, key in (("image", "reference_images"), ("video", "reference_videos"), ("audio", "reference_audios")):
             for media in _dynamic_media(task_inputs.get(key)):
+                if kind == "image":
+                    media = _single_image(media)
                 facts = describe_media_payload(media, kind)
                 packet = packet.put(
                     media,
@@ -209,7 +236,29 @@ class MMH3Create(io.ComfyNode):
                     record_history=False,
                 )
                 reference_order += 1
+        if selected_task == "ref2va":
+            from .video_reference_timeline import configure_video_reference_timing
+            for entry, media in loaded:
+                if entry.get("role", "reference") != "reference":
+                    continue
+                kind = entry["kind"]
+                if kind == "image":
+                    media = _single_image(media)
+                purpose = entry.get("purpose", "unknown")
+                facts = describe_media_payload(media, kind)
+                packet, rid = packet.put_with_id(media, kind=kind, role="reference", order=reference_order,
+                    descriptor=descriptor_from_media_metadata(kind, facts),
+                    extensions={"minimax_h3": {"reference": make_reference_contract(kind=kind, purposes=[purpose])}},
+                    name=str(entry.get("name") or ""), tags=["reference"], record_history=False)
+                if kind == "video" and entry.get("timing") == "follow_timeline":
+                    packet = configure_video_reference_timing(packet, rid, "follow_timeline", 0.0)
+                reference_order += 1
         return io.NodeOutput(packet)
+
+    @classmethod
+    def fingerprint_inputs(cls, media_json="[]", **_kwargs):
+        from .media_tray import tray_fingerprint
+        return tray_fingerprint(media_json, folder_paths.get_input_directory())
 
 
 class MMH3Load(io.ComfyNode):
@@ -218,12 +267,12 @@ class MMH3Load(io.ComfyNode):
         return io.Schema(
             node_id="MMH3Load",
             display_name="MMH3 Load",
-            category=CATEGORY,
+            category=CATEGORY + "/Start", essentials_category="MMH3",
             description="Load packet.json and the ZIP directory only. Heavy media/latents remain lazy.",
             inputs=[
                 io.Combo.Input(
                     "file",
-                    options=_load_options(),
+                    options=archive_options(),
                     tooltip="Archives in ComfyUI input/output. Use the standard ComfyUI Refresh (R), as with LoRA lists, to rescan files.",
                 ),
                 io.Combo.Input("verify", options=["on_access", "manifest", "full"], default="on_access", advanced=True),
@@ -239,13 +288,13 @@ class MMH3Load(io.ComfyNode):
 
     @classmethod
     def execute(cls, file: str, verify: str, path_override: str) -> io.NodeOutput:
-        path = _resolve_load_path(file, path_override)
+        path = resolve_load_path(file, path_override)
         return io.NodeOutput(load_archive(path, verify=verify))
 
     @classmethod
     def fingerprint_inputs(cls, file: str, verify: str, path_override: str):
         try:
-            path = _resolve_load_path(file, path_override)
+            path = resolve_load_path(file, path_override)
             if path.name == "current.mmh3" and path.parent.parent.name == "mmh3_projects":
                 from .project_review import build_project_review_state
                 stat = path.stat()
@@ -253,7 +302,7 @@ class MMH3Load(io.ComfyNode):
                         build_project_review_state(load_archive(path, verify="manifest")).state_digest, verify)
             stat = path.stat()
             return (str(path), stat.st_mtime_ns, stat.st_size, verify)
-        except Exception:
+        except (*DATA_ERRORS, OSError):
             return (file, path_override, verify, "missing")
 
 
@@ -263,7 +312,7 @@ class MMH3Save(io.ComfyNode):
         return io.Schema(
             node_id="MMH3Save",
             display_name="MMH3 Save",
-            category=CATEGORY,
+            category=CATEGORY + "/Generate", essentials_category="MMH3",
             description="Save a self-contained MMH3 archive with image/video previews. Existing media are byte-copied when possible.",
             inputs=[
                 MMH3.Input("packet"),
@@ -293,33 +342,82 @@ class MMH3Save(io.ComfyNode):
 
     @classmethod
     def execute(cls, packet, filename_prefix: str, target: str, overwrite: bool) -> io.NodeOutput:
+        saved, saved_path, card = save_archive_result(packet, filename_prefix, target, overwrite)
+        return io.NodeOutput(saved, saved_path, ui=card)
+
+
+def save_archive_result(packet, filename_prefix: str, target: str = "output", overwrite: bool = False):
+    """Write the archive; return (packet, path, archive-card UI) shared by both save nodes."""
+    packet = _packet(packet)
+    path = _resolve_save_path(packet, filename_prefix, target, overwrite)
+    saved, saved_path = save_archive(packet, path)
+    segment = saved.manifest.get("extensions", {}).get("mmh3_media", {}).get("segment_plan") or {}
+    return saved, saved_path, {
+        "text": [str(saved_path)],
+        "mmh3_saved": [{"file": file_selector(saved_path), "path": str(saved_path), "size_bytes": path.stat().st_size,
+                        "segment_state": segment.get("state")}],
+    }
+
+
+class MMH3AddReference(io.ComfyNode):
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="MMH3AddReference", display_name="MMH3 Add Reference", category=CATEGORY + "/References",
+            description="Add an image, video or audio reference to a packet. Its position is chosen automatically.",
+            inputs=[
+                MMH3.Input("packet"),
+                io.MultiType.Input("resource", types=[io.Image, io.Video, io.Audio],
+                                   tooltip="Connect an image, video or audio to add it as a reference."),
+                io.Combo.Input("purpose", options=list(REFERENCE_PURPOSES), default="unknown", advanced=True,
+                               tooltip="Optional classification for reference filtering presets."),
+                io.String.Input("name", default="", advanced=True, tooltip="Optional name stored in the packet."),
+                io.String.Input("tags", default="", advanced=True, tooltip="Comma-separated resource tags. Blank uses 'reference'."),
+            ],
+            outputs=[MMH3.Output("packet"), io.String.Output("resource_id", tooltip="Connect to reference settings when needed.")],
+        )
+
+    @classmethod
+    def execute(cls, packet, resource, purpose: str = "unknown", name: str = "", tags: str = "") -> io.NodeOutput:
         packet = _packet(packet)
-        path = _resolve_save_path(packet, filename_prefix, target, overwrite)
-        saved, saved_path = save_archive(packet, path)
-        segment = saved.manifest.get("extensions", {}).get("mmh3_media", {}).get("segment_plan") or {}
-        return io.NodeOutput(saved, saved_path, ui={
-            "text": [str(saved_path)],
-            "mmh3_saved": [{"file": _file_selector(saved_path), "path": str(saved_path), "size_bytes": path.stat().st_size,
-                            "segment_state": segment.get("state")}],
-        })
+        kind = infer_kind(resource)
+        if kind not in {"image", "video", "audio"}:
+            raise MMH3ResourceError("A reference must be an image, video or audio")
+        if kind == "image":
+            resource = _single_image(resource)
+        if purpose not in REFERENCE_PURPOSES:
+            raise MMH3ResourceError(f"Unsupported reference purpose {purpose!r}")
+        from .reference_management import append_reference_order
+        packet, order = append_reference_order(packet, kind)
+        facts = describe_media_payload(resource, kind)
+        out, rid = packet.put_with_id(
+            resource, kind=kind, role="reference", order=order,
+            descriptor=descriptor_from_media_metadata(kind, facts),
+            extensions={"minimax_h3": {"reference": make_reference_contract(kind=kind, purposes=[purpose])}},
+            name=name, tags=[tag.strip() for tag in tags.split(",") if tag.strip()] or ["reference"],
+        )
+        return io.NodeOutput(out, rid)
 
 
 class MMH3Put(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MMH3Put", display_name="MMH3 Put", category=CATEGORY,
-            description="Add or replace one canonical v0.3 resource.",
+            node_id="MMH3Put", display_name="MMH3 Put · Advanced", category=CATEGORY + "/Advanced",
+            description="Advanced resource editor. To add an H3 reference, use MMH3 Add Reference.",
             inputs=[
                 MMH3.Input("packet"),
                 io.MultiType.Input("resource", types=[io.Latent, io.Image, io.Video, io.Audio, io.Mask]),
-                io.Combo.Input("role", options=list(CORE_RESOURCE_ROLES), default="auxiliary"),
+                io.Combo.Input("role", options=list(CORE_RESOURCE_ROLES), default="auxiliary",
+                               tooltip="How the packet uses this resource. Choose reference for H3 prompt references; auxiliary stores general-purpose media."),
                 io.Int.Input("order", display_name="Resource order (0-based)", default=-1, min=-1, max=9999,
-                             tooltip="Stored resource order, not the one-based prompt tag. -1 stores no semantic order."),
-                io.Combo.Input("mode", options=["add", "upsert", "replace"], default="add"),
+                             advanced=True, tooltip="Stored resource order, not the one-based prompt tag. -1 stores no semantic order."),
+                io.Combo.Input("mode", options=["add", "upsert", "replace"], default="add", advanced=True,
+                               tooltip="Add creates a resource; replace requires a matching resource; upsert replaces a match or adds a new one."),
                 io.Boolean.Input(
                     "primary",
                     default=False,
+                    advanced=True,
                     tooltip=(
                         "For video/audio/image/latent/mask, atomically replace and bind the primary resource. "
                         "When enabled, role/order/mode are ignored and the resource is stored as auxiliary with no order."
@@ -328,8 +426,10 @@ class MMH3Put(io.ComfyNode):
                 io.String.Input("resource_id", default="", advanced=True, tooltip="Required for deterministic replace; blank lets MMH3 select by role/kind/order for upsert."),
                 io.String.Input("name", default="", advanced=True),
                 io.String.Input("tags", default="", advanced=True, tooltip="Comma-separated canonical tags."),
-                io.String.Input("descriptor_json", default="", multiline=True, advanced=True),
-                io.String.Input("extensions_json", default="", multiline=True, advanced=True),
+                io.String.Input("descriptor_json", default="", multiline=True, advanced=True,
+                                tooltip="Optional JSON object overriding detected media metadata; leave blank to detect it automatically."),
+                io.String.Input("extensions_json", default="", multiline=True, advanced=True,
+                                tooltip="Optional JSON object with resource-specific extensions. Leave blank for automatic reference settings."),
             ],
             outputs=[MMH3.Output("packet"), io.String.Output("resource_id")],
         )
@@ -382,7 +482,7 @@ class MMH3Remove(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MMH3Remove", display_name="MMH3 Remove", category=CATEGORY,
+            node_id="MMH3Remove", display_name="MMH3 Remove", category=CATEGORY + "/References",
             description="Remove one resource and its derived caches. Numbered resources in the same role are compacted from zero; unordered resources and other roles keep their order. Save to write a clean archive.",
             inputs=[
                 MMH3.Input("packet"),
@@ -401,33 +501,13 @@ class MMH3Remove(io.ComfyNode):
         ))
 
 
-class MMH3Move(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MMH3Move", display_name="MMH3 Move", category=CATEGORY,
-            description="Reorder resources within one generic v0.3 role; resource IDs remain stable.",
-            inputs=[
-                MMH3.Input("packet"),
-                io.Combo.Input("role", options=list(CORE_RESOURCE_ROLES), default="reference"),
-                io.Int.Input("from_order", display_name="From position (0-based)", default=0, min=0, max=9999,
-                             tooltip="Position in the role's ordered resource list, not a prompt tag."),
-                io.Int.Input("to_order", display_name="To position (0-based)", default=0, min=0, max=9999),
-            ], outputs=[MMH3.Output("packet")],
-        )
-
-    @classmethod
-    def execute(cls, packet, role: str, from_order: int, to_order: int) -> io.NodeOutput:
-        return io.NodeOutput(_packet(packet).move(role=role, from_order=int(from_order), to_order=int(to_order)))
-
-
 class MMH3Metadata(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MMH3Metadata",
             display_name="MMH3 Metadata",
-            category=CATEGORY,
+            category=CATEGORY + "/References",
             description="Edit packet name, tags, notes and advanced descriptive metadata without changing generation intent or media resources.",
             inputs=[
                 MMH3.Input("packet"),
@@ -506,89 +586,13 @@ class MMH3Metadata(io.ComfyNode):
         return io.NodeOutput(out)
 
 
-class MMH3GenerationLoRAs(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MMH3GenerationLoRAs",
-            display_name="MMH3 Source LoRA List",
-            category=CATEGORY,
-            description="View and edit the ordered LoRA list used to create the source media. The list is provenance for reproducible refinement; this node does not load LoRAs.",
-            inputs=[
-                MMH3.Input("packet"),
-                io.Combo.Input(
-                    "action",
-                    options=["view current", "save list", "mark no LoRAs", "remove provenance"],
-                    default="view current",
-                    tooltip="View leaves the packet unchanged. Save replaces the ordered list. Mark no LoRAs records an explicit empty list. Remove provenance makes the source LoRAs unknown.",
-                ),
-                io.String.Input(
-                    "loras_list",
-                    display_name="LoRAs list",
-                    default="[]",
-                    multiline=True,
-                    placeholder='[{"name":"example.safetensors","strength_model":1.0,"strength_clip":1.0,"purpose":"style"}]',
-                    tooltip="Editable ordered list. Each item needs name and model strength; CLIP strength may be a number or null. Order is preserved.",
-                ),
-            ],
-            outputs=[
-                MMH3.Output("packet"),
-                io.String.Output("current_loras_list", display_name="current LoRAs list"),
-                io.Int.Output("lora_count", display_name="LoRA count"),
-                io.Boolean.Output(
-                    "provenance_known",
-                    display_name="LoRA provenance known",
-                    tooltip="True when the packet explicitly records a list, including an empty list meaning no LoRAs were used.",
-                ),
-                io.String.Output("summary"),
-            ],
-        )
-
-    @classmethod
-    def execute(cls, packet, action: str, loras_list: str) -> io.NodeOutput:
-        packet = _packet(packet)
-        if action == "save list":
-            try:
-                value = json.loads(loras_list)
-            except json.JSONDecodeError as exc:
-                raise MMH3ResourceError(f"LoRAs list is not valid JSON: {exc}") from exc
-            if not isinstance(value, list):
-                raise MMH3ResourceError("LoRAs list must be an ordered JSON array")
-            packet = set_generation_loras(packet, value)
-        elif action == "mark no LoRAs":
-            packet = set_generation_loras(packet, [])
-        elif action == "remove provenance":
-            packet = clear_generation_loras(packet)
-        elif action != "view current":
-            raise MMH3ResourceError(f"Unsupported LoRA provenance action {action!r}")
-        loras = get_generation_loras(packet)
-        current_list = "null" if loras is None else json.dumps(list(loras), ensure_ascii=False, indent=2)
-        summary = lora_provenance_summary(packet)
-        if loras:
-            rows = []
-            for index, entry in enumerate(loras, start=1):
-                clip = "null" if entry.get("strength_clip") is None else entry["strength_clip"]
-                rows.append(
-                    f"{index}. {entry['name']} · model={entry['strength_model']:g} · clip={clip} · purpose={entry.get('purpose', 'unknown')}"
-                )
-            summary += "\n" + "\n".join(rows)
-        return io.NodeOutput(
-            packet,
-            current_list,
-            len(loras or ()),
-            loras is not None,
-            summary,
-            ui=ui.PreviewText(summary),
-        )
-
-
 class MMH3H3RefineLoRAs(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="MMH3H3RefineLoRAs",
             display_name="MMH3 H3 Refine Source LoRAs",
-            category=CATEGORY,
+            category=CATEGORY + "/Advanced",
             description=(
                 "Reapply the packet's recorded source-generation LoRAs to standard MODEL/CLIP outputs "
                 "in exact order before high-sigma refine. Missing/unknown overrides are explicit; hash mismatch blocks."
@@ -651,11 +655,7 @@ class MMH3H3RefineLoRAs(io.ComfyNode):
             if normalized in wanted_hash_names or normalized in selected_names:
                 full = folder_paths.get_full_path("loras", catalog_name)
                 if full:
-                    hasher = hashlib.sha256()
-                    with open(full, "rb") as handle:
-                        for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
-                            hasher.update(chunk)
-                    digest = hasher.hexdigest()
+                    digest = sha256_file(full)
             inventory[normalized] = digest
         if selection is not None:
             unavailable = [name for name in selected_names if not inventory.get(name)]

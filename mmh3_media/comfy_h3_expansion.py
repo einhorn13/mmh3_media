@@ -87,7 +87,8 @@ def build_h3_expansion(
                 raise MMH3ResourceError("This H3 runtime does not support encoder-only references")
         common.pop("vae", None)
     if audio_vae is None and not encoder_only:
-        raise MMH3ResourceError("Ref2VA requires audio_vae because the native H3 reference node requires that input")
+        import logging
+        logging.getLogger(__name__).warning("No audio VAE supplied to Ref2VA; attempting native encoder-only audio references")
     pictures = sorted((item for item in resolved.selected_resources if item.kind == "image"), key=lambda r: (r.order is None, r.order or 0))
     videos = sorted((item for item in resolved.selected_resources if item.kind == "video"), key=lambda r: (r.order is None, r.order or 0))
     audios = sorted((item for item in resolved.selected_resources if item.kind == "audio"), key=lambda r: (r.order is None, r.order or 0))
@@ -133,7 +134,7 @@ def build_h3_expansion(
         audio_node = _get_node(graph, "MMH3GetAudio", packet, descriptor)
         dynamic[audio_group.input_path(index)] = audio_node.out(0)
 
-    audio_inputs = {} if encoder_only else {"audio_vae": preserve_h3_audio_onset(audio_vae)}
+    audio_inputs = {} if encoder_only or audio_vae is None else {"audio_vae": preserve_h3_audio_onset(audio_vae)}
     native = graph.node(
         contract.node_id,
         **common,

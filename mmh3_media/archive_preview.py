@@ -5,7 +5,7 @@ from typing import Any
 from functools import lru_cache
 import zipfile
 
-from .archive import get_representation_bytes, load_archive
+from .archive import get_representation_bytes, load_archive_manifest
 from .errors import MMH3ResourceError
 from .inspection import inspect_packet
 from .representations import PACKET_TARGET, best_representation, representation_is_fresh
@@ -22,7 +22,7 @@ MAX_THUMBNAIL_SOURCE_BYTES = 256 * 1024 * 1024
 @lru_cache(maxsize=64)
 def _source_thumbnail(path: str, mtime_ns: int, size: int, resource_id: str) -> bytes:
     # Cache key includes archive revision: overwrites must not retain an old poster.
-    packet = load_archive(path, verify="manifest")
+    packet = load_archive_manifest(path)
     resource = packet.get_by_id(resource_id)
     if resource is None or resource["kind"] not in {"image", "video"}:
         raise MMH3ResourceError("Automatic preview requires an image or video resource")
@@ -126,7 +126,7 @@ def _archive_preview_record(packet):
 def build_archive_card(path: str | Path) -> dict[str, Any]:
     """Read manifest + representation metadata only; never decode source media/latents."""
     archive_path = Path(path).expanduser().resolve()
-    packet = load_archive(archive_path, verify="manifest")
+    packet = load_archive_manifest(archive_path)
     inspected = inspect_packet(packet)
     preview = _archive_preview_record(packet)
     stat = archive_path.stat()
@@ -178,7 +178,7 @@ def read_archive_preview(path: str | Path, representation_id: str | None = None,
     if resource_id and not representation_id:
         stat = archive_path.stat()
         return _source_thumbnail(str(archive_path), stat.st_mtime_ns, stat.st_size, resource_id), "image/webp", resource_id
-    packet = load_archive(archive_path, verify="manifest")
+    packet = load_archive_manifest(archive_path)
     record = packet.get_representation(representation_id) if representation_id else _archive_preview_record(packet)
     if record is None or not representation_is_fresh(packet, record):
         raise MMH3ResourceError("The selected MMH3 archive has no fresh image representation")

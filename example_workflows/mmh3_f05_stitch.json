@@ -295,93 +295,28 @@
       ]
     },
     {
-      "id": 5,
-      "type": "MMH3Save",
-      "title": "Save MMH3",
-      "pos": [
-        1230,
-        125
-      ],
-      "size": [
-        380,
-        490
-      ],
-      "flags": {},
-      "order": 4,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "link": 4
-        },
-        {
-          "name": "filename_prefix",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "filename_prefix"
-          },
-          "label": "Filename"
-        },
-        {
-          "name": "target",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "target"
-          }
-        },
-        {
-          "name": "overwrite",
-          "type": "BOOLEAN",
-          "link": null,
-          "widget": {
-            "name": "overwrite"
-          }
-        }
-      ],
-      "outputs": [
-        {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "links": []
-        },
-        {
-          "name": "path",
-          "type": "STRING",
-          "links": []
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "MMH3Save"
-      },
-      "widgets_values": [
-        "mmh3/MMH3_F05_video_stitch",
-        "output",
-        false
-      ]
-    },
-    {
-      "id": 6,
-      "type": "MMH3SaveVideo",
-      "title": "Save Video · encode once",
+      "title": "Save result",
       "pos": [
         1230,
         690
       ],
       "size": [
-        380,
-        490
+        400,
+        560
       ],
       "flags": {},
-      "order": 5,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3F01Save"
+      },
+      "order": 5,
+      "id": 6,
+      "type": "MMH3F01Save",
       "inputs": [
         {
-          "name": "video",
-          "type": "VIDEO",
-          "link": 5
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "link": 6
         },
         {
           "name": "filename_prefix",
@@ -392,48 +327,52 @@
           }
         },
         {
-          "name": "format",
-          "type": "COMBO",
+          "name": "save_video",
+          "type": "BOOLEAN",
           "link": null,
           "widget": {
-            "name": "format"
+            "name": "save_video"
           }
         },
         {
-          "name": "codec",
-          "type": "COMBO",
+          "name": "save_archive",
+          "type": "BOOLEAN",
           "link": null,
           "widget": {
-            "name": "codec"
+            "name": "save_archive"
           }
         },
         {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "link": 6
+          "name": "options",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "options"
+          }
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 5
         }
       ],
       "outputs": [
         {
-          "name": "video",
-          "type": "VIDEO",
+          "name": "packet",
+          "type": "MMH3_MEDIA",
           "links": []
         },
         {
-          "name": "packet",
-          "type": "MMH3_MEDIA",
-          "links": [
-            4
-          ]
+          "name": "archive_path",
+          "type": "STRING",
+          "links": []
         }
       ],
-      "properties": {
-        "Node name for S&R": "MMH3SaveVideo"
-      },
       "widgets_values": [
-        "video/MMH3_F05_video_stitch",
-        "auto",
-        "auto"
+        "MMH3/MMH3_F05_video_stitch",
+        true,
+        true,
+        "Auto"
       ]
     },
     {
@@ -485,19 +424,11 @@
       "MMH3_MEDIA"
     ],
     [
-      4,
-      6,
-      1,
-      5,
-      0,
-      "MMH3_MEDIA"
-    ],
-    [
       5,
       4,
       1,
       6,
-      0,
+      5,
       "VIDEO"
     ],
     [
@@ -505,7 +436,7 @@
       4,
       0,
       6,
-      4,
+      0,
       "MMH3_MEDIA"
     ]
   ],
@@ -525,7 +456,7 @@
     },
     {
       "id": 4,
-      "title": "04 · GENERATION / EDIT",
+      "title": "02 · GENERATION / EDIT",
       "bounding": [
         635,
         65,
@@ -538,7 +469,7 @@
     },
     {
       "id": 5,
-      "title": "05 · REVIEW / SAVE",
+      "title": "03 · REVIEW / SAVE",
       "bounding": [
         1205,
         65,

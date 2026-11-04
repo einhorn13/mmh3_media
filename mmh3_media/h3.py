@@ -54,7 +54,7 @@ def make_nested_tensor(parts: list[torch.Tensor]):
         import comfy.nested_tensor  # type: ignore
 
         return comfy.nested_tensor.NestedTensor(tuple(parts))
-    except Exception:
+    except (ImportError, AttributeError):
         # Keeps core/tests usable outside ComfyUI; ComfyUI runtime will take the branch above.
         class _PortableNestedTensor:
             is_nested = True

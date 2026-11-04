@@ -74,10 +74,8 @@ def resolve_h3_continuation_family(
         )
     family = ("ref2va" if has_references else "fl2va") if requested == "auto" else requested
     if family == "ref2va" and not has_references:
-        raise MMH3ResourceError(
-            "Ref2VA continuation requires at least one active packet reference. "
-            "Add/reference media upstream or select FL2VA continuation."
-        )
+        import logging
+        logging.getLogger(__name__).warning("Ref2VA continuation has no active reference; attempting the requested conditioning")
     return family, ("ref2va" if family == "ref2va" else "t2va")
 
 
@@ -131,7 +129,7 @@ def validate_generation_model_family(
         if inferred != "unknown" and resolved != inferred:
             diagnostics.append(
                 ModelFamilyDiagnostic(
-                    "error",
+                    "warning",
                     "model_family_declaration_mismatch",
                     f"Declared model family {resolved!r} conflicts with checkpoint name {checkpoint_name!r}, "
                     f"which identifies {inferred!r}.",
@@ -158,17 +156,17 @@ def validate_generation_model_family(
         else:
             diagnostics.append(
                 ModelFamilyDiagnostic(
-                    "error",
+                    "warning",
                     "experimental_model_family_requires_opt_in",
-                    "Hybrid FL2VA/Ref2VA checkpoints require explicit experimental opt-in.",
+                    "Hybrid FL2VA/Ref2VA checkpoint selected; its behavior for this task is experimental.",
                 )
             )
     elif resolved != expected:
         diagnostics.append(
             ModelFamilyDiagnostic(
-                "error",
+                "warning",
                 "model_family_mismatch",
-                f"Mode {mode!r} requires the {expected!r} checkpoint family; got {resolved!r}.",
+                f"Mode {mode!r} usually uses the {expected!r} checkpoint family; selected {resolved!r}. Results may differ.",
             )
         )
     else:

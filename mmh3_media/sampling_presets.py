@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from typing import Any
 
 from .errors import MMH3ResourceError
@@ -17,6 +18,7 @@ VDN_STAGE_B_PROFILE = "vdn-h3 stage-b (50 steps)"
 TAOMATE_3_PROFILE = "Taomate - 3 steps (experimental)"
 TAOMATE_6_PROFILE = "Taomate - 6 steps (experimental)"
 TAOMATE_8_PROFILE = "Taomate Ref2VA - 8 steps (experimental)"
+EINHORN_6_PROFILE = "einhorn (6 steps)"
 TAOMATE_LORA = "taomate_3step_lora_avg_rank_19_bf16.safetensors"
 TAOMATE_RECIPES = {
     TAOMATE_3_PROFILE: (3, [1.0, 0.961165, 0.853333, 0.0], 1.0, ["fl2va"]),
@@ -36,6 +38,7 @@ SAMPLING_PROFILES = (
     VDN_DMD_PROFILE,
     VDN_STAGE_B_PROFILE,
     *TAOMATE_RECIPES,
+    EINHORN_6_PROFILE,
     CUSTOM_PROFILE,
 )
 PROFILE_PRESETS: dict[str, dict[str, Any]] = {
@@ -86,6 +89,27 @@ PROFILE_PRESETS: dict[str, dict[str, Any]] = {
         "trajectory": "vdn_stage_b50",
         "vdn_required": True,
     },
+    # A tuned community stack: Ref2VA Turbo plus TaoMate, Pika Flex and FL-into-Ref
+    # adapters. H3 Engine applies "optimizations" when its Optimizations is Off.
+    EINHORN_6_PROFILE: {
+        "supported_task_families": ["fl2va", "ref2va"],
+        "steps": 6, "video_shift": 10.0, "audio_shift": 3.0,
+        "sampler": "res_multistep", "scheduler": "simple",
+        "sigma_preset": "scheduler_generated", "runtime_validated": False,
+        "trajectory": "einhorn_6",
+        "recommended_lora": "minimax\\turbo\\minimax_h3_ref2va_turbo_4step_v1.0_768p_bf16.safetensors",
+        "extra_loras": [
+            {"name": "minimax\\turbo\\TaoMate-3step.safetensors", "strength": 0.3},
+            {"name": "minimax\\custom\\pika_h3_flex_ref2va_v1_avg_rank_55_bf16.safetensors", "strength": 1.0},
+            {"name": "minimax\\minimax_h3_fl_into_ref_lora_r256_bf16.safetensors", "strength": 0.25},
+        ],
+        "optimizations": {
+            "attention": {"attention": "Sol (ComfyUI)", "sol_tau": 1.0, "sol_start_percent": 0.2, "sol_end_percent": 0.9,
+                          "sol_min_tokens": 4096, "sol_extra_tokens": 256,
+                          "sol_sink_conditioning": "exact_kv_and_rows", "sol_dense_blocks": ""},
+            "fp16_accumulation": "Enabled", "sage_attention": "auto", "sage_allow_compile": False,
+        },
+    },
 }
 TURBO_RECIPES: dict[str, dict[str, Any]] = {
     TURBO_4_PROFILE: {
@@ -98,16 +122,31 @@ TURBO_RECIPES: dict[str, dict[str, Any]] = {
         "sigma_preset": "scheduler_generated",
         "runtime_validated": True,
         "trajectory": "h3_turbo4",
-        "recommended_lora": "minimax\\turbo\\minimax_h3_fl2v_turbo_4step_v1.1_768p_comfyui_bf16.safetensors",
+        # lightx2v FL2VA 4-step 768p: v1.3 and v1.1 share the 4-step, 6/3-shift recipe.
+        # Known report (HF lightx2v/Minimax-h3-Turbo discussion #57): v1.3 degrades with
+        # VEDA, H3 Sparse Attention or extra LoRAs (e.g. Motion Repair V2) where v1.2 works.
+        # We keep the latest release first; if this is confirmed, put
+        # minimax_h3_fl2v_turbo_4step_v1.2_768p_comfyui_bf16 ahead of v1.3.
+        "recommended_lora": "minimax\\turbo\\minimax_h3_fl2va_turbo_4step_v1.3_768p_bf16.safetensors",
+        "alternative_loras": [
+            "minimax\\turbo\\minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors",
+            "minimax\\turbo\\minimax_h3_fl2v_turbo_4step_v1.1_768p_comfyui_bf16.safetensors",
+        ],
         "task_overrides": {
+            # lightx2v Ref2V keeps the 12/3 shifts (the shift-6 advice is FL2V-only, discussion #57).
+            # One user there reports Ref2V 4-step v1.0 below v0.1 with reference LoRAs; latest stays first.
             "ref2va": {
                 "video_shift": 12.0,
-                "recommended_lora": "minimax\\minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+                "recommended_lora": "minimax\\turbo\\minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+                "alternative_loras": [
+                    "minimax\\turbo\\minimax_h3_ref2va_turbo_4step_v1.0_768p_bf16.safetensors",
+                    "minimax\\minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+                ],
             },
         },
     },
     TURBO_8_PROFILE: {
-        "supported_task_families": ["fl2va"],
+        "supported_task_families": ["fl2va", "ref2va"],
         "steps": 8,
         "video_shift": 6.0,
         "audio_shift": 3.0,
@@ -116,7 +155,22 @@ TURBO_RECIPES: dict[str, dict[str, Any]] = {
         "sigma_preset": "scheduler_generated",
         "runtime_validated": True,
         "trajectory": "h3_turbo8",
-        "recommended_lora": "minimax\\turbo\\minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+        # lightx2v FL2VA 8-step 768p: v1.1 and v1.0 share the 8-step, 6/3-shift recipe.
+        "recommended_lora": "minimax\\turbo\\minimax_h3_fl2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors",
+        "alternative_loras": [
+            "minimax\\turbo\\minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+            "minimax\\turbo\\mm3_fl2va_lightx2v_turbo_8step_v1.0_resized_avg_rank_24_bf16.safetensors",
+        ],
+        # lightx2v Ref2V 8-step 768p: Euler, 8 steps, shifts 12/3 (discussion #51); v1.1 shares it.
+        "task_overrides": {
+            "ref2va": {
+                "video_shift": 12.0,
+                "recommended_lora": "minimax\\turbo\\minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors",
+                "alternative_loras": [
+                    "minimax\\turbo\\minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+                ],
+            },
+        },
     },
 }
 
@@ -149,6 +203,12 @@ class SamplingPreset:
     sigmas: tuple[float, ...] | None = None
     lora_strength: float = 1.0
     extra_loras: tuple = ()
+    alternative_loras: tuple[str, ...] = ()
+
+    @property
+    def lora_candidates(self) -> tuple[str, ...]:
+        """Adapter files accepted for this recipe, most preferred first."""
+        return (self.recommended_lora, *self.alternative_loras) if self.recommended_lora else ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -169,6 +229,7 @@ class SamplingPreset:
             **({"sigmas": list(self.sigmas)} if self.sigmas else {}),
             "lora_strength": self.lora_strength,
             "extra_loras": deep_copy_json(list(self.extra_loras)),
+            "alternative_loras": list(self.alternative_loras),
         }
 
     def summary(self) -> str:
@@ -176,6 +237,26 @@ class SamplingPreset:
             f"READY · H3 sampling · {self.profile} · {self.steps} steps · "
             f"{self.sampler}/{self.scheduler}"
         )
+
+
+# Sampling preset labels shown in the UI, mapped to sampling_presets profile IDs.
+UI_PROFILE_NAMES = {
+    "Standard - 20 steps": "standard (20 steps)",
+    "Turbo - 4 steps": "turbo (4 steps)",
+    "Turbo - 8 steps": "turbo (8 steps)",
+    "FastH3 V2 - 8 steps": "fasth3 v2 native (8 steps)",
+    "FastH3 dense - 6 steps (experimental)": "fasth3 dense experimental (6 steps)",
+    "VDN-H3 DMD - 8 steps (experimental)": "vdn-h3 dmd (8 steps)",
+    "VDN-H3 Stage-B - 50 steps (experimental)": "vdn-h3 stage-b (50 steps)",
+    "Einhorn - 6 steps": EINHORN_6_PROFILE,
+    "Custom": "custom",
+}
+
+
+def preset_optimizations(label: str | None) -> dict[str, Any] | None:
+    """Recommended H3 Engine optimizations of a UI preset, or None when it has none."""
+    recipe = PROFILE_PRESETS.get(UI_PROFILE_NAMES.get(label, label))
+    return deep_copy_json(recipe["optimizations"]) if recipe and recipe.get("optimizations") else None
 
 
 def build_sampling_preset(
@@ -187,6 +268,7 @@ def build_sampling_preset(
     custom_audio_shift: float = 3.0,
     custom_sampler: str = "res_multistep",
     custom_scheduler: str = "simple",
+    warn: bool = True,
 ) -> SamplingPreset:
     if task_family not in {"fl2va", "ref2va"}:
         raise MMH3ResourceError("H3 sampling task family must be fl2va or ref2va")
@@ -210,9 +292,9 @@ def build_sampling_preset(
         recipe = deep_copy_json(PROFILE_PRESETS.get(profile) or TURBO_RECIPES[profile])
         supported = recipe.pop("supported_task_families", [task_family])
         overrides = recipe.pop("task_overrides", {})
-        if task_family not in supported:
-            raise MMH3ResourceError(
-                f"Sampling preset {profile!r} does not support task family {task_family!r}"
+        if task_family not in supported and warn:
+            logging.getLogger(__name__).warning(
+                "Sampling preset %r was not designed for task family %r; attempting the requested recipe.", profile, task_family
             )
         recipe.update(deep_copy_json(overrides.get(task_family, {})))
 
@@ -232,11 +314,95 @@ def build_sampling_preset(
         sigmas=tuple(recipe["sigmas"]) if recipe.get("sigmas") else None,
         lora_strength=float(recipe.get("lora_strength", 1.0)),
         extra_loras=tuple(recipe.get("extra_loras", [])),
+        alternative_loras=tuple(str(name) for name in recipe.get("alternative_loras", [])),
     )
+
+
+def _basename(name: str) -> str:
+    return name.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def resolve_installed_lora(candidates, installed) -> str | None:
+    """First candidate whose filename is installed exactly once (any subfolder), else None."""
+    installed = list(installed)
+    for candidate in candidates:
+        if sum(_basename(name) == _basename(candidate) for name in installed) == 1:
+            return candidate
+    return None
+
+
+def missing_lora_error(label: str, candidates, installed) -> MMH3ResourceError:
+    """Explain why no accepted adapter file can be used for a selected preset."""
+    installed = list(installed)
+    details = []
+    for candidate in candidates:
+        count = sum(_basename(name) == _basename(candidate) for name in installed)
+        details.append(f"{_basename(candidate)} ({'not installed' if count == 0 else f'{count} copies, keep one'})")
+    return MMH3ResourceError(
+        f"{label} needs one of these LoRA files in models/loras: {'; '.join(details)}. "
+        "Install it, or choose another sampling preset."
+    )
+
+
+# Preset labels in the order H3 Sampling lists them.
+PRESET_UI_LABELS = (
+    "Turbo - 4 steps", "Standard - 20 steps", "Turbo - 8 steps", "FastH3 V2 - 8 steps",
+    TAOMATE_3_PROFILE, TAOMATE_6_PROFILE, TAOMATE_8_PROFILE, "Einhorn - 6 steps",
+    "VDN-H3 DMD - 8 steps (experimental)", "VDN-H3 Stage-B - 50 steps (experimental)",
+    "FastH3 dense - 6 steps (experimental)", "Custom",
+)
+TASK_FAMILIES = ("fl2va", "ref2va")
+
+
+def preset_file_status(label: str, task_family: str, installed) -> dict[str, Any]:
+    """Whether a UI preset's packaged LoRA stack is installed, without loading anything.
+
+    ``state`` is ``ok`` (ready, ``files`` lists what will load), ``missing``
+    (sampling would stop; ``message`` names the files) or ``manual`` (the file
+    is selected in the node).
+    """
+    profile = UI_PROFILE_NAMES.get(label, label)
+    if profile == CUSTOM_PROFILE:
+        return {"state": "ok", "files": [], "designed": True, "message": "No packaged LoRA"}
+    if profile == FASTH3_PROFILE:
+        return {"state": "manual", "files": [], "designed": True, "message": "Select the converted dense LoRA in the node"}
+    recipe = PROFILE_PRESETS.get(profile) or TURBO_RECIPES[profile]
+    designed = task_family in recipe.get("supported_task_families", [task_family])
+    preset = build_sampling_preset(profile=profile, task_family=task_family, warn=False)
+    note = "" if designed else f" (not designed for {task_family.upper()})"
+    if not preset.recommended_lora:
+        return {"state": "ok", "files": [], "designed": designed, "message": "No packaged LoRA" + note}
+    installed = list(installed)
+    stack = [preset.lora_candidates] + [(extra["name"],) for extra in preset.extra_loras]
+    files = []
+    for candidates in stack:
+        name = resolve_installed_lora(candidates, installed)
+        if name is None:
+            error = missing_lora_error(f"{label} ({task_family.upper()})", candidates, installed)
+            return {"state": "missing", "files": [], "designed": designed, "message": str(error)}
+        files.append(_basename(name))
+    return {"state": "ok", "files": files, "designed": designed, "message": ", ".join(files) + note}
+
+
+def preset_status_table(installed) -> dict[str, dict[str, dict[str, Any]]]:
+    """``{label: {task_family: status}}`` for every preset, plus what H3 Engine Auto picks."""
+    installed = list(installed)
+    table = {label: {family: preset_file_status(label, family, installed) for family in TASK_FAMILIES}
+             for label in PRESET_UI_LABELS}
+    table["Auto"] = {}
+    for family in TASK_FAMILIES:
+        pick = "Turbo - 4 steps" if table["Turbo - 4 steps"][family]["state"] == "ok" else "Standard - 20 steps"
+        table["Auto"][family] = {"state": "ok", "files": table[pick][family]["files"], "designed": True,
+                                 "message": f"Auto → {pick} (FastH3 V2 checkpoints use FastH3 V2)"}
+    return table
 
 
 __all__ = [
     "CUSTOM_PROFILE",
+    "PRESET_UI_LABELS",
+    "preset_file_status",
+    "preset_status_table",
+    "EINHORN_6_PROFILE",
     "PROFILE_PRESETS",
     "SAMPLING_ADAPTER_ATTACHMENT",
     "SAMPLING_PRESET_CONTRACT",
@@ -250,6 +416,7 @@ __all__ = [
     "VDN_DMD_PROFILE",
     "VDN_STAGE_B_PROFILE",
     "build_sampling_preset",
+    "preset_optimizations",
 ]
 
 

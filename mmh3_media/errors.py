@@ -12,3 +12,8 @@ class MMH3ResourceError(MMH3Error):
 
 class MMH3IntegrityError(MMH3Error):
     """A checksum or size verification failed."""
+
+
+# Raised by malformed manifests, descriptors or runtime contracts. Diagnostics and
+# best-effort fingerprints report these instead of crashing; anything else is a bug.
+DATA_ERRORS: tuple[type[Exception], ...] = (MMH3Error, KeyError, TypeError, ValueError)

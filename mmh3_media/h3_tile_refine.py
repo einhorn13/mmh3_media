@@ -7,7 +7,7 @@ import torch
 
 from .errors import MMH3ResourceError
 from .h3 import nested_parts, split_h3_av_latent, validate_h3_av_latent
-from .latent_upscale import build_latent_upscale_refine_target
+from .latent_upscale_refine import build_latent_upscale_refine_target
 from .spatial_tiles import SpatialTile, SpatialTilePlan, SpatialTileRunResult, run_spatial_video_tiles
 from .util import deep_copy_json
 
