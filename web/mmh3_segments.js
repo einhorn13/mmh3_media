@@ -1,35 +1,13 @@
 import { app } from "/scripts/app.js";
+import { findUpstream, setWidgetValue, upstream } from "./mmh3_ui_common.js";
 
 // H3 Continue is the compact form of Prepare Segment; Save Result of MMH3 Save.
 const PREPARE = new Set(["MMH3H3SegmentPrepare", "MMH3F02Continue"]);
 const SAVE = new Set(["MMH3Save", "MMH3F01Save"]);
 const summaries = new Set([...PREPARE, "MMH3SegmentReview", "MMH3H3ContinuationHandover", "MMH3VideoUpscale", "MMH3H3StitchUpscale"]);
 
-function upstream(node, inputName = "packet") {
-    const input = node.inputs?.find(item => item.name === inputName);
-    const links = node.graph?.links;
-    const link = links?.get?.(input?.link) ?? links?.[input?.link];
-    return link ? node.graph.getNodeById(link.origin_id) : null;
-}
-
-function findSource(node, kind) {
-    const seen = new Set();
-    const kinds = kind instanceof Set ? kind : new Set([kind]);
-    while (node && !seen.has(node.id)) {
-        if (kinds.has(node.comfyClass)) return node;
-        seen.add(node.id);
-        node = upstream(node);
-    }
-    return null;
-}
-
-function setValue(node, name, value) {
-    const widget = node?.widgets?.find(item => item.name === name);
-    if (!widget) return false;
-    widget.value = value;
-    widget.callback?.(value, app.canvas, node, app.canvas?.graph_mouse, {});
-    return true;
-}
+const findSource = findUpstream;
+const setValue = (node, name, value) => setWidgetValue(app, node, name, value);
 
 function syncSegmentHelpers(node) {
     const action = node.widgets?.find(item => item.name === "action")?.value;

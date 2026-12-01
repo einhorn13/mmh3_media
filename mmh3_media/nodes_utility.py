@@ -1,23 +1,14 @@
 from __future__ import annotations
 
-from .node_support import (
-    CATEGORY,
-    MMH3,
-    MMH3ResourceError,
-    Path,
-    _packet,
-    _safe_output_prefix,
-    build_fastvae_preview,
-    compare_packets,
-    export_packet,
-    folder_paths,
-    io,
-    ui,
-    json,
-    preview_is_fresh,
-)
+import json
+from pathlib import Path
+from .node_support import CATEGORY, MMH3, _packet, _safe_output_prefix, folder_paths, io, ui
+from .compare import compare_packets
+from .errors import MMH3ResourceError
+from .export import export_packet
+from .preview import build_fastvae_preview, preview_is_fresh
 from .preview import materialize_preview_image, preview_representation, resource_summary
-from .resource_model import CORE_RESOURCE_ROLES
+from .resource_model import CORE_RESOURCE_KINDS, CORE_RESOURCE_ROLES
 
 
 def _typed_resource(packet, kind: str, role: str, order: int | None, resource_id: str):
@@ -126,19 +117,18 @@ class MMH3Preview(io.ComfyNode):
         return io.NodeOutput(out, image, True, ui=ui.PreviewText(resource_summary(out, target)))
 
 
-class _MMH3GetBase(io.ComfyNode):
-    KIND: str = ""
-    OUTPUT_TYPE = None
-    NODE_ID = ""
-    DISPLAY_NAME = ""
-
+class MMH3Get(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id=cls.NODE_ID, display_name=cls.DISPLAY_NAME, category=CATEGORY + "/Advanced",
-            description=f"Materialize one canonical {cls.KIND.upper()} resource by ID or generic role/order. Empty auxiliary/null selection resolves the explicit primary binding first.",
+            node_id="MMH3Get", display_name="MMH3 Get", category=CATEGORY + "/Advanced",
+            description=(
+                "Extract one resource by kind and ID or role/order. Connect the output that matches the selected kind. "
+                "An unordered auxiliary selection checks the primary binding first when the kind supports one."
+            ),
             inputs=[
                 MMH3.Input("packet"),
+                io.Combo.Input("kind", options=list(CORE_RESOURCE_KINDS), default="latent"),
                 io.Combo.Input("role", options=list(CORE_RESOURCE_ROLES), default="auxiliary"),
                 io.Int.Input("order", display_name="Resource order (0-based)", default=-1, min=-1, max=9999,
                              tooltip="Stored order, not a prompt tag. -1 selects an unordered resource; auxiliary selection prefers the primary binding."),
@@ -146,69 +136,28 @@ class _MMH3GetBase(io.ComfyNode):
                 io.Combo.Input("missing", options=["error", "none"], default="error", advanced=True),
             ],
             outputs=[
-                cls.OUTPUT_TYPE.Output("resource"), io.Boolean.Output("exists"),
+                io.Latent.Output("latent"), io.Image.Output("image"), io.Video.Output("video"),
+                io.Audio.Output("audio"), io.Mask.Output("mask"), io.String.Output("json"),
+                io.Boolean.Output("exists"),
                 io.String.Output("resource_id"), io.String.Output("descriptor_json"),
             ],
         )
 
     @classmethod
-    def execute(cls, packet, role: str, order: int, resource_id: str, missing: str) -> io.NodeOutput:
+    def execute(cls, packet, kind: str, role: str, order: int, resource_id: str, missing: str) -> io.NodeOutput:
         packet = _packet(packet)
         resource_id = resource_id.strip()
         requested_order = None if int(order) < 0 else int(order)
-        res = _typed_resource(packet, cls.KIND, role, requested_order, resource_id)
+        res = _typed_resource(packet, kind, role, requested_order, resource_id)
+        outputs = [None] * len(CORE_RESOURCE_KINDS)
+        slot = CORE_RESOURCE_KINDS.index(kind)
         if res is None:
             if missing == "none":
-                return io.NodeOutput(None, False, "", "{}")
-            label = resource_id.strip() or f"{role}@{None if int(order) < 0 else int(order)}"
-            raise MMH3ResourceError(f"Resource {label} does not exist")
+                if kind == "json":
+                    outputs[slot] = ""
+                return io.NodeOutput(*outputs, False, "", "{}")
+            label = resource_id or f"{role}@{requested_order}"
+            raise MMH3ResourceError(f"{kind.upper()} resource {label} does not exist")
         payload = packet.ref(res["id"]).materialize()
-        return io.NodeOutput(payload, True, res["id"], json.dumps(res, ensure_ascii=False, indent=2))
-
-
-class MMH3GetLatent(_MMH3GetBase):
-    KIND = "latent"; OUTPUT_TYPE = io.Latent; NODE_ID = "MMH3GetLatent"; DISPLAY_NAME = "MMH3 Get Latent"
-
-
-class MMH3GetImage(_MMH3GetBase):
-    KIND = "image"; OUTPUT_TYPE = io.Image; NODE_ID = "MMH3GetImage"; DISPLAY_NAME = "MMH3 Get Image"
-
-
-class MMH3GetVideo(_MMH3GetBase):
-    KIND = "video"; OUTPUT_TYPE = io.Video; NODE_ID = "MMH3GetVideo"; DISPLAY_NAME = "MMH3 Get Video"
-
-
-class MMH3GetAudio(_MMH3GetBase):
-    KIND = "audio"; OUTPUT_TYPE = io.Audio; NODE_ID = "MMH3GetAudio"; DISPLAY_NAME = "MMH3 Get Audio"
-
-
-class MMH3GetMask(_MMH3GetBase):
-    KIND = "mask"; OUTPUT_TYPE = io.Mask; NODE_ID = "MMH3GetMask"; DISPLAY_NAME = "MMH3 Get Mask"
-
-
-class MMH3GetJSON(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MMH3GetJSON", display_name="MMH3 Get JSON", category=CATEGORY + "/Advanced",
-            inputs=[
-                MMH3.Input("packet"),
-                io.Combo.Input("role", options=list(CORE_RESOURCE_ROLES), default="auxiliary"),
-                io.Int.Input("order", display_name="Resource order (0-based)", default=-1, min=-1, max=9999,
-                             tooltip="Stored order, not a prompt tag. -1 selects an unordered JSON resource."),
-                io.String.Input("resource_id", default="", advanced=True),
-                io.Combo.Input("missing", options=["error", "none"], default="error", advanced=True),
-            ],
-            outputs=[io.String.Output("json"), io.Boolean.Output("exists"), io.String.Output("resource_id"), io.String.Output("descriptor_json")],
-        )
-
-    @classmethod
-    def execute(cls, packet, role: str, order: int, resource_id: str, missing: str) -> io.NodeOutput:
-        packet = _packet(packet)
-        res = _typed_resource(packet, "json", role, None if int(order) < 0 else int(order), resource_id.strip())
-        if res is None:
-            if missing == "none":
-                return io.NodeOutput("", False, "", "{}")
-            raise MMH3ResourceError(f"JSON resource {resource_id or role} does not exist")
-        payload = packet.ref(res["id"]).materialize()
-        return io.NodeOutput(json.dumps(payload, ensure_ascii=False, indent=2), True, res["id"], json.dumps(res, ensure_ascii=False, indent=2))
+        outputs[slot] = json.dumps(payload, ensure_ascii=False, indent=2) if kind == "json" else payload
+        return io.NodeOutput(*outputs, True, res["id"], json.dumps(res, ensure_ascii=False, indent=2))

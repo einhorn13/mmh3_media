@@ -13,24 +13,6 @@ from .engine_selection import parse_engine_config, select_asset, select_checkpoi
 LOGGER = logging.getLogger(__name__)
 
 
-class MMH3PreserveAudioTarget(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(node_id="MMH3PreserveAudioTarget", category=CATEGORY + "/Advanced", is_dev_only=True,
-            inputs=[MMH3.Input("packet"), io.Latent.Input("latent"), io.Vae.Input("audio_vae")],
-            outputs=[io.Latent.Output("latent"), io.Audio.Output("audio")])
-
-    @classmethod
-    def execute(cls, packet, latent, audio_vae):
-        from .audio_preservation import protect_audio_target
-        value = _packet(packet)
-        resource = value.get_primary("audio")
-        if resource is None:
-            raise MMH3ResourceError("Protected soundtrack is missing; prepare generation again")
-        audio = value.ref(resource["id"]).materialize()
-        return io.NodeOutput(protect_audio_target(latent, audio, audio_vae), audio)
-
-
 class MMH3KeyframePrepare(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -51,7 +33,8 @@ class MMH3KeyframePrepare(io.ComfyNode):
 class MMH3PacketKeyframes(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3PacketKeyframes", display_name="H3 Prepare Packet Keyframes", category=CATEGORY + "/Generate",
+        return io.Schema(node_id="MMH3PacketKeyframes", display_name="H3 Prepare Packet Keyframes",
+            category=CATEGORY + "/Advanced", is_dev_only=True,
             description="Fit first/last-frame resources to the actual generation canvas. No frame inputs is a pass-through; reference images keep their independent geometry.",
             inputs=[MMH3.Input("packet"), io.Int.Input("width", default=1344, min=32, max=4096, step=32),
                     io.Int.Input("height", default=768, min=32, max=4096, step=32),
@@ -130,13 +113,18 @@ class MMH3H3Refine(io.ComfyNode):
                     io.String.Input("audio_source", default="auto", optional=True, advanced=True,
                                     tooltip="auto, audio:0, video:0, or a resource ID."),
                     io.String.Input("engine", optional=True, force_input=True,
-                                    tooltip="Connect H3 Engine to choose models automatically, as in Generate.")],
+                                    tooltip="Connect H3 Engine to choose models automatically, as in Generate."),
+                    io.Boolean.Input("tone_match", default=False, optional=True, advanced=True,
+                                     tooltip="Match small RGB offsets on tile overlaps; disabled by default. Tiles only."),
+                    io.String.Input("processing_plan", optional=True, force_input=True,
+                                    tooltip="Connect H3 Processing Plan.plan_json. Its method, scale, tile and tone settings override these widgets; source and Engine context must still match.")],
             outputs=[MMH3.Output("packet"), io.Video.Output("video")], enable_expand=True)
 
     @classmethod
     def execute(cls, packet, method, scale, checkpoint, clip_name, video_vae_name, audio_vae_name, denoise, steps,
                 audio_policy="source_pcm", tile_width=640, tile_height=384, overlap=64, mask=None,
-                preserve_audio=None, audio_fit="cut", audio_source="auto", engine=None):
+                preserve_audio=None, audio_fit="cut", audio_source="auto", engine=None,
+                tone_match=False, processing_plan=None):
         from comfy_execution.graph_utils import GraphBuilder
         from .refine_workflow import expand_refinement
         graph = GraphBuilder()
@@ -144,10 +132,20 @@ class MMH3H3Refine(io.ComfyNode):
         # A connected Engine wins; otherwise these widgets act as its model fields.
         config = parse_engine_config(engine) if engine else dict(checkpoint=checkpoint, clip_name=clip_name,
                                                             video_vae_name=video_vae_name, audio_vae_name=audio_vae_name)
+        plan_report = None
+        if processing_plan:
+            from .processing_plan import read_processing_plan
+            plan_report = read_processing_plan(packet, processing_plan, config.get('context_windows'))
+            planned = plan_report['settings']
+            method, scale = planned['method'], planned['scale']
+            tile_width, tile_height, overlap = planned['tile_width'], planned['tile_height'], planned['overlap']
+            tone_match = planned['tone_match']
         family = "ref2va" if packet.manifest.get("generation", {}).get("task") == "ref2va" else "fl2va"
         checkpoint = select_checkpoint(config.get("checkpoint", "Auto"), family, folder_paths.get_filename_list("diffusion_models"))
         clip_name = select_asset("text_encoders", config.get("clip_name", "Auto"), ("qwen", "minimax", "h3"))
         video_vae_name = select_asset("vae", config.get("video_vae_name", "Auto"), ("minimax", "h3", "video"), ("audio",))
+        if 'sol' in video_vae_name.lower():
+            raise MMH3ResourceError('Select Sol in H3 Engine Decoder VAE; refinement still needs an encoder')
         audio_vae_name = select_asset("vae", config.get("audio_vae_name", "Auto"), ("minimax", "h3", "audio"))
         if preserve_audio is not None:
             audio_policy = "source_pcm" if preserve_audio else "decoded_latent"
@@ -163,9 +161,20 @@ class MMH3H3Refine(io.ComfyNode):
                 packet = packet.set_extension_value("minimax_h3", "audio_preservation", {"enabled": False})
         options = dict(method=method, scale=scale, checkpoint=checkpoint, clip_name=clip_name,
                        video_vae_name=video_vae_name, audio_vae_name=audio_vae_name, denoise=denoise,
-                       steps=steps, audio_policy=audio_policy, tile_width=tile_width, tile_height=tile_height, overlap=overlap)
-        outputs = expand_refinement(graph, packet, options, mask)
-        return io.NodeOutput(*outputs, expand=graph.finalize())
+                       steps=steps, audio_policy=audio_policy, tile_width=tile_width, tile_height=tile_height, overlap=overlap,
+                       tone_match=tone_match)
+        outputs = expand_refinement(graph, packet, options, mask, engine_config=config)
+        ownership = {
+            "model_source": "engine" if engine else "local",
+            "geometry_source": "processing_plan" if plan_report else "local",
+            "models": {name: options[name] for name in ("checkpoint", "clip_name", "video_vae_name", "audio_vae_name")},
+            "geometry": {name: options[name] for name in ("method", "scale", "tile_width", "tile_height", "overlap", "tone_match")},
+        }
+        preview = {"mmh3_refine_settings": [ownership]}
+        if plan_report:
+            from .processing_plan import processing_plan_summary
+            preview["text"] = [processing_plan_summary(plan_report)]
+        return io.NodeOutput(*outputs, expand=graph.finalize(), ui=preview)
 
 
 class MMH3RefineMaskRestore(io.ComfyNode):

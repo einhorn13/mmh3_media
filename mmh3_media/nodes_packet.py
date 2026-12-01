@@ -1,26 +1,15 @@
 from __future__ import annotations
 
-from .node_support import (
-    Any,
-    CATEGORY,
-    MMH3,
-    MMH3Media,
-    MMH3ResourceError,
-    _packet,
-    _parse_object,
-    _resolve_save_path,
-    build_high_sigma_lora_plan,
-    build_lora_reapply_expansion,
-    describe_media_payload,
-    folder_paths,
-    get_generation_loras,
-    infer_kind,
-    io,
-    json,
-    load_archive,
-    save_archive,
-    set_generation_loras,
-)
+import json
+from typing import Any
+from .node_support import CATEGORY, MMH3, _packet, _parse_object, _resolve_save_path, folder_paths, io
+from .archive import load_archive, save_archive
+from .core import MMH3Media
+from .errors import MMH3ResourceError
+from .lora_provenance import get_generation_loras, set_generation_loras
+from .lora_reapply import build_high_sigma_lora_plan, build_lora_reapply_expansion
+from .media_metadata import describe_media_payload
+from .serializers import infer_kind
 
 from .errors import DATA_ERRORS
 from .file_library import archive_options, file_selector, resolve_load_path
@@ -152,7 +141,7 @@ class MMH3Create(io.ComfyNode):
                     placeholder="Optional notes...",
                     tooltip="Optional human note stored in the archive.",
                 ),
-                io.String.Input("media_json", default="[]", multiline=True, advanced=True,
+                io.String.Input("media_json", default="[]", multiline=True, advanced=True, optional=True,
                                 tooltip="Input-folder media managed by the media tray."),
                 # Keep the default DynamicCombo branch socket-free: older frontends
                 # create its children before creating the combo's input socket.
@@ -387,11 +376,9 @@ class MMH3AddReference(io.ComfyNode):
             resource = _single_image(resource)
         if purpose not in REFERENCE_PURPOSES:
             raise MMH3ResourceError(f"Unsupported reference purpose {purpose!r}")
-        from .reference_management import append_reference_order
-        packet, order = append_reference_order(packet, kind)
         facts = describe_media_payload(resource, kind)
         out, rid = packet.put_with_id(
-            resource, kind=kind, role="reference", order=order,
+            resource, kind=kind, role="reference",
             descriptor=descriptor_from_media_metadata(kind, facts),
             extensions={"minimax_h3": {"reference": make_reference_contract(kind=kind, purposes=[purpose])}},
             name=name, tags=[tag.strip() for tag in tags.split(",") if tag.strip()] or ["reference"],
@@ -411,7 +398,7 @@ class MMH3Put(io.ComfyNode):
                 io.Combo.Input("role", options=list(CORE_RESOURCE_ROLES), default="auxiliary",
                                tooltip="How the packet uses this resource. Choose reference for H3 prompt references; auxiliary stores general-purpose media."),
                 io.Int.Input("order", display_name="Resource order (0-based)", default=-1, min=-1, max=9999,
-                             advanced=True, tooltip="Stored resource order, not the one-based prompt tag. -1 stores no semantic order."),
+                             advanced=True, tooltip="Stored order. -1 appends a new reference or keeps its order when replacing by ID. Other resources remain unordered."),
                 io.Combo.Input("mode", options=["add", "upsert", "replace"], default="add", advanced=True,
                                tooltip="Add creates a resource; replace requires a matching resource; upsert replaces a match or adds a new one."),
                 io.Boolean.Input(
@@ -437,6 +424,8 @@ class MMH3Put(io.ComfyNode):
     @classmethod
     def execute(cls, packet, resource, role: str, order: int, mode: str, primary: bool, resource_id: str, name: str, tags: str, descriptor_json: str, extensions_json: str) -> io.NodeOutput:
         packet = _packet(packet)
+        resource_id = resource_id.strip()
+        order = None if int(order) < 0 else int(order)
         kind = infer_kind(resource)
         observed = descriptor_from_media_metadata(kind, describe_media_payload(resource, kind))
         supplied = _parse_object(descriptor_json, "descriptor_json")
@@ -445,12 +434,12 @@ class MMH3Put(io.ComfyNode):
         if not primary and role == "reference" and kind in {"image", "video", "audio"}:
             from copy import deepcopy
             existing = None
-            if resource_id.strip():
-                existing = packet.get_by_id(resource_id.strip())
-            elif mode in {"replace", "upsert"}:
+            if resource_id:
+                existing = packet.get_by_id(resource_id)
+            elif mode in {"replace", "upsert"} and order is not None:
                 existing = next((ref.descriptor for ref in packet.filter_resource_refs(role=role)
                                  if ref.descriptor.get("kind") == kind
-                                 and ref.descriptor.get("order") == (None if order < 0 else order)), None)
+                                 and ref.descriptor.get("order") == order), None)
             old_extensions = (existing or {}).get("extensions", {})
             if not extensions_json.strip():
                 extensions = deepcopy(old_extensions)
@@ -467,13 +456,13 @@ class MMH3Put(io.ComfyNode):
         parsed_tags = [item.strip() for item in tags.split(",") if item.strip()]
         if primary:
             out, rid = packet.put_primary(
-                resource, kind=kind, resource_id=resource_id.strip(), name=name, tags=parsed_tags,
+                resource, kind=kind, resource_id=resource_id, name=name, tags=parsed_tags,
                 descriptor=observed, extensions=extensions,
             )
         else:
             out, rid = packet.put_with_id(
-                resource, kind=kind, role=role, order=None if int(order) < 0 else int(order), mode=mode,
-                resource_id=resource_id.strip(), name=name, tags=parsed_tags, descriptor=observed, extensions=extensions,
+                resource, kind=kind, role=role, order=order, mode=mode,
+                resource_id=resource_id, name=name, tags=parsed_tags, descriptor=observed, extensions=extensions,
             )
         return io.NodeOutput(out, rid)
 

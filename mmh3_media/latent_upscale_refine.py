@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Mapping
 import torch
 from .archive import get_resource_payload
@@ -125,33 +125,9 @@ def build_latent_upscale_refine_sampling(
     if previous is not None:
         raw_sampling = previous["source_sampling"]
     warnings: list[str] = []
-    inherited = raw_sampling is not None
 
     if raw_sampling is None:
-        # Legacy/base packets may predate sampling-profile persistence.  Falling back to the
-        # stock base recipe is only safe when no known trajectory-distilled adapter is present.
-        loras = packet.manifest.get("generation", {}).get("loras", [])
-        names = [str(item.get("name") or "").lower() for item in loras if isinstance(item, Mapping)]
-        trajectory_tokens = ("turbo", "pdd", "minimax-h3-acc", "minimax_h3_acc", "fasth3", "fast_h3")
-        if any(any(token in name for token in trajectory_tokens) for name in names):
-            raise MMH3ResourceError(
-                "F05/F07 upscale source uses a trajectory-specific acceleration LoRA but has no recorded sampling profile; "
-                "repack/regenerate the segment with sampling provenance instead of guessing a refine schedule"
-            )
-        raw_sampling = {
-            "version": 2,
-            "contract": "mmh3_h3_sampling_preset_v2",
-            "profile": "standard (20 steps)",
-            "task_family": family,
-            "steps": 20,
-            "video_shift": 12.0,
-            "audio_shift": 3.0,
-            "sampler": "res_multistep",
-            "scheduler": "simple",
-            "sigma_preset": "scheduler_generated",
-            "runtime_validated": True,
-        }
-        warnings.append("Source packet lacked sampling provenance; stock H3 20-step sampling was inferred.")
+        raise MMH3ResourceError("F05/F07 source has no recorded sampling profile; include sampling provenance when packing the source")
 
     sampling = deep_copy_json(dict(raw_sampling))
     contract = str(sampling.get("contract") or "")
@@ -208,7 +184,7 @@ def build_latent_upscale_refine_sampling(
     source_sigmas = previous.get("executed_sigmas") if previous else sampling.get("executed_sigmas")
     if schedule_mode == "source_tail":
         if source_sigmas is None:
-            raise MMH3ResourceError("Exact source_tail requires recorded executed sigmas. Use regenerated_tail for older packets.")
+            raise MMH3ResourceError("Exact source_tail requires recorded executed sigmas. Select regenerated_tail to build a new schedule.")
         from .upscale_execution import validate_sigma_values
         validate_sigma_values(source_sigmas)
         source_steps = len(source_sigmas) - 1
@@ -226,7 +202,6 @@ def build_latent_upscale_refine_sampling(
         "contract": "mmh3_f05_upscale_refine_sampling_v1",
         "task_family": family,
         "conditioning_mode": str(previous.get("conditioning_mode") if previous else process.get("mode") or ""),
-        "source_sampling_inherited": inherited,
         "source_sampling": sampling,
         "refine": {
             "steps": steps,

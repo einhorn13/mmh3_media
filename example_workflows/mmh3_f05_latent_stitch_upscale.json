@@ -448,7 +448,7 @@
         },
         {
           "name": "upscaler_model",
-          "type": "STRING",
+          "type": "COMBO",
           "link": null,
           "widget": {
             "name": "upscaler_model"

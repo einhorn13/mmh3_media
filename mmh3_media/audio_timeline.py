@@ -162,18 +162,7 @@ def prepare_audio_continuation(packet, latent, audio_vae, handover, *, mode="Con
         raise MMH3ResourceError("Continuation source changed after handover")
     record = timeline_from_packet(packet)
     if record is None:
-        previous = packet.manifest.get("extensions", {}).get("mmh3_media", {}).get("last_process", {})
-        if previous.get("operation") not in {None, "", "generate"}:
-            raise MMH3ResourceError("This source has no original audio clock; start from its F01 packet or use Generate")
-        # Upgrade an existing F01 archive: prefer its full preserved source.
-        if not _context(packet).get("audio_preservation", {}).get("enabled"):
-            from .audio_preservation import prepare_audio_packet
-            packet, report = prepare_audio_packet(packet, int(handover["source_frames"]))
-            if report["source"] == "none":
-                raise MMH3ResourceError("Parent has no source PCM soundtrack; load an F01 archive with audio before protecting its continuation")
-        packet = initialize_audio_timeline(packet, int(handover["source_frames"]))
-        packet = bind_audio_timeline(packet, {"latent": source["id"], "audio": packet.get_primary("audio")["id"]}, int(handover["source_frames"]))
-        record = timeline_from_packet(packet)
+        raise MMH3ResourceError("Protected continuation requires a source with a recorded audio timeline")
     binding = record.get("latent_binding", {})
     current_audio = packet.get_primary("audio")
     if (binding.get("resource_id") != source["id"] or binding.get("revision") != source["content"]["revision"]
@@ -244,16 +233,6 @@ def timeline_stitch_windows(packets):
     records = [timeline_from_packet(p) for p in packets]
     if not any(r and r.get("context_frames", 0) for r in records):
         return None
-    if records[0] is None and len(records) > 1 and records[1] is not None:
-        # A pre-update F01 archive can be the parent of an upgraded F02.
-        child = records[1]
-        frames = packets[0].manifest.get("generation", {}).get("frames")
-        if child.get("parent_end_frame") == frames:
-            records[0] = {**child, "segment_start_frame": 0, "segment_end_frame": frames,
-                          "context_frames": 0, "latent_binding": deepcopy(child["parent_latent_binding"])}
-            audio = packets[0].get_primary("audio")
-            if audio:
-                records[0]["audio_binding"] = {"resource_id": audio["id"], "revision": audio["content"]["revision"]}
     if any(r is None for r in records):
         raise MMH3ResourceError("Protected audio continuation assembly requires the complete, ordered F01/F02 timeline")
     windows = []

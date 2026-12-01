@@ -4,8 +4,6 @@ import importlib
 import logging
 
 from .node_support import ComfyExtension, io, override
-from .upstream_backports.minimax_h3_forward_patch import BackportCompatibilityError
-from .upstream_backports.minimax_h3_fun_pr15860 import ensure_minimax_h3_fun_backport
 
 
 LOGGER = logging.getLogger(__name__)
@@ -14,12 +12,13 @@ LOGGER = logging.getLogger(__name__)
 # Literal data so offline tools/tests can read it with ``ast.literal_eval``.
 # Preserve node IDs even when a node is absent from the example workflows.
 NODE_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("nodes_processing", ("MMH3ProcessingPlan",)),
     ("nodes_f01", (
         "MMH3H3Engine", "MMH3F01Generate", "MMH3F01Save", "MMH3F02Continue", "MMH3H3Edit",
         "MMH3H3Control", "MMH3H3Redecode", "MMH3H3CacheSettings",
     )),
     ("nodes_workflow", (
-        "MMH3PreserveAudioTarget", "MMH3KeyframePrepare",
+        "MMH3KeyframePrepare",
         "MMH3PacketKeyframes", "MMH3ReferenceCards", "MMH3H3Refine", "MMH3RefineMaskRestore",
     )),
     ("nodes_audio_preservation", (
@@ -37,6 +36,7 @@ NODE_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         "MMH3AVEditPolicy", "MMH3AVProtectionRestore", "MMH3TwoClipAVBridge",
         "MMH3SceneReferences", "MMH3ReferenceAlias",
         "MMH3AVEditAudio", "MMH3BridgeMiddle",
+        "MMH3MaskTimeline", "MMH3MaskForSegment", "MMH3RepairSegmentPlan", "MMH3RepairCompare",
     )),
     ("nodes_packet", (
         "MMH3Create", "MMH3Load", "MMH3Save", "MMH3AddReference", "MMH3Put", "MMH3Remove", "MMH3Metadata", "MMH3H3RefineLoRAs",
@@ -79,15 +79,14 @@ NODE_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         "MMH3H3SegmentPrepare", "MMH3SegmentReview",
     )),
     ("nodes_delivery", (
-        "MMH3VideoUpscale", "MMH3SaveVideo", "MMH3H3VideoDecode", "MMH3H3DecodeVideo",
+        "MMH3H3DecoderInfo", "MMH3VideoUpscale", "MMH3SaveVideo", "MMH3H3VideoDecode", "MMH3H3DecodeVideo",
         "MMH3CreateVideo",
     )),
     ("nodes_stitch_upscale", (
         "MMH3H3StitchUpscale", "MMH3H3StitchUpscaleAudio", "MMH3H3UpscaleAVRestore",
     )),
     ("nodes_utility", (
-        "MMH3Export", "MMH3Compare", "MMH3Preview", "MMH3GetLatent", "MMH3GetImage",
-        "MMH3GetVideo", "MMH3GetAudio", "MMH3GetMask", "MMH3GetJSON",
+        "MMH3Export", "MMH3Compare", "MMH3Preview", "MMH3Get",
     )),
     ("nodes_upscale", (
         "MMH3H3LearnedUpscale", "MMH3H3LatentUpscalePrepare", "MMH3H3LatentUpscaleTarget", "MMH3H3LatentStitchUpscaleTarget",
@@ -98,7 +97,7 @@ NODE_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         "MMH3H3UpscaleAudio",
     )),
     ("nodes_optimization", (
-        "MMH3H3SLAApply", "MMH3H3VDNApply", "MMH3FastH3V2Model", "MMH3H3TurboLoRAs",
+        "MMH3H3SLAApply", "MMH3H3VDNApply", "MMH3FastH3V2Model", "MMH3FastH3OmniRefModel", "MMH3H3TurboLoRAs",
         "MMH3H3SamplingPreset", "MMH3H3Scheduler", "MMH3H3SageAttentionPatch",
         "MMH3H3OptimizationRecord", "MMH3H3ModelOptimizations", "MMH3H3FP16AccumulationPatch",
     )),
@@ -143,16 +142,23 @@ def register_routes() -> None:
     if _routes_registered:
         return
     import folder_paths  # type: ignore
+    from execution import PromptExecutor  # type: ignore
     from server import PromptServer  # type: ignore
 
     from .routes_files import register_file_routes
     from .routes_presets import register_preset_routes
     from .routes_project import register_project_routes
+    from .routes_runner import register_runner_routes
+    from .routes_validation import register_validation_execution, register_validation_routes
 
-    routes = PromptServer.instance.routes
+    server = PromptServer.instance
+    routes = server.routes
     register_project_routes(routes, folder_paths.get_input_directory(), folder_paths.get_output_directory())
     register_file_routes(routes)
     register_preset_routes(routes)
+    register_validation_routes(routes)
+    register_runner_routes(routes, folder_paths.get_output_directory())
+    register_validation_execution(server, PromptExecutor)
     _routes_registered = True
 
 
@@ -164,27 +170,4 @@ class MMH3Extension(ComfyExtension):
         except Exception:
             # The browser file/project panels lose their API; nodes stay usable.
             LOGGER.exception("MMH3: HTTP routes failed to register")
-        node_list = load_registered_nodes()
-        # Current ComfyUI (PR #15975) owns H3 Fun as a MODEL_PATCH. Never install
-        # the older #15860 forward monkey-patch on a core that exposes that contract.
-        try:
-            from comfy.ldm.minimax import controlnet as _h3_control  # type: ignore
-            from comfy_extras import nodes_minimax_h3 as _h3_nodes  # type: ignore
-            current_fun_patch = (
-                callable(getattr(_h3_control, "is_minimax_h3_fun_state_dict", None))
-                and getattr(_h3_control, "MiniMaxH3FunControl", None) is not None
-                and getattr(_h3_nodes, "MiniMaxH3FunControlPatch", None) is not None
-            )
-        except ImportError:
-            current_fun_patch = False
-        if current_fun_patch:
-            LOGGER.info("MiniMax H3 Fun runtime support: current MODEL_PATCH contract (#15975)")
-        else:
-            try:
-                status, apply_class = ensure_minimax_h3_fun_backport(io)
-                LOGGER.info("MiniMax H3 Fun legacy runtime support: %s", status.detail)
-                if apply_class is not None:
-                    node_list.append(apply_class)
-            except BackportCompatibilityError as error:
-                LOGGER.error("MiniMax H3 Fun PR #15860 compatibility backport disabled: %s", error)
-        return node_list
+        return load_registered_nodes()

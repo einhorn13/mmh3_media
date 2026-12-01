@@ -13,6 +13,7 @@ from .core import MMH3Media
 from .errors import MMH3ResourceError
 from .h3 import h3_expected_audio_t, make_nested_tensor, nested_parts, validate_h3_av_latent
 from .h3_contract import h3_latent_contract_from_resource
+from .util import deep_copy_json
 
 
 logger = logging.getLogger(__name__)
@@ -318,8 +319,18 @@ def stitch_h3_continuation_latents(packets: Sequence[MMH3Media]) -> H3LatentStit
 
         videos.append(video_piece)
         audios.append(audio_piece)
+        process = _last_process(packet) or {}
+        process_info, output_ids, output_content = (process.get(key) for key in ("info", "output_resource_ids", "output_content"))
+        recorded_latent = output_content.get("latent") if isinstance(output_content, Mapping) else None
+        source_sampling = process_info.get("sampling") if isinstance(process_info, Mapping) else None
+        sampling = {}
+        if (isinstance(source_sampling, dict) and isinstance(output_ids, Mapping)
+                and output_ids.get("latent") == descriptor["id"] and isinstance(recorded_latent, Mapping)
+                and recorded_latent.get("revision") == descriptor["content"]["revision"]):
+            sampling["source_sampling"] = deep_copy_json(source_sampling)
         segment_map.append({
             **fact,
+            **sampling,
             "output_frame_start": frame_start,
             "output_frame_end": frame_end,
             "video_trim_t": video_trim_t,

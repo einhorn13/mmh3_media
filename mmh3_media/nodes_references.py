@@ -1,19 +1,12 @@
 """Reference configuration, reporting, reference-cache and resolution nodes."""
 from __future__ import annotations
 
-from .node_support import (
-    CATEGORY,
-    MMH3,
-    MMH3ResourceError,
-    REFERENCE_PRESETS,
-    REFERENCE_PURPOSES,
-    _packet,
-    configure_reference,
-    io,
-    json,
-    resolve_reference_set,
-    ui,
-)
+import json
+from .node_support import CATEGORY, MMH3, _packet, io, ui
+from .constants import REFERENCE_PRESETS, REFERENCE_PURPOSES
+from .errors import MMH3ResourceError
+from .reference_management import configure_reference
+from .resolution import resolve_reference_set
 
 
 class MMH3ReferenceConfigure(io.ComfyNode):
@@ -42,7 +35,7 @@ class MMH3ReferenceConfigure(io.ComfyNode):
                     default=-1,
                     min=-1,
                     max=9999,
-                    tooltip="Stored reference ordering, not a one-based prompt tag. -1 keeps the current order from MMH3 Put. Active references are numbered separately by kind in the prompt.",
+                    tooltip="Stored reference order. -1 keeps an existing reference position or appends a newly configured reference. Prompt tags are numbered separately by kind.",
                 ),
                 io.String.Input(
                     "purposes_json",

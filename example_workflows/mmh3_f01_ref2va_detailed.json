@@ -2,7 +2,7 @@
   "id": "9fa8069a-b21f-5a1e-9561-5cdb552d2912",
   "revision": 1,
   "last_node_id": 44,
-  "last_link_id": 70,
+  "last_link_id": 71,
   "nodes": [
     {
       "id": 1,
@@ -715,6 +715,16 @@
           }
         },
         {
+          "name": "executed_sigmas",
+          "type": "SIGMAS",
+          "link": 71
+        },
+        {
+          "name": "runtime_settings_json",
+          "type": "STRING",
+          "link": null
+        },
+        {
           "name": "applied_loras_json",
           "type": "STRING",
           "link": 40,
@@ -914,6 +924,13 @@
           "type": "MMH3_MEDIA",
           "links": [
             31
+          ]
+        },
+        {
+          "name": "executed_sigmas",
+          "type": "SIGMAS",
+          "links": [
+            71
           ]
         }
       ],
@@ -1638,7 +1655,7 @@
       30,
       7,
       18,
-      14,
+      16,
       "STRING"
     ],
     [
@@ -1768,6 +1785,14 @@
       42,
       3,
       "VIDEO"
+    ],
+    [
+      71,
+      33,
+      4,
+      18,
+      14,
+      "SIGMAS"
     ]
   ],
   "groups": [
@@ -1848,7 +1873,7 @@
         "state": {
           "lastGroupId": 0,
           "lastNodeId": 17,
-          "lastLinkId": 78,
+          "lastLinkId": 79,
           "lastRerouteId": 0
         },
         "revision": 1,
@@ -1870,7 +1895,7 @@
             3260,
             20,
             180,
-            150
+            152
           ]
         },
         "inputs": [
@@ -2128,6 +2153,18 @@
               3260,
               132
             ]
+          },
+          {
+            "id": "b1fc6eab-0ba0-5644-bf79-bd8d7a4831fc",
+            "name": "executed_sigmas",
+            "type": "SIGMAS",
+            "linkIds": [
+              79
+            ],
+            "pos": [
+              3260,
+              152
+            ]
           }
         ],
         "widgets": [],
@@ -2350,7 +2387,8 @@
                 "name": "SIGMAS",
                 "type": "SIGMAS",
                 "links": [
-                  22
+                  22,
+                  79
                 ]
               }
             ],
@@ -2998,6 +3036,14 @@
             "target_id": -20,
             "target_slot": 3,
             "type": "MMH3_MEDIA"
+          },
+          {
+            "id": 79,
+            "origin_id": 12,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 4,
+            "type": "SIGMAS"
           }
         ],
         "extra": {}

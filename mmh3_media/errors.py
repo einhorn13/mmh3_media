@@ -10,6 +10,14 @@ class MMH3ResourceError(MMH3Error):
     """Resource selection, type, or payload is invalid."""
 
 
+class MMH3CompatibilityError(MMH3ResourceError):
+    """A known incompatibility blocked by the Strict validation policy (Permissive warns)."""
+
+    def __init__(self, message: str, issues: tuple = ()):
+        super().__init__(message)
+        self.issues = issues
+
+
 class MMH3IntegrityError(MMH3Error):
     """A checksum or size verification failed."""
 

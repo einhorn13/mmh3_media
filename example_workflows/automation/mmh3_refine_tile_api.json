@@ -164,7 +164,7 @@
       "blend_mode": "hard",
       "context_source": "composited",
       "control_checkpoint": "",
-      "control_preflight_info_json": "{}",
+      "tone_match": false,
       "video": [
         "846dc4d3-c2ac-5a90-8a7b-49894e7aa753_24/VAEDecode_7",
         0
@@ -217,30 +217,17 @@
       ],
       "external_tile_report_json": "",
       "execution_profile_json": "",
-      "upscaler_model": [
-        "UpscaleSettings",
-        5
+      "audio_delivery_json": [
+        "846dc4d3-c2ac-5a90-8a7b-49894e7aa753_24/UpscaleAudio",
+        1
       ],
-      "device": [
-        "UpscaleSettings",
-        3
-      ],
-      "precision": [
-        "UpscaleSettings",
-        4
-      ],
-      "sigma_profile": "source_aware",
       "refine_sampling_json": [
         "846dc4d3-c2ac-5a90-8a7b-49894e7aa753_24/BasicScheduler_14",
         1
       ],
-      "preflight_json": [
+      "execution_settings_json": [
         "UpscalePreflight",
         2
-      ],
-      "audio_delivery_json": [
-        "846dc4d3-c2ac-5a90-8a7b-49894e7aa753_24/UpscaleAudio",
-        1
       ]
     }
   },

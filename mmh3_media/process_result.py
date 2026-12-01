@@ -134,7 +134,15 @@ def pack_h3_result(
     operation = str(operation or "").strip()
     if not operation:
         raise MMH3ResourceError("Process operation must be a non-empty string")
+    redecoding = operation == "redecode"
+    decode_source = packet.get_primary("latent") if redecoding else None
+    if redecoding and (decode_source is None or latent is not None):
+        raise MMH3ResourceError("Re-decode must reuse the existing primary latent")
     process_info = deep_copy_json(dict(process_info or {}))
+    if decode_source is not None:
+        process_info["source_latent_binding"] = {
+            "resource_id": decode_source["id"], "revision": decode_source["content"]["revision"],
+        }
     h3_extensions = packet.manifest.get("extensions", {}).get("minimax_h3", {})
     preservation = h3_extensions.get("audio_preservation", {})
     if audio is not None and preservation.get("enabled"):
@@ -180,7 +188,7 @@ def pack_h3_result(
             packet, control_process_info
         )
         process_info["control"] = normalized_control_info
-    elif requires_control_proof:
+    elif requires_control_proof and not redecoding:
         raise MMH3ResourceError(
             "A capability-bound ControlNet packet requires control_process_info from MMH3 H3 Control Apply"
         )
@@ -247,16 +255,17 @@ def pack_h3_result(
         )
 
     mode = str(mode or "").strip()
-    generation_provenance = _resolved_generation_provenance(process_info)
-    if mode:
-        generation_provenance["task"] = mode
-    if process_info.get("contract") == "mmh3_f07_latent_upscale_refine_v1":
-        source_mode = process_info.get("refine", {}).get("source_aware_sampling", {}).get("conditioning_mode")
-        if source_mode in {"t2va", "i2va", "l2va", "fl2va", "ref2va"}:
-            generation_provenance["task"] = source_mode
-    if generation_provenance:
-        out = out.edit_metadata(merge_patch_json={"generation": generation_provenance})
-    if applied_loras is not None:
+    if not redecoding:
+        generation_provenance = _resolved_generation_provenance(process_info)
+        if mode:
+            generation_provenance["task"] = mode
+        if process_info.get("contract") == "mmh3_f07_latent_upscale_refine_v1":
+            source_mode = process_info.get("refine", {}).get("source_aware_sampling", {}).get("conditioning_mode")
+            if source_mode in {"t2va", "i2va", "l2va", "fl2va", "ref2va"}:
+                generation_provenance["task"] = source_mode
+        if generation_provenance:
+            out = out.edit_metadata(merge_patch_json={"generation": generation_provenance})
+    if applied_loras is not None and not redecoding:
         normalized_applied_loras = normalize_generation_loras(applied_loras)
         out = out.edit_metadata(merge_patch_json={"generation": {"loras": normalized_applied_loras}})
         process_info["applied_loras"] = deep_copy_json(normalized_applied_loras)
@@ -277,12 +286,39 @@ def pack_h3_result(
         "operation": operation,
         "mode": mode,
         "status": str(status or ""),
-        "input_resource_ids": _selected_input_resource_ids(process_info),
+        "input_resource_ids": [decode_source["id"]] if decode_source is not None else _selected_input_resource_ids(process_info),
         "output_resource_ids": dict(resource_ids),
         "output_content": {key: deep_copy_json(out.ref(rid).descriptor["content"]) for key, rid in resource_ids.items()},
         "info": process_info,
     }
-    out = out.set_extension_value("mmh3_media", "last_process", process_record)
+    if redecoding:
+        # The latent producer still owns its sampling and lineage. Refresh only the
+        # delivery resource bindings while recording the decode as a separate event.
+        out = out.set_extension_value("mmh3_media", "last_decode", process_record)
+        producer = packet.manifest.get("extensions", {}).get("mmh3_media", {}).get("last_process")
+        if (isinstance(producer, dict) and isinstance(producer.get("info"), dict)
+                and isinstance(producer.get("output_resource_ids"), dict)
+                and isinstance(producer.get("output_content"), dict)
+                and producer["output_resource_ids"].get("latent") == decode_source["id"]
+                and isinstance(producer["output_content"].get("latent"), dict)
+                and producer["output_content"]["latent"].get("revision") == decode_source["content"]["revision"]):
+            producer = deep_copy_json(producer)
+            producer["output_resource_ids"].update(resource_ids)
+            producer["output_content"].update(process_record["output_content"])
+            producer_info = producer["info"]
+            if video is not None:
+                producer_info.pop("video_decode", None)
+                if decode_metadata is not None:
+                    producer_info["video_decode"] = decode_metadata
+            if audio is not None:
+                for key in ("audio_preservation", "audio_timeline"):
+                    if key in process_info:
+                        producer_info[key] = process_info[key]
+                    else:
+                        producer_info.pop(key, None)
+            out = out.set_extension_value("mmh3_media", "last_process", producer)
+    else:
+        out = out.set_extension_value("mmh3_media", "last_process", process_record)
     out = out.record_operation(
         "process_result",
         operation=operation,

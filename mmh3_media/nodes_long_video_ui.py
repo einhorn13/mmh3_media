@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 
-from .node_support import CATEGORY, MMH3, io, folder_paths, MMH3ResourceError
+from .node_support import CATEGORY, MMH3, io, folder_paths
+from .errors import MMH3ResourceError
 from . import long_video_ui as studio
 
 
@@ -121,7 +122,7 @@ class MMH3LongVideoStudio(io.ComfyNode):
 class MMH3LongVideoStudioStep(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3LongVideoStudioStep", category=CATEGORY + "/Continue",
+        return io.Schema(node_id="MMH3LongVideoStudioStep", category=CATEGORY + "/Advanced", is_dev_only=True,
             inputs=[io.String.Input("project"), io.Boolean.Input("auto_continue", default=False), io.Boolean.Input("assemble", default=False)],
             outputs=[io.String.Output("ledger_json"), io.String.Output("path"), io.String.Output("status")],
             is_output_node=True, enable_expand=True)
@@ -138,6 +139,9 @@ class MMH3LongVideoStudioStep(io.ComfyNode):
         graph = GraphBuilder()
         with studio.lock_project(directory):
             ledger = studio.read(directory)
+            from .studio_handoff import claim_handoff
+            claim_handoff(ledger, _prompt_id())
+            studio.store(directory, ledger)
             if assemble or ledger["status"] == "completed":
                 if ledger["studio"].get("final_path"):
                     return _result(ledger, ledger["studio"]["final_path"])
@@ -155,7 +159,7 @@ class MMH3LongVideoStudioStep(io.ComfyNode):
 class MMH3LongVideoStudioComplete(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3LongVideoStudioComplete", category=CATEGORY + "/Continue",
+        return io.Schema(node_id="MMH3LongVideoStudioComplete", category=CATEGORY + "/Advanced", is_dev_only=True,
             inputs=[MMH3.Input("packet"), io.String.Input("path"), io.String.Input("project"),
                     io.String.Input("lease_id"), io.String.Input("job_id"), io.Boolean.Input("auto_continue", default=False), io.Video.Input("video", optional=True)],
             outputs=[io.String.Output("ledger_json"), io.String.Output("path"), io.String.Output("status")],
@@ -183,8 +187,11 @@ class MMH3LongVideoStudioComplete(io.ComfyNode):
                         ledger["studio"].setdefault("previews", {})[str(path)] = {"filename": relative.name, "subfolder": relative.parent.as_posix(), "type": "output"}
             studio.store(directory, ledger)
         if job_id and auto_continue and ledger["effective_settings"].get("review_policy") != "candidate_required":
-            from comfy_execution.graph_utils import GraphBuilder
-            graph = GraphBuilder()
-            next_step = graph.node("MMH3LongVideoStudioStep", project=project, auto_continue=True, assemble=False)
-            return io.NodeOutput(next_step.out(0), next_step.out(1), next_step.out(2), expand=graph.finalize())
+            from .studio_handoff import reserve_handoff, schedule_handoff
+            with studio.lock_project(directory):
+                ledger = studio.read(directory)
+                handoff = reserve_handoff(ledger, job_id, lease_id)
+                studio.store(directory, ledger)
+            if handoff:
+                schedule_handoff(directory, project, handoff)
         return _result(ledger, path)

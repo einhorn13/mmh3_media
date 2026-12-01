@@ -243,6 +243,8 @@ def build_long_video_audio_sync_settings(
 def build_h3_audio_sync_chunk_proof(settings: Mapping[str, Any], job: Mapping[str, Any]) -> dict[str, Any]:
     if settings.get("contract") != SETTINGS_CONTRACT:
         raise MMH3ResourceError("Unknown H3 audio-sync settings contract")
+    if settings.get("source_mode") not in SOURCE_MODES or settings.get("review_policy") not in ("candidate_required", "direct_commit_allowed"):
+        raise MMH3ResourceError("Audio-sync settings require a valid source_mode and review_policy")
     expected = next((item for item in settings.get("jobs", []) if item.get("job_id") == job.get("job_id")), None)
     if expected is None:
         raise MMH3ResourceError("H3 audio-sync job is not present in frozen settings")
@@ -252,8 +254,8 @@ def build_h3_audio_sync_chunk_proof(settings: Mapping[str, Any], job: Mapping[st
         "contract": PROOF_CONTRACT,
         "job_id": str(job.get("job_id") or ""),
         "mode": mode,
-        "source_mode": str(settings.get("source_mode") or "video_reference"),
-        "review_policy": str(settings.get("review_policy") or "direct_commit_allowed"),
+        "source_mode": settings["source_mode"],
+        "review_policy": settings["review_policy"],
         "engine": "minimax_h3_native",
         "task_family": "ref2va",
         "audio_ownership": list(expected["audio_ownership"]),
@@ -273,7 +275,7 @@ def build_h3_audio_sync_chunk_proof(settings: Mapping[str, Any], job: Mapping[st
 def validate_lipsync_chunk_proof(settings: Mapping[str, Any], job: Mapping[str, Any], process_info: Mapping[str, Any]) -> None:
     if settings.get("contract") != SETTINGS_CONTRACT:
         raise MMH3ResourceError("Unknown H3 audio-sync settings contract")
-    proof = process_info.get("lipsync") or process_info.get("audio_sync")
+    proof = process_info.get("audio_sync")
     if not isinstance(proof, Mapping) or proof.get("contract") != PROOF_CONTRACT:
         raise MMH3ResourceError("H3 audio-sync artifact has no valid chunk proof")
     expected = build_h3_audio_sync_chunk_proof(settings, job)
@@ -282,11 +284,7 @@ def validate_lipsync_chunk_proof(settings: Mapping[str, Any], job: Mapping[str, 
         "source_audio_resource_id", "source_audio_revision", "source_channels", "reference_usage",
         "timeline_guide", "guide_node", "guide_frame_idx", "audio_policy",
     ):
-        # Older v2 ledgers/proofs predate these additive fields. Only those
-        # ledgers may omit them; new review/source policies remain mandatory.
-        if key in {"source_mode", "review_policy"} and key not in settings and key not in proof:
-            continue
-        if proof.get(key) != expected.get(key):
+        if key not in proof or proof[key] != expected[key]:
             raise MMH3ResourceError(f"H3 audio-sync proof field {key!r} differs from frozen settings")
     if settings.get("generated_audio_capture") and proof.get("artifact_audio_role") != expected.get("artifact_audio_role"):
         raise MMH3ResourceError("H3 audio-sync proof field 'artifact_audio_role' differs from frozen settings")

@@ -30,12 +30,14 @@ def read_runner_control(path):
         text = _retry_sharing(lambda: path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return "run"
+    except UnicodeDecodeError as exc:
+        raise MMH3ResourceError("Runner control file must contain UTF-8 JSON") from exc
     try:
         value = json.loads(text)
     except ValueError as exc:
         raise MMH3ResourceError("Runner control file is not valid JSON") from exc
     action = value.get("action") if isinstance(value, dict) else None
-    if action not in {"run", "pause", "cancel"}:
+    if action not in ("run", "pause", "cancel"):
         raise MMH3ResourceError("Runner control must request run, pause or cancel")
     return action
 

@@ -1,7 +1,8 @@
 """Explicit settings, execution gate, sigma recording and PCM delivery for F07."""
-from .node_support import CATEGORY, MMH3, io, json, _packet, _parse_object
+import json
+from .node_support import CATEGORY, MMH3, io, _packet, _parse_object
 from .upscale_execution import build_refine_sigmas, upscale_preflight, select_upscale_audio
-from .upscaler_adapter import UPSCALER_NODE, resolve_upscaler_api
+from .upscaler_adapter import DEFAULT_UPSCALER, upscaler_model_options
 
 
 class MMH3H3UpscaleSettings(io.ComfyNode):
@@ -9,15 +10,15 @@ class MMH3H3UpscaleSettings(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(node_id="MMH3H3UpscaleSettings", display_name="MMH3 H3 Upscale Settings", category=CATEGORY + "/Refine",
             inputs=[
-                io.String.Input("upscaler_model", default="minimax_h3_latent_upscaler_3d_bf16.safetensors"),
+                io.Combo.Input("upscaler_model", options=upscaler_model_options(), default=DEFAULT_UPSCALER,
+                    tooltip="Learned latent upscaler weights from models/latent_upscale_models."),
                 io.String.Input("refine_checkpoint", default="minimax_h3_ref2va_pruned_int8_convrot.safetensors"),
                 io.Combo.Input("device", options=["cuda", "rocm", "cpu"], default="cuda"),
                 io.Combo.Input("precision", options=["fp32", "fp16", "bf16"], default="bf16"),
                 io.Combo.Input("model_family", options=["auto", "fl2va", "ref2va"], default="auto"),
                 io.Combo.Input("audio_policy", options=["source_pcm", "decoded_latent"], default="source_pcm"),
             ], outputs=[io.String.Output("settings_json"), io.AnyType.Output("upscaler_model"),
-                io.AnyType.Output("refine_checkpoint"), io.AnyType.Output("device"), io.AnyType.Output("precision"),
-                io.String.Output("upscaler_model_text")])
+                io.AnyType.Output("refine_checkpoint"), io.AnyType.Output("device"), io.AnyType.Output("precision")])
 
     @classmethod
     def execute(cls, upscaler_model, refine_checkpoint, device, precision, model_family, audio_policy):
@@ -26,7 +27,7 @@ class MMH3H3UpscaleSettings(io.ComfyNode):
             raise MMH3ResourceError("F07 model filenames must not be empty")
         settings = dict(upscaler_model=upscaler_model, refine_checkpoint=refine_checkpoint,
                         device=device, precision=precision, model_family=model_family, audio_policy=audio_policy)
-        return io.NodeOutput(json.dumps(settings), upscaler_model, refine_checkpoint, device, precision, upscaler_model)
+        return io.NodeOutput(json.dumps(settings), upscaler_model, refine_checkpoint, device, precision)
 
 
 class MMH3H3UpscalePreflight(io.ComfyNode):
@@ -47,7 +48,10 @@ class MMH3H3UpscalePreflight(io.ComfyNode):
         report = upscale_preflight(_packet(packet), _parse_object(geometry_json, "geometry"),
             _parse_object(refine_sampling_json, "sampling"), _parse_object(settings_json, "settings"),
             _parse_object(optimization_profile_json, "optimizations"), nodes.NODE_CLASS_MAPPINGS)
-        report["upscaler_api"] = resolve_upscaler_api(nodes.NODE_CLASS_MAPPINGS[UPSCALER_NODE])
+        from .upscaler_adapter import resolve_upscaler_model, select_upscaler_api
+        settings = report["settings"]
+        report["upscaler_api"] = select_upscaler_api(nodes.NODE_CLASS_MAPPINGS, settings["device"], settings["precision"])
+        settings["upscaler_model"] = resolve_upscaler_model(report["upscaler_api"], settings["upscaler_model"])
         return io.NodeOutput(video_latent, model, json.dumps(report))
 
 

@@ -28,8 +28,7 @@ H3_SLA_INPUTS = (
     "disable_fp16_accum",
     "stabilize_motion",
 )
-H3_SLA_OPTIONAL_INPUTS = ("reference_protection",)
-H3_SLA_EXTENDED_INPUTS = H3_SLA_OPTIONAL_INPUTS + ("tail_correction", "use_int8_qk", "engine")
+H3_SLA_EXTENDED_INPUTS = ("reference_protection", "tail_correction", "use_int8_qk", "engine")
 H3_SLA_BLOCK_SIZES = ("32", "64", "128")
 H3_SLA_DENSE_BACKENDS = (
     "pytorch",
@@ -93,18 +92,20 @@ def require_h3_sla_node_contract(node_class: type[Any]) -> tuple[str, ...]:
     try:
         schema = node_class.define_schema()
         node_id = schema.node_id
-        input_ids = tuple(item.id for item in schema.inputs)
+        fields = {item.id: item for item in schema.inputs}
     except Exception as exc:  # Foreign node schema code.
         raise MMH3ResourceError("Could not inspect external H3SLAAttention schema") from exc
-    supported_inputs = tuple(H3_SLA_INPUTS + H3_SLA_EXTENDED_INPUTS[:count]
-                             for count in range(len(H3_SLA_EXTENDED_INPUTS) + 1))
-    if node_id != H3_SLA_NODE_ID or input_ids not in supported_inputs:
+    required = H3_SLA_INPUTS + H3_SLA_EXTENDED_INPUTS
+    if (
+        node_id != H3_SLA_NODE_ID or tuple(fields) != required
+        or "Off" not in getattr(fields["reference_protection"], "options", ())
+        or "triton" not in getattr(fields["engine"], "options", ())
+    ):
         raise MMH3ResourceError(
-            "Unsupported H3SLAAttention schema; MMH3 requires the validated core inputs "
-            f"{H3_SLA_INPUTS} with only the known optional suffix {H3_SLA_EXTENDED_INPUTS}, "
-            f"got node_id={node_id!r}, inputs={input_ids!r}"
+            "Unsupported H3SLAAttention schema; update the external H3 SLA Attention provider. "
+            f"Expected {required} and the Off/triton options; got node_id={node_id!r}, inputs={tuple(fields)!r}"
         )
-    return input_ids
+    return required
 
 
 def _sla_wrappers(model: Any) -> tuple[Any, ...]:
@@ -195,18 +196,9 @@ def apply_external_h3_sla(
     if _sla_wrappers(model):
         raise MMH3ResourceError("MODEL already has an h3_sla_state wrapper; refusing a duplicate SLA patch")
 
-    external_settings = dict(settings)
-    if "reference_protection" in input_ids:
-        # Preserve the pre-v1.4 MMH3 behavior until reference-aware SLA becomes
-        # an explicit, separately validated optimization option.
-        reference_input = next(item for item in node_class.define_schema().inputs if item.id == "reference_protection")
-        # Older providers used a boolean; current releases use Off/Light/Heavy.
-        external_settings["reference_protection"] = "Off" if hasattr(reference_input, "options") else False
-    # New provider defaults switch the sparse implementation and enable an
-    # experimental QK path. Preserve the existing MMH3 trajectory explicitly.
-    for key, value in (("tail_correction", False), ("use_int8_qk", False), ("engine", "triton")):
-        if key in input_ids:
-            external_settings[key] = value
+    external_settings = dict(
+        settings, reference_protection="Off", tail_correction=False, use_int8_qk=False, engine="triton"
+    )
     output = node_class.execute(model=model, **external_settings)
     patched = _extract_model(output)
     wrappers = _sla_wrappers(patched)
@@ -259,7 +251,6 @@ __all__ = [
     "H3_SLA_BLOCK_SIZES",
     "H3_SLA_DENSE_BACKENDS",
     "H3_SLA_INPUTS",
-    "H3_SLA_OPTIONAL_INPUTS",
     "H3_SLA_NODE_ID",
     "H3_SLA_PROFILE_CONTRACT",
     "H3_SLA_SOURCE_COMMIT",

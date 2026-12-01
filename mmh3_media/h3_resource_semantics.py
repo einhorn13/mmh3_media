@@ -9,7 +9,7 @@ H3_REFERENCE_CONTRACT_VERSION = 1
 H3_CONTEXT_CONTRACT_VERSION = 1
 H3_CONTROL_RESOURCE_CONTRACT_VERSION = 1
 
-_REFERENCE_KINDS = ("image", "video", "audio")
+H3_REFERENCE_KINDS = ("image", "video", "audio")
 _CONTEXT_USAGES = ("first_frame", "last_frame")
 _CONTROL_USAGES = ("control_video", "inpaint_source", "mask")
 _CONTROL_EXPECTED = {
@@ -34,8 +34,8 @@ def make_reference_contract(
     purposes: Sequence[str] = ("unknown",),
     video_resource_id: str | None = None,
 ) -> dict[str, Any]:
-    if kind not in _REFERENCE_KINDS:
-        raise MMH3ResourceError(f"H3 reference kind must be one of {_REFERENCE_KINDS}; got {kind!r}")
+    if kind not in H3_REFERENCE_KINDS:
+        raise MMH3ResourceError(f"H3 reference kind must be one of {H3_REFERENCE_KINDS}; got {kind!r}")
     if not isinstance(enabled, bool):
         raise MMH3ResourceError("H3 reference enabled must be boolean")
     if (
@@ -100,7 +100,7 @@ def make_cache_contract(value: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def reference_contract(descriptor: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    if descriptor.get("role") != "reference" or descriptor.get("kind") not in _REFERENCE_KINDS:
+    if descriptor.get("role") != "reference" or descriptor.get("kind") not in H3_REFERENCE_KINDS:
         return None
     value = _h3_extension(descriptor).get("reference")
     if not isinstance(value, Mapping):

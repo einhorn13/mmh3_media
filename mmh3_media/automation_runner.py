@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from .automation_execution import (
+    _canonical_hash,
     acquire_next_execution_job,
     commit_execution_artifact,
     commit_execution_candidate,
@@ -309,6 +310,14 @@ class ComfyQueueClient:
         raise MMH3ResourceError(f"ComfyUI job timed out after {timeout_seconds:g}s")
 
 
+def _check_workflow_template(ledger, template_hash):
+    recorded = ledger.get("workflow_template_sha256")
+    if recorded is None and not any(job["attempts"] for job in ledger["jobs"]):
+        return  # A fresh ledger binds to its first workflow at dispatch.
+    if recorded != template_hash:
+        raise MMH3ResourceError("Checkpoint has a missing fingerprint or belongs to another workflow template; start a new ledger")
+
+
 def run_execution_ledger(
     ledger: Mapping[str, Any],
     workflow_template: Mapping[str, Any],
@@ -329,12 +338,17 @@ def run_execution_ledger(
     path.parent.mkdir(parents=True, exist_ok=True)
     # Two runner processes must not submit the same immutable attempt concurrently.
     with _publication_lock(path.with_name(path.name + ".runner.lock")):
+        template_hash = _canonical_hash(workflow_template)
         if path.exists():
             saved = load_execution_ledger(path)
             if any(saved.get(key) != ledger.get(key) for key in ("plan_sha256", "effective_settings_sha256", "operation")):
                 raise MMH3ResourceError("Checkpoint belongs to another plan/settings; use a separate checkpoint")
             if saved["revision"] >= ledger["revision"]:
                 ledger = saved
+            else:
+                _check_workflow_template(saved, template_hash)
+        _check_workflow_template(ledger, template_hash)
+        ledger = {**ledger, "workflow_template_sha256": template_hash}
         return _run_execution_ledger(ledger, workflow_template, checkpoint_path=path, client=client,
             save_node_id=save_node_id, resume_mode=resume_mode, continue_on_error=continue_on_error,
             poll_seconds=poll_seconds, timeout_seconds=timeout_seconds, on_event=on_event, control=control,
@@ -361,7 +375,7 @@ def _run_execution_ledger(ledger, workflow_template, *, checkpoint_path, client,
             entry = running[0]
             submission = entry.get("submission")
             if not submission:
-                raise MMH3ResourceError("Legacy running job has no queue receipt; inspect ComfyUI before resetting it")
+                raise MMH3ResourceError("Running job has no queue receipt")
             lease = {"job_id": entry["job_id"], "lease_id": entry["lease_id"], "attempt": entry["attempts"]}
         else:
             if control and control() in {"pause", "cancel"}:
@@ -374,19 +388,18 @@ def _run_execution_ledger(ledger, workflow_template, *, checkpoint_path, client,
             return current
         job_id = lease["job_id"]
         attempted.add(job_id)
-        owned_client = callable(getattr(client, "queue_owned", None))
         dispatched = recovering
         if not recovering:
             try:
                 workflow = materialize_job_workflow(workflow_template, current, lease)
                 submission = {"contract": "mmh3_queue_submission_v1", "prompt_id": str(uuid.uuid4()),
-                    "token": uuid.uuid4().hex, "server": getattr(client, "server", ""),
+                    "token": uuid.uuid4().hex, "server": client.server,
                     "lease_id": lease["lease_id"], "attempt": lease["attempt"], "filename_prefix": lease["filename_prefix"]}
                 submission["receipt"] = {"token": submission["token"], "job_id": job_id, "lease_id": lease["lease_id"],
                     "attempt": lease["attempt"], "plan_sha256": current["plan_sha256"],
                     "settings_sha256": current["effective_settings_sha256"]}
                 workflow = stamp_submission_workflow(workflow, submission["receipt"])
-                submission["workflow_sha256"] = hashlib.sha256(json.dumps(workflow, sort_keys=True).encode()).hexdigest()
+                submission["workflow_sha256"] = _canonical_hash(workflow)
             except Exception as exc:  # Job boundary: every failure is recorded in the ledger.
                 current = transition_execution_job(current, job_id, "fail", error=str(exc), lease_id=lease["lease_id"])
                 save_execution_ledger(current, checkpoint_path)
@@ -395,9 +408,9 @@ def _run_execution_ledger(ledger, workflow_template, *, checkpoint_path, client,
                 return current
             record(job_id, submission)  # Durable intent precedes POST.
         try:
-            if recovering and owned_client and submission.get("server") != client.server:
+            if recovering and submission.get("server") != client.server:
                 raise MMH3ResourceError("Checkpoint belongs to another ComfyUI server")
-            if recovering and not submission.get("artifact_path") and owned_client:
+            if recovering and not submission.get("artifact_path"):
                 state, prompt_id = client.locate_submission(submission)
                 if state == "missing":
                     artifact = (recover_saved_artifact(output_root, submission)
@@ -413,14 +426,12 @@ def _run_execution_ledger(ledger, workflow_template, *, checkpoint_path, client,
             elif not recovering:
                 on_event(f"QUEUE {job_id} attempt={lease['attempt']}")
                 dispatched = True  # A lost response is not evidence of rejection.
-                submission["prompt_id"] = (client.queue_owned(workflow, submission) if owned_client else client.queue(workflow))
+                submission["prompt_id"] = client.queue_owned(workflow, submission)
                 # Persist outside failure handling: a disk error must keep a running
                 # intent, never mark an already queued prompt as retryable.
                 try:
                     record(job_id, submission)
                 except Exception:
-                    # Disk persistence failed after dispatch, even with a legacy
-                    # client. Keep the durable pre-POST intent recoverable.
                     on_event(f"RECONCILE {job_id}: queue receipt could not be persisted")
                     raise RemoteStateUncertain("Queue receipt persistence failed after dispatch")
             if submission.get("artifact_path"):
@@ -432,9 +443,8 @@ def _run_execution_ledger(ledger, workflow_template, *, checkpoint_path, client,
                         submission["cancel_requested"] = True
                         record(job_id, submission)
                     return action
-                history = (client.wait_owned(submission, poll_seconds=poll_seconds, timeout_seconds=timeout_seconds,
-                    control=check_control) if owned_client else
-                    client.wait(submission["prompt_id"], poll_seconds=poll_seconds, timeout_seconds=timeout_seconds))
+                history = client.wait_owned(submission, poll_seconds=poll_seconds, timeout_seconds=timeout_seconds,
+                                            control=check_control)
                 packet_path = find_saved_mmh3(history, save_node_id)
                 submission["artifact_path"] = packet_path
                 record(job_id, submission)
@@ -447,7 +457,7 @@ def _run_execution_ledger(ledger, workflow_template, *, checkpoint_path, client,
                     current, job_id, lease_id=lease["lease_id"], packet_path=packet_path
                 )
         except (Exception, KeyboardInterrupt) as exc:
-            if isinstance(exc, (KeyboardInterrupt, RemoteStateUncertain)) or (owned_client and dispatched
+            if isinstance(exc, (KeyboardInterrupt, RemoteStateUncertain)) or (dispatched
                     and not isinstance(exc, (RemoteJobFailed, RunnerCancelled))):
                 # Network errors, timeout, disk failure and process interruption are
                 # uncertainty, not remote failure. Never blindly queue another attempt.

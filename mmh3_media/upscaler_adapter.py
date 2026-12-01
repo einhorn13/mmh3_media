@@ -4,6 +4,17 @@ from .errors import MMH3ResourceError
 
 
 UPSCALER_NODE = "MinimaxH3LatentUpscaler3D"
+DEFAULT_UPSCALER = "minimax_h3_latent_upscaler_3d_bf16.safetensors"
+
+
+def upscaler_model_options() -> list[str]:
+    """Installed latent_upscale_models files; the default stays selectable for saved workflows."""
+    try:
+        import folder_paths
+        files = list(folder_paths.get_filename_list("latent_upscale_models"))
+    except Exception:
+        files = []
+    return files if DEFAULT_UPSCALER in files else [DEFAULT_UPSCALER, *files]
 
 
 def _input_names(backend) -> set[str]:
@@ -77,3 +88,47 @@ def build_upscaler_inputs(
             "force_unload": bool(offload_after_upscale),
         }
     raise MMH3ResourceError(f"Unknown learned-upscaler API {api!r}")
+
+
+NATIVE_UPSCALER = "MiniMaxH3LatentUpscaleWithModel"
+NATIVE_LOADER = "LatentUpscaleModelLoader"
+
+
+def select_upscaler_api(nodes, device="cuda", precision="bf16"):
+    if (device != "cuda" or precision != "bf16") and UPSCALER_NODE in nodes:
+        return resolve_upscaler_api(nodes[UPSCALER_NODE])
+    if NATIVE_UPSCALER in nodes and NATIVE_LOADER in nodes:
+        if not {"model", "samples", "width", "height"} <= _input_names(nodes[NATIVE_UPSCALER]):
+            raise MMH3ResourceError("Native H3 latent upscaler schema changed")
+        if "model_name" not in _input_names(nodes[NATIVE_LOADER]):
+            raise MMH3ResourceError("Native latent upscaler loader schema changed")
+        return "native_v1"
+    if UPSCALER_NODE not in nodes:
+        raise MMH3ResourceError("H3 upscale needs ComfyUI v0.44 native latent upscaler or Plus/LBH")
+    return resolve_upscaler_api(nodes[UPSCALER_NODE])
+
+
+def resolve_upscaler_model(api, name):
+    if api != "native_v1" or name != DEFAULT_UPSCALER:
+        return name
+    import folder_paths
+
+    files = folder_paths.get_filename_list("latent_upscale_models")
+    if name in files:
+        return name
+    basename = "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors"
+    matches = [filename for filename in files if filename.replace("\\", "/").rsplit("/", 1)[-1] == basename]
+    if len(matches) != 1:
+        raise MMH3ResourceError("Select the installed H3 latent upscaler filename explicitly")
+    return matches[0]
+
+
+def upscale_graph(graph, api, **values):
+    if api == "native_v1":
+        if values['device'] != 'cuda' or values['precision'] != 'bf16':
+            raise MMH3ResourceError("Native upscaler uses host device/dtype; use cuda/bf16 defaults or Plus/LBH for explicit overrides")
+        name = resolve_upscaler_model(api, values['model_name'])
+        model = graph.node(NATIVE_LOADER, model_name=name)
+        return graph.node(NATIVE_UPSCALER, model=model.out(0), samples=values['latent'],
+                          width=values['target_width'], height=values['target_height'])
+    return graph.node(UPSCALER_NODE, **build_upscaler_inputs(api, **values))

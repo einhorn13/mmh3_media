@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .automation import ChunkExecutionSelection
+from .resource_model import CORE_RESOURCE_KINDS
 
 
 @dataclass(frozen=True)
@@ -49,8 +50,9 @@ def build_video_chunk_expansion(
     context_json = json.dumps(context, ensure_ascii=False, indent=2)
 
     source_video = graph.node(
-        "MMH3GetVideo",
+        "MMH3Get",
         packet=packet,
+        kind="video",
         role="auxiliary",
         order=-1,
         resource_id="",
@@ -58,7 +60,7 @@ def build_video_chunk_expansion(
     )
     trimmed_video = graph.node(
         "Video Slice",
-        video=source_video.out(0),
+        video=source_video.out(CORE_RESOURCE_KINDS.index("video")),
         start_time=selection.start_time_seconds,
         duration=selection.duration_seconds,
         strict_duration=True,
@@ -82,8 +84,9 @@ def build_video_chunk_expansion(
     trimmed_audio: Any = None
     if has_audio:
         source_audio = graph.node(
-            "MMH3GetAudio",
+            "MMH3Get",
             packet=packet,
+            kind="audio",
             role="auxiliary",
             order=-1,
             resource_id="",
@@ -91,7 +94,7 @@ def build_video_chunk_expansion(
         )
         audio_trim = graph.node(
             "MMH3TrimAudioSamples",
-            audio=source_audio.out(0),
+            audio=source_audio.out(CORE_RESOURCE_KINDS.index("audio")),
             start_sample=int(selection.job["audio_read_start"]),
             end_sample=int(selection.job["audio_read_end"]),
         )
@@ -200,8 +203,9 @@ def build_audio_timeline_chunk_expansion(
     context_json = json.dumps(context, ensure_ascii=False, indent=2)
 
     source_audio = graph.node(
-        "MMH3GetAudio",
+        "MMH3Get",
         packet=packet,
+        kind="audio",
         role="auxiliary",
         order=-1,
         resource_id="",
@@ -209,7 +213,7 @@ def build_audio_timeline_chunk_expansion(
     )
     audio_trim = graph.node(
         "MMH3TrimAudioSamplesPadded",
-        audio=source_audio.out(0),
+        audio=source_audio.out(CORE_RESOURCE_KINDS.index("audio")),
         start_sample=int(selection.job["audio_read_start"]),
         end_sample=int(selection.job["audio_read_end"]),
     )

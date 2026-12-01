@@ -6,7 +6,8 @@ from .automation import plan_batch_inputs
 from .automation_batch_stitch import inspect_batch_stitch_plan
 from .raw_video_import import normalize_batch_plan
 from .automation_estimate import build_prequeue_estimate, prequeue_summary
-from .node_support import _json_object, CATEGORY, MMH3, MMH3ResourceError, folder_paths, io
+from .node_support import _json_object, CATEGORY, folder_paths, io
+from .errors import MMH3ResourceError
 
 
 

@@ -1,0 +1,440 @@
+{
+  "groups": [],
+  "nodes": [
+    {
+      "title": "MMH3 Create · Describe the shot",
+      "pos": [
+        55,
+        95
+      ],
+      "size": [
+        390,
+        430
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3Create"
+      },
+      "order": 0,
+      "id": 1,
+      "type": "MMH3Create",
+      "inputs": [
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "prompt"
+          }
+        },
+        {
+          "name": "task",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "task"
+          }
+        },
+        {
+          "name": "seed",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "seed"
+          }
+        },
+        {
+          "name": "name",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "name"
+          }
+        },
+        {
+          "name": "notes",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "notes"
+          }
+        },
+        {
+          "name": "media_json",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "media_json"
+          }
+        },
+        {
+          "name": "first_frame",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "last_frame",
+          "type": "IMAGE",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "widgets_values": [
+        "A clay teacup sits by a rain-streaked window. Steam curls upward as the camera gently pushes in. Warm indoor light, quiet rainfall and a faint ceramic clink.",
+        "Video (optional frames)",
+        777,
+        "fixed",
+        "",
+        "",
+        "[]"
+      ]
+    },
+    {
+      "title": "H3 Engine · Models and quality",
+      "pos": [
+        55,
+        555
+      ],
+      "size": [
+        390,
+        320
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3H3Engine"
+      },
+      "order": 1,
+      "id": 2,
+      "type": "MMH3H3Engine",
+      "inputs": [
+        {
+          "name": "checkpoint",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "checkpoint"
+          }
+        },
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        },
+        {
+          "name": "video_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "video_vae_name"
+          }
+        },
+        {
+          "name": "audio_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio_vae_name"
+          }
+        },
+        {
+          "name": "profile",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "profile"
+          }
+        },
+        {
+          "name": "mode",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "mode"
+          }
+        },
+        {
+          "name": "lora_entries_json",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "lora_entries_json"
+          }
+        },
+        {
+          "name": "lora_catalog",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "lora_catalog"
+          }
+        },
+        {
+          "name": "speed",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "speed"
+          }
+        },
+        {
+          "name": "decoder_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "decoder_vae_name"
+          }
+        },
+        {
+          "name": "vae_compute_dtype",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_compute_dtype"
+          }
+        },
+        {
+          "name": "context_windows",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "context_windows"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "engine",
+          "type": "STRING",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "widgets_values": [
+        "Auto",
+        "Auto",
+        "Auto",
+        "Auto",
+        "Auto",
+        "auto",
+        "[]",
+        "None",
+        "Off",
+        "Same as encoder",
+        "default",
+        "Off"
+      ]
+    },
+    {
+      "title": "H3 Generate",
+      "pos": [
+        495,
+        95
+      ],
+      "size": [
+        325,
+        195
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3F01Generate"
+      },
+      "order": 2,
+      "id": 3,
+      "type": "MMH3F01Generate",
+      "inputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "link": 1
+        },
+        {
+          "name": "engine",
+          "type": "STRING",
+          "link": 2
+        },
+        {
+          "name": "sound",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "sound"
+          }
+        },
+        {
+          "name": "options",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "options"
+          }
+        },
+        {
+          "name": "source_audio",
+          "type": "AUDIO",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": [
+            3
+          ]
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": [
+            4
+          ]
+        }
+      ],
+      "widgets_values": [
+        "Generate",
+        "Default"
+      ]
+    },
+    {
+      "title": "MMH3 Save · Video and editable packet",
+      "pos": [
+        870,
+        95
+      ],
+      "size": [
+        400,
+        560
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3F01Save"
+      },
+      "order": 3,
+      "id": 4,
+      "type": "MMH3F01Save",
+      "inputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "link": 3
+        },
+        {
+          "name": "filename_prefix",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "filename_prefix"
+          }
+        },
+        {
+          "name": "save_video",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "save_video"
+          }
+        },
+        {
+          "name": "save_archive",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "save_archive"
+          }
+        },
+        {
+          "name": "options",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "options"
+          }
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 4
+        },
+        {
+          "name": "review_project",
+          "type": "STRING",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": []
+        },
+        {
+          "name": "archive_path",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "MMH3/QuickStart",
+        true,
+        true,
+        "Auto"
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      3,
+      0,
+      "MMH3_MEDIA"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      1,
+      "STRING"
+    ],
+    [
+      3,
+      3,
+      0,
+      4,
+      0,
+      "MMH3_MEDIA"
+    ],
+    [
+      4,
+      3,
+      1,
+      4,
+      5,
+      "VIDEO"
+    ]
+  ],
+  "last_node_id": 4,
+  "last_link_id": 4,
+  "version": 0.4,
+  "definitions": {
+    "subgraphs": []
+  }
+}

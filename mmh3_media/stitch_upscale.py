@@ -9,13 +9,13 @@ from .latent_stitch import inspect_h3_latent_stitch_packets
 from .latent_upscale import prepare_packet_latent_upscale
 from .latent_upscale_refine import build_latent_upscale_refine_sampling, _source_upscale_identity
 from .lora_provenance import get_generation_loras
+from .upscale_execution import UPSCALE_EXECUTION_SETTINGS_CONTRACT
 from .upscale_overrides import parse_upscale_sigmas
-from .upscaler_adapter import UPSCALER_NODE, build_upscaler_inputs
+from .upscaler_adapter import DEFAULT_UPSCALER, resolve_upscaler_model, upscale_graph
 from .audio_timeline import timeline_stitch_windows
 from .audio_preservation import checked_audio
 from .stitch import pcm_boundary, _normalize_audio_length
 
-DEFAULT_UPSCALER = 'minimax_h3_latent_upscaler_3d_bf16.safetensors'
 UPSCALE_ASPECTS = ('Source', '16:9', '9:16', '1:1', '4:3', '3:4', '2:3', '3:2')
 
 
@@ -202,6 +202,11 @@ def build_stitch_upscale_expansion(packets, *, width, height, denoise, models, c
         from comfy_execution.graph_utils import GraphBuilder
         graph_builder_factory = GraphBuilder
     graph = graph_builder_factory()
+    upscaler_model = resolve_upscaler_model(upscaler_api, upscaler_model)
+    execution_settings = json.dumps({
+        "contract": UPSCALE_EXECUTION_SETTINGS_CONTRACT,
+        "settings": {"upscaler_model": upscaler_model, "device": "cuda", "precision": "bf16"},
+    })
     high = []
     for packet, recipe in zip(packets, recipes):
         effective_steps = len(explicit_sigmas) - 1 if explicit_sigmas else steps_override or recipe.steps
@@ -225,10 +230,9 @@ def build_stitch_upscale_expansion(packets, *, width, height, denoise, models, c
         prepare = graph.node('MMH3H3LatentUpscalePrepare', packet=high_source, geometry_mode='target_dimensions',
                              scale=1.0, target_width=width, target_height=height, target_megapixels=0.0,
                              align=32, enable_chunking=True)
-        upscale = graph.node(UPSCALER_NODE, **build_upscaler_inputs(
-            upscaler_api, latent=prepare.out(1), model_name=upscaler_model,
+        upscale = upscale_graph(graph, upscaler_api, latent=prepare.out(1), model_name=upscaler_model,
             target_width=width, target_height=height, align=32, device='cuda', precision='bf16',
-            offload_after_upscale=force_unload))
+            offload_after_upscale=force_unload)
         loras = graph.node('MMH3H3RefineLoRAs', packet=prepare.out(0), model=models[recipe.task_family],
                            clip=clip, unknown_policy='error', missing_policy='error', turbo_loras_json=turbo_loras_json)
         optimized = graph.node('MMH3H3ModelOptimizations', model=loras.out(0),
@@ -240,9 +244,8 @@ def build_stitch_upscale_expansion(packets, *, width, height, denoise, models, c
         report = graph.node('MMH3H3LatentUpscaleReport', geometry_report_json=prepare.out(8),
                             source_lora_report_json=loras.out(4), process_loras_json='[]',
                             tile_plan_json='', tile_run_report_json='', native_tile_adapter_json='',
-                            external_tile_report_json='', upscaler_model=upscaler_model,
-                            device='cuda', precision='bf16', sigma_profile='source_aware',
-                            refine_sampling_json=json.dumps(recipe.info))
+                            external_tile_report_json='', execution_profile_json='',
+                            refine_sampling_json=json.dumps(recipe.info), execution_settings_json=execution_settings)
         target = graph.node('MMH3H3LatentStitchUpscaleTarget', source_packet=prepare.out(0),
                             upscaled_video_latent=upscale.out(0), source_audio_latent=prepare.out(2),
                             upscale_process_info_json=report.out(0), conditioning_info_json=condition.out(6),
@@ -264,7 +267,8 @@ def build_stitch_upscale_expansion(packets, *, width, height, denoise, models, c
         packed = graph.node('MMH3PackH3Result', packet=prepare.out(0), latent=restored.out(0),
                             operation=target.out(1), mode=target.out(2), status=target.out(3),
                             process_info_json=target.out(4), latent_origin='sampler_output',
-                            applied_loras_json=loras.out(5), optimization_profile_json=optimized.out(1))
+                            applied_loras_json=loras.out(5), optimization_profile_json=optimized.out(1),
+                            executed_sigmas=sigma_input)
         high.append(packed.out(0))
     stitch = graph.node('MMH3H3LatentStitch', **{f'segments.segment_{i}': value for i, value in enumerate(high, 1)})
     if pcm_windows is not None:

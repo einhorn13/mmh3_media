@@ -6,6 +6,9 @@ from .errors import MMH3ResourceError
 from .generation_contract import validate_generation_model_family
 
 
+UPSCALE_EXECUTION_SETTINGS_CONTRACT = "mmh3_h3_upscale_execution_settings_v1"
+
+
 def validate_upscaler_video_input(latent):
     import torch
     if not isinstance(latent, dict) or "samples" not in latent:
@@ -130,7 +133,12 @@ def upscale_preflight(packet, geometry, sampling, settings, optimization, availa
         if diagnostic.severity == "warning":
             import logging
             logging.getLogger(__name__).warning("F07 model: %s", diagnostic.message)
-    required = {"MinimaxH3LatentUpscaler3D", "MiniMaxH3SigmaShift", "MMH3H3RefineScheduler"}
+    from .upscaler_adapter import select_upscaler_api
+    if isinstance(available_nodes, dict):
+        select_upscaler_api(available_nodes, settings["device"], settings["precision"])
+    elif not ({"MinimaxH3LatentUpscaler3D"} <= set(available_nodes) or {"MiniMaxH3LatentUpscaleWithModel", "LatentUpscaleModelLoader"} <= set(available_nodes)):
+        raise MMH3ResourceError("Missing H3 learned upscaler nodes")
+    required = { "MiniMaxH3SigmaShift", "MMH3H3RefineScheduler"}
     missing = required - set(available_nodes)
     if missing:
         raise MMH3ResourceError("Missing F07 nodes: " + ", ".join(sorted(missing)))

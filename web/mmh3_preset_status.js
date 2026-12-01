@@ -1,25 +1,33 @@
 import { app } from "/scripts/app.js";
 import { api } from "/scripts/api.js";
+import { chainMethod, findWidget, onWidgetChange } from "./mmh3_ui_common.js";
 
 // Shows, under the Preset selector, whether the preset's LoRA files are
 // installed, so a missing file is visible before the workflow is queued.
 const NODES = new Set(["MMH3H3SamplingPreset", "MMH3H3Engine"]);
 const FAMILIES = ["fl2va", "ref2va"];
 const lines = new Map();
-let table = null, pending = null;
+let table = null, pending = null, generation = 0;
 
 function load(force = false) {
-    if (force) { table = null; pending = null; }
+    if (force) { table = null; pending = null; generation++; }
     if (table) return Promise.resolve(table);
-    pending ??= api.fetchApi("/mmh3_media/preset_status")
+    if (pending) return pending;
+    // A request started before Refresh (R) must not overwrite the rescanned table.
+    const requested = generation;
+    const current = api.fetchApi("/mmh3_media/preset_status")
         .then(response => response.ok ? response.json() : Promise.reject(new Error(response.statusText)))
-        .then(data => (table = data))
-        .finally(() => { pending = null; });
-    return pending;
+        .then(data => {
+            if (requested === generation) table = data;
+            return requested === generation ? data : load();
+        })
+        .finally(() => { if (pending === current) pending = null; });
+    pending = current;
+    return current;
 }
 
 function widgetValue(node, name) {
-    return node.widgets?.find(w => w.name === name)?.value;
+    return findWidget(node, name)?.value;
 }
 
 function render(node, line) {
@@ -68,27 +76,9 @@ app.registerExtension({
         lines.set(node, line);
         const update = () => load().then(() => render(node, line))
             .catch(error => console.warn("[MMH3] Preset status unavailable", error));
-        for (const name of ["profile", "task_family"]) {
-            const widget = node.widgets?.find(w => w.name === name);
-            if (!widget) continue;
-            const callback = widget.callback;
-            widget.callback = function(...args) {
-                const result = callback?.apply(this, args);
-                void update();
-                return result;
-            };
-        }
-        const configure = node.onConfigure;
-        node.onConfigure = function(...args) {
-            const result = configure?.apply(this, args);
-            void update();
-            return result;
-        };
-        const remove = node.onRemoved;
-        node.onRemoved = function(...args) {
-            lines.delete(node);
-            return remove?.apply(this, args);
-        };
+        for (const name of ["profile", "task_family"]) onWidgetChange(findWidget(node, name), () => void update());
+        chainMethod(node, "onConfigure", () => void update());
+        chainMethod(node, "onRemoved", () => lines.delete(node));
         queueMicrotask(update);
     },
 });

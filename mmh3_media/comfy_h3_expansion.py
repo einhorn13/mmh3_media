@@ -6,6 +6,7 @@ from typing import Any, Callable
 from .core import MMH3Media
 from .audio_vae import preserve_h3_audio_onset
 from .errors import MMH3ResourceError
+from .resource_model import CORE_RESOURCE_KINDS
 from .resolution import ResolvedMMH3Inputs
 from .runtime_contract import NativeH3Contract, require_native_h3_contract
 
@@ -18,15 +19,16 @@ class H3Expansion:
     contract_fingerprint: str
 
 
-def _get_node(graph, node_id: str, packet: MMH3Media, descriptor, missing: str = "error"):
+def _get_resource(graph, packet: MMH3Media, descriptor):
     return graph.node(
-        node_id,
+        "MMH3Get",
         packet=packet,
+        kind=descriptor.kind,
         role="auxiliary",
         order=-1,
         resource_id=descriptor.resource_id,
-        missing=missing,
-    )
+        missing="error",
+    ).out(CORE_RESOURCE_KINDS.index(descriptor.kind))
 
 
 def build_h3_expansion(
@@ -70,21 +72,14 @@ def build_h3_expansion(
     if resolved.mode != "ref2va":
         selected = {item.usage: item for item in resolved.selected_resources if item.usage}
         if "first_frame" in selected:
-            common["first_frame"] = _get_node(graph, "MMH3GetImage", packet, selected["first_frame"]).out(0)
+            common["first_frame"] = _get_resource(graph, packet, selected["first_frame"])
         if "last_frame" in selected:
-            common["last_frame"] = _get_node(graph, "MMH3GetImage", packet, selected["last_frame"]).out(0)
+            common["last_frame"] = _get_resource(graph, packet, selected["last_frame"])
         native = graph.node(contract.node_id, **common)
         return H3Expansion(native.out(0), native.out(1), graph.finalize(), contract.fingerprint)
 
     encoder_only = packet.manifest.get("extensions", {}).get("minimax_h3", {}).get("reference_conditioning") == "encoder_only"
     if encoder_only:
-        # Newer native contracts accept encoder-only refs. Never silently degrade on an older host.
-        import nodes
-        schema = nodes.NODE_CLASS_MAPPINGS[contract.node_id].define_schema()
-        for name in ("vae", "audio_vae"):
-            field = next((i for i in schema.inputs if i.id == name), None)
-            if field is None or not field.optional:
-                raise MMH3ResourceError("This H3 runtime does not support encoder-only references")
         common.pop("vae", None)
     if audio_vae is None and not encoder_only:
         import logging
@@ -106,8 +101,7 @@ def build_h3_expansion(
     dynamic: dict[str, Any] = {}
     picture_group = contract.group("ref_images")
     for index, descriptor in enumerate(pictures):
-        image_node = _get_node(graph, "MMH3GetImage", packet, descriptor)
-        image = image_node.out(0)
+        image = _get_resource(graph, packet, descriptor)
         if ref_image_short_edge is not None:
             image = graph.node(
                 "MMH3H3ReferenceImageResize", image=image, short_edge=int(ref_image_short_edge)
@@ -131,8 +125,7 @@ def build_h3_expansion(
     audio_group = contract.group("ref_audios")
     standalone = [item for item in audios if item.resource_id not in paired_audio_ids]
     for index, descriptor in enumerate(standalone):
-        audio_node = _get_node(graph, "MMH3GetAudio", packet, descriptor)
-        dynamic[audio_group.input_path(index)] = audio_node.out(0)
+        dynamic[audio_group.input_path(index)] = _get_resource(graph, packet, descriptor)
 
     audio_inputs = {} if encoder_only or audio_vae is None else {"audio_vae": preserve_h3_audio_onset(audio_vae)}
     native = graph.node(

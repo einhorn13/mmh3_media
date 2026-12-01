@@ -4,7 +4,7 @@
 
 MMH3 Media is a set of ComfyUI nodes and ready-made workflows for the MiniMax H3 audio-video model. Every result is saved as an `.mmh3` file that keeps the video, sound, prompt, references and generation state together, so you can continue, edit or upscale it later.
 
-[Features](#features) · [Install](#installation) · [Quick start](#quick-start) · [Workflows](#workflows) · [Nodes](#main-nodes) · [Presets](#sampling-presets) · [Tips](#tips) · [Help](#troubleshooting) · [Changes](#changelog)
+[Features](#features) · [Install](#installation) · [Quick start](#quick-start) · [Workflows](#workflows) · [Nodes](#main-nodes) · [Presets](#sampling-presets) · [Tips](#tips) · [Help](#troubleshooting)
 
 ## Features
 
@@ -18,7 +18,7 @@ MMH3 Media is a set of ComfyUI nodes and ready-made workflows for the MiniMax H3
 
 ## Installation
 
-You need ComfyUI with MiniMax H3 support. In the ComfyUI folder:
+The current node set targets **ComfyUI v0.46.0**. Optional features check their installed node schemas before expansion. In the ComfyUI folder:
 
 ```bash
 cd custom_nodes
@@ -38,26 +38,24 @@ Or download the ZIP and extract it to `ComfyUI/custom_nodes/ComfyUI_mmh3_media`,
 
 Optional, only for the related features:
 
-- **Refine / upscale:** [H3 Latent Upscaler Plus](https://github.com/xmarre/Comfyui_Minimax_h3_latent_Upscaler-Plus) or the original [LBH upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler), with its weights.
+- **Refine / upscale:** ComfyUI v0.44 native `LatentUpscaleModelLoader` + `MiniMaxH3LatentUpscaleWithModel` with H3 3D-conv weights in `models/latent_upscale_models/`, or [H3 Latent Upscaler Plus](https://github.com/xmarre/Comfyui_Minimax_h3_latent_Upscaler-Plus) or the original [LBH upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler), with its weights.
 - **Control and inpaint:** an H3 Fun Control checkpoint in `models/model_patches/` or `models/controlnet/`.
 - **Inpaint by object:** SAM 3.1 in `models/checkpoints/`.
 - **FastH3 V2:** a complete [FastH3 Comfy checkpoint](https://huggingface.co/FastVideo/FastVideo-FastH3-Comfy) for fast text-to-video.
+- **FastH3 OmniRef:** install the complete INT8 ConvRot or BF16 [OmniRef Comfy checkpoint](https://huggingface.co/FastVideo/FastH3-Omni-Comfy) in `models/diffusion_models/` for eight-step generation with references.
 - **SageAttention:** [ComfyUI-KJNodes](https://github.com/kijai/ComfyUI-KJNodes) and the `sageattention` package.
 
 ## Quick start
 
 ```mermaid
 flowchart LR
-    C["MMH3 Create<br/>prompt + media"] --> V["H3 Video Settings<br/>format + length"] --> G["H3 Generate"] --> S["MMH3 Save Result<br/>video + .mmh3"]
+    C["MMH3 Create<br/>prompt + media"] --> G["H3 Generate"] --> S["MMH3 Save Result<br/>video + .mmh3"]
     E["H3 Engine<br/>models + quality"] --> G
 ```
 
-1. Drag [Control generate](example_workflows/mmh3_control_generate.json) onto the ComfyUI canvas.
-2. For an ordinary generation without a pose or depth video, select **2 · Control video** and **3 · Control** and press **Ctrl+B** to bypass them.
-3. In **MMH3 Create**, write a prompt. Add media with **+ Media** or drag files onto the tray. Leave it empty for text-to-video.
-4. For references, choose **References to video** and click a card to insert its tag into the prompt. Image cards can also be the first or last frame.
-5. Choose the aspect ratio and length in **H3 Video Settings**. **Auto** follows your first image.
-6. Press **Run**. **MMH3 Save Result** shows the video and saves both the video file and the `.mmh3`.
+1. Open [Quick start](example_workflows/mmh3_quick_start.json) on the canvas.
+2. Enter a prompt in **MMH3 Create** and press **Run**. The example uses automatic model selection and generated sound.
+3. **MMH3 Save Result** saves the video and the editable `.mmh3` archive. To set a specific size or duration, insert **H3 Video Settings** between Create and Generate.
 
 To continue, open [Continue with references](example_workflows/mmh3_continue_references.json) and load the saved `.mmh3` in **1 · Source**.
 
@@ -67,13 +65,15 @@ All workflows are in [example_workflows](example_workflows). Optional loaders, s
 
 | Task | Workflow | What it does |
 | --- | --- | --- |
-| Generate | [Control generate](example_workflows/mmh3_control_generate.json) | Compact graph: **MMH3 Create → H3 Video Settings → H3 Generate**. Follows a pose, depth or edge video; bypass the two control nodes for plain text, frame or reference video. |
+| Generate | [Quick start](example_workflows/mmh3_quick_start.json) | Generate from a prompt and save video with its source packet. |
+| | [Control generate](example_workflows/mmh3_control_generate.json) | Follow a pose, depth or edge video. |
 | | [Detailed FL2VA](example_workflows/mmh3_f01_fl2va_detailed.json) | Text-to-video with optional first and last frames, every H3 step as its own node. |
 | | [Detailed Ref2VA](example_workflows/mmh3_f01_ref2va_detailed.json) | Video from picture and optional video references, every H3 step as its own node. |
 | Continue | [Continue with references](example_workflows/mmh3_continue_references.json) | Extend, reroll, start a new scene and accept takes with **Review H3 Segment**, while re-anchoring the identity picture. For a plain continuation, bypass **2 · Identity reference** and **3 · Set Picture 1**, set **task_family → auto** in the Continue options and rewrite the prompt. |
 | Edit | [Inpaint](example_workflows/mmh3_inpaint.json) | Track an object with SAM 3.1 and replace it from a prompt. |
 | | [Control refine](example_workflows/mmh3_control_refine.json) | Set **Control → Inpaint** and enable the mask loader to regenerate a masked area. Keep the control video only as optional pose guidance; otherwise bypass it. |
 | Refine | [Control refine](example_workflows/mmh3_control_refine.json) | **H3 Refine** with structural guidance; bypass the control nodes for a plain full-frame or tile upscale. |
+| | [Processing plan](example_workflows/mmh3_processing_plan.json) | Preview output geometry, windows, tile coordinates and repeated processing without sampling. |
 | | [Latent upscale](example_workflows/mmh3_f07_latent_upscale.json) · [Tile upscale](example_workflows/mmh3_f07_native_tile_upscale.json) | Full-frame or tiled refine with every step visible. |
 | | [Progressive handoff](example_workflows/mmh3_f07_progressive_handoff.json) | Experimental; needs `MiniMax-H3-Flow-Aligned-Regenerate` and H3 Latent Upscaler Plus. |
 | Assemble | [Stitch](example_workflows/mmh3_f05_stitch.json) | Join clips with a cut, a crossfade or an automatic seamless transition. |
@@ -99,13 +99,17 @@ Some tasks need only one node, without a separate workflow:
 | **H3 Continue** | Continue, reroll, new scene, reanchor or continue from any video. |
 | **Review H3 Segment** | Draft or Accept a take; only accepted takes advance the chain. |
 | **H3 Edit** | Edit picture or sound separately, or bridge two clips. |
-| **H3 Refine** | Upscale and refine an existing result. |
+| **H3 Refine** | Upscale and refine a result. The settings panel identifies which node supplies the models and geometry. Connecting Engine or Processing Plan disables the corresponding local fields. Disconnecting restores their values. Expand **Last resolved settings** after a run to see what was used. |
+| **H3 Processing Plan** | Inspect the exact aligned output, windows, overlaps and geometric processing overhead before refinement. |
 | **H3 Control** | Pose, depth or edge guidance, or masked inpaint, for the next Generate, Continue or Refine. |
 | **MMH3 Save Result** / **MMH3 Load** | Save the video and `.mmh3`; open a saved result again. |
 | **H3 Re-decode Latent** | Decode a saved result again, e.g. draft first, final quality later. |
 | **MMH3 Add Reference** / **MMH3 Put · Advanced** | Add a reference, or replace a frame or resource in a packet. |
+| **MMH3 Get** | Select a resource by kind and ID or role/order. Connect its matching typed output (latent, image, video, audio, mask or JSON). The other media outputs stay empty. Also returns presence, resource ID and descriptor JSON. |
 | **MMH3 Video Stitch** | Join clips into one video with matching sound. |
 | **MMH3 Long Video Studio** | Long video for one song, scene by scene, with review of every take. |
+| **MMH3 Mask Timeline** / **MMH3 Mask For Segment** | Keep a static or tracked mask on the source clock; each segment gets the mask of its own source interval. |
+| **MMH3 Repair Segment Plan** / **MMH3 Repair Compare** | Regenerate one interval of a clip; check both seams against the original. |
 
 ## Sampling presets
 
@@ -114,9 +118,10 @@ Choose a preset in **H3 Engine → Preset** (or in **H3 Sampling** in the detail
 | Preset | Steps | Needs |
 | --- | --- | --- |
 | Standard - 20 steps | 20 | — |
-| Turbo - 4 steps | 4 | FL2VA: `minimax_h3_fl2va_turbo_4step_v1.3_768p_bf16` (or the older `minimax_h3_fl2v_turbo_4step_v1.1_768p_comfyui_bf16`); Ref2VA (shifts 12/3): `minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16`, or v0.1 |
-| Turbo - 8 steps | 8 | FL2VA: `minimax_h3_fl2v_turbo_8step_v1.1_768p_comfyui_bf16`; v1.0 768p or its `resized_avg_rank_24` copy is used if v1.1 is not installed. Ref2VA (shifts 12/3): `minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16`, or v1.0 768p |
+| Turbo - 4 steps | 4 | FL2VA v1.3 or Ref2VA v1.0 four-step weights for the selected model family. |
+| Turbo - 8 steps | 8 | FL2VA v1.2 or Ref2VA v1.1 eight-step weights for the selected model family. |
 | FastH3 V2 - 8 steps | 8 | A FastH3 V2 checkpoint |
+| FastH3 OmniRef - 8 steps | 8 | OmniRef checkpoint and References to video. Uses Euler/simple, shifts 12/3 and native VSA. Choose the profile with Auto checkpoint, or select the checkpoint with Auto profile. |
 | Einhorn - 6 steps | 6 | Four LoRAs, see below |
 | Taomate, VDN-H3, FastH3 dense | 3–50 | Experimental; their own LoRAs or weights |
 | Custom | any | Set steps, shifts, sampler and scheduler yourself |
@@ -141,6 +146,16 @@ With **Optimizations → Off**, H3 Engine also applies the preset's optimization
 
 ## Tips
 
+**Preview before refinement.** Open the Processing plan workflow, select a source `.mmh3` and run it: no diffusion model or VAE is loaded. It reads the saved AV latent to check its dimensions. The node displays half-open frame/pixel intervals, the actual overlaps (including the larger overlap at a boundary), and extra frame-pixel work including tile context padding. This is a geometry proxy per denoise evaluation, not a runtime or peak-VRAM estimate. Full coordinates are available in `plan_json`.
+
+The tile grid outlines each write region. The dashed outline shows the selected tile's sampled context and hatching marks actual overlap. Click a tile or frame window to inspect its coordinates. With the grid or timeline focused, use the arrow keys to step through selections or Home/End to jump to either end. Run the node again after editing settings to update the preview.
+
+Connect **H3 Processing Plan → plan_json** to **H3 Refine → processing_plan** to use the previewed method, scale, tile dimensions, overlap and tone option instead of Refine's corresponding widgets. Connect the same source packet and H3 Engine to both nodes. A changed source or context-window configuration requires a new preview. Native context windows currently support `full_frame` refinement only; the plan reports their per-denoise schedule rather than independent sampling jobs. The standalone preview workflow has no render/save branch.
+
+**Optional tile tone correction.** Enable `tone_match` in the plan or in H3 Refine's advanced options (also available on Native Tile Refine). It measures a median RGB offset against already finished tile overlaps, limits each channel to ±0.05, and uses one correction across the entire clip. It is off by default and leaves the first tile unchanged. With `masked_tiles`, the existing final mask composite still protects pixels outside the mask. This corrects small spatial tone steps; it does not perform per-window temporal correction or remove texture/motion seams.
+
+**Control and Inpaint across windows.** In **H3 Engine**, select **Native H3** under **Context windows**. Connect **H3 Control** to **Generate** or to **Refine** in `full_frame` mode. Each sampling window uses the corresponding frames from the control video, inpaint source and tracked mask. For a short example use 39 frames at 24 FPS, a 22-frame window and a 5-frame overlap. For a single-frame mask, use `pad_hold_last` with a source clip of the target length. For Refine, supply control frames and masks at the output resolution, or use a scale of 1 to reuse them at their existing size. Windows with extra guide or anchor tokens raise a compatibility error.
+
 <details>
 <summary><b>Keep your own soundtrack</b></summary>
 
@@ -159,6 +174,7 @@ With **Optimizations → Off**, H3 Engine also applies the preset's optimization
 - Switch **Review** to **Accept** to keep a take, then use **Continue from this result** on the save node to move on. **Draft** never advances the chain.
 - **Audio mode:** *Generate* creates new sound, *Continue source* follows a protected song, *New audio* introduces another track.
 - **Open Project Manager** on Load, Review or Save nodes shows all takes on a timeline.
+- Pin two saved takes and choose **Open frame comparison**. Use the shared timeline or **−1 frame** and **+1 frame** to inspect both takes. Each step reaches the next frame boundary in either video. Each side shows its own frame number. Switch **Audio A** and **Audio B** to audition the same interval. Comparison ends with the shorter take.
 - For a long video to one song, use **MMH3 Long Video Studio** instead.
 
 </details>
@@ -184,9 +200,47 @@ With **Optimizations → Off**, H3 Engine also applies the preset's optimization
 </details>
 
 <details>
-<summary><b>Prompt tags</b></summary>
+<summary><b>Prompt tags and long prompts</b></summary>
 
 `<Picture 1>`, `<Video 1>` and `<Audio 1>` refer to references in their current order. The tray, the Create inputs and the archive gallery show the same tags. Removing or reordering references can renumber them.
+
+- Type `<` in a prompt to pick a tag from the connected references and tray cards (arrows, Enter or Tab, Esc).
+- Press **F2** in a prompt, or right-click the node → **Open prompt editor**, for a large resizable editor. Edits apply immediately.
+- Drag tray cards to reorder references. Video cards show a frame (hover to preview), audio cards a waveform (click to play).
+
+</details>
+
+<details>
+<summary><b>Masks over time and repairing part of a clip</b></summary>
+
+In Project Manager, open a frame comparison and choose **Repair this interval…**. Choose A or B, move the shared playhead to the first and last frames, and mark each endpoint. Preview shows the effective H3 interval. **Generate repaired take** uses Standard sampling and saves a new project draft. **Keep source audio** preserves the take’s PCM. Turn it off to replace the sound inside the repair interval. Review the saved draft before accepting it. The source needs a current interactive segment plan and a saved H3 latent with the same frame count as its preview.
+
+- **MMH3 Mask Timeline** stores a mask with its FPS and source start: one mask for every frame (*static*) or a tracked MASK batch.
+- **MMH3 Mask For Segment** picks, for every frame of the segment, the mask shown at the same source instant, so a continuation's context frames get exactly the masks of its parent. A mask that does not cover the segment stops with an error; it is never stretched. Connect its MASK to **MMH3 AV Edit Policy**, and its preview to Preview Image.
+- **MMH3 Repair Segment Plan** marks an interval to regenerate: *replace* (whole frames), *masked* (only the mask area) or *seam* (a window around a cut). It shows the actual boundaries after rounding to the VAE frame groups before you sample. Audio is kept by default.
+- Sample the returned latent, apply **MMH3 AV Protection Restore**, decode, then compare with **MMH3 Repair Compare**. It shows original | repaired side by side and how much each seam jumps compared with the source motion. The source file is never changed.
+
+</details>
+
+<details>
+<summary><b>Validation policy: Strict or Permissive</b></summary>
+
+**Settings → MMH3 → Validation policy** applies to prompts submitted from the browser. It controls how known incompatible combinations are handled, such as stacked attention optimizations or FastH3 dense with sparse attention.
+
+- **Strict** stops with an error that explains the conflict.
+- **Permissive** runs your values unchanged and shows a warning.
+- **Server default** uses the ComfyUI server's configured mode. Headless jobs also use this mode by default. Set `MMH3_VALIDATION_POLICY` to `strict` or `permissive` on the server. The fallback is Strict.
+
+Each queued prompt keeps its validation mode throughout execution. Validation-dependent cache entries are keyed by mode. Missing files, damaged archives and impossible shapes always stop.
+
+</details>
+
+<details>
+<summary><b>Runner progress</b></summary>
+
+The runner binds a checkpoint to its API workflow template. To continue with a changed sampler or graph, use a separate checkpoint. A run that has already dispatched a job requires its original workflow fingerprint.
+
+The **MMH3 Runs** sidebar tab lists checkpoints in the output folder, with progress, the current segment and the last error. The first visit builds the local `.mmh3-runs.sqlite3` index. New runner saves register automatically. Click **Refresh** after copying a checkpoint into the output folder. **Pause** finishes the current segment, **Cancel** stops only that runner's prompt, and **Resume** clears a pause request. A runner that already exited must be started again from the terminal.
 
 </details>
 
@@ -201,16 +255,26 @@ With **Optimizations → Off**, H3 Engine also applies the preset's optimization
 | Out of memory | Lower the resolution or length; make long videos with Continue or MMH3 Long Video Studio. |
 | A saved result is not listed | Click Refresh (**R**) in ComfyUI; keep **path override** empty in MMH3 Load. |
 | A workflow looks broken after an update | Open the latest example workflow from this folder. |
-| Red "missing" MMH3 nodes in an older workflow | These rarely used nodes were removed: MMH3 Generate (legacy), H3 Model for Task (legacy), MMH3 Chain Start / Commit / Validate, MMH3 Control Configure / Preflight, MMH3 Masked Edit Condition, MMH3 H3 Control Apply, MMH3 Reference Cache Store / Get / Verify, MMH3 Resolve Report, MMH3 Inspect, MMH3 H3 Provenance / Compatibility, MMH3 H3 Decoded Upscale Prepare, MMH3 H3 External Tile Finalize, MMH3 H3 Audio Master Timeline, MMH3 Long Video Upscale Settings, MMH3 Automation Report, MMH3 Batch Stitch, MMH3 Put (simple), MMH3 Move, MMH3 Source LoRA List and MMH3 Reference Schedule. Rebuild the step with H3 Continue, H3 Control, MMH3 Add Reference / MMH3 Put · Advanced or MMH3 Preflight, or start from a current example. |
-| An old `.mmh3` will not open | Archives from before format v0.3 are not supported. |
+| Refine reports missing sampling provenance | Pack the source with its sampling profile. Exact tail reuse also requires the executed sigmas. |
+| Protected Continue reports a missing audio timeline | Use a source saved with its audio timeline, or choose generated audio for the continuation. |
 
 To update, run `git pull --ff-only` in the node folder, or replace the folder with the new ZIP. Keep your own workflows elsewhere.
 
 When reporting a bug, include the ComfyUI version, the workflow JSON and the first error from the console.
 
-## Changelog
+## Native H3 components and reproducibility
 
-**2026-11-04** — Workflows and nodes simplified: 27 rarely used nodes removed and the example workflows rebuilt around H3 Generate, Continue, Edit, Refine and Control. **This breaks older workflows** that use the removed nodes; start from the current examples (see [Troubleshooting](#troubleshooting) for the list). Also: Turbo presets use the latest lightx2v LoRAs and support Ref2VA, a missing preset LoRA is an error, and the preset selector shows whether its files are installed.
+- **Auto models:** only compatible task-named stock H3 safetensors are considered; pruned INT8 ConvRot has priority. A missing task checkpoint or VAE stops with an installation/selection error. HyperFlow Flash/GGUF, VDN and QuantFunc need their own loaders and are excluded. Explicitly selected renamed stock files remain supported; their task family may be unknown.
+- **Decoder VAE:** in H3 Engine advanced settings, keep *Same as encoder* or select **Sol Auto** / an explicit Sol-H3-VAE filename. Put the weights in `models/vae/`. Sol Auto requires exactly one matching file. Video VAE remains the encoder used for references, keyframes, control and imported clips. **H3 Re-decode Latent** also accepts Sol Auto. No weights are downloaded automatically.
+- **Sol:** noncausal whole-clip, distilled video decoding; audio VAE is unchanged. It cannot use the TAEH3/TRT streaming implementation. Start with a short saved latent and compare faces, textures and VRAM to stock INT8 VAE. Decoder class, filename, effective compute dtype and distillation status are recorded. VAE Compute Dtype is optional and requires the matching core node.
+- **Native H3 context windows:** H3 Engine → advanced **Context windows → Native H3**. Defaults: 124-frame window, 39-frame overlap, pyramid fusion, FreeNoise enabled. Both lengths must use 17n+5; overlap must be shorter than the window. Supported in Generate, Continue, Edit and full-frame Refine. Tile refine rejects this setting explicitly. This is AV-aware windowing inside sampling; it does not replace scene planning or identity re-anchoring.
+- **Learned upscale:** the adapter prefers the native core pair when both schemas match; otherwise Plus/LBH remains supported. Native execution uses the host's device/dtype/offload policy; the cuda/bf16 defaults mean host-managed execution. Explicit device/precision overrides require Plus/LBH. The offload toggle applies to Plus/LBH only. Native weights must be selected by their installed filename (typically `minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors`). Refinement still runs after spatial enlargement.
+- **Long Video Studio:** auto continuation now saves the accepted segment, persists a handoff UUID, ends its graph and queues a fresh top-level prompt containing only the project key. No previous packet or expanded graph is forwarded. Duplicate handoff reservations are ignored; a foreign prompt cannot consume a pending handoff. After cancellation, failed validation or restart, use **recover**, inspect the project, then **generate_next**. Models may remain cached; this bounds graph lifetime, not GPU allocator caches.
+- **FastH3 V2:** retained the official ComfyUI 8-step simple/res_multistep recipe and 10/3 AV shifts. It records the executed sigma tensor, training scope (T2VA), integration scope (ComfyUI T2VA/I2VA/FL2VA), and that equivalence with FastVideo's trained ladder is unverified. Ref2VA is experimental, not established parity. Do not substitute an unverified manual ladder as a fix.
+- **Archives:** new compact-engine runs record actual sigmas/dtype, resolved model names, inexpensive file identities (size/mtime, **not content hashes**), runtime versions, requested engine configuration, effective context-window settings and decoder metadata. LoRA hashes retain their existing contract.
+- **Validation:** CPU/schema tests verify orchestration and graph contracts. GPU smoke reports end-to-end time and workflow SHA256; it does not measure per-stage time, peak VRAM or perceptual quality. Windows/4090 quality and speed comparisons of the new core components remain a separate GPU acceptance run.
+
+Upstream contracts: [H3 windows](https://github.com/Comfy-Org/ComfyUI/pull/17425), [native upscale](https://github.com/Comfy-Org/ComfyUI/pull/17412), [Sol decoder](https://github.com/Comfy-Org/ComfyUI/pull/17411), [VAE compute dtype](https://github.com/Comfy-Org/ComfyUI/pull/17450), [FastH3 V2 training scope](https://huggingface.co/FastVideo/FastVideo-FastH3-8-Step-V2).
 
 ## License
 

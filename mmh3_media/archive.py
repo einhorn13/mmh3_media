@@ -17,7 +17,7 @@ from typing import Any
 
 from .core import MMH3Media
 from .errors import MMH3FormatError, MMH3IntegrityError, MMH3ResourceError
-from .schema import validate_archive_manifest, validate_verify_mode
+from .schema import validate_manifest, validate_verify_mode
 from .validation import require_valid_manifest
 from .serializers import (
     canonical_v03_archive_path,
@@ -54,7 +54,7 @@ def _read_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
         manifest = json.loads(raw.decode("utf-8"))
     except (OSError, EOFError, NotImplementedError, zipfile.BadZipFile, zlib.error, ValueError) as e:
         raise MMH3FormatError("packet.json is not valid UTF-8 JSON") from e
-    validate_archive_manifest(manifest)
+    validate_manifest(manifest)
     return manifest
 
 
@@ -621,7 +621,7 @@ def save_archive(packet: MMH3Media, path: str | os.PathLike) -> tuple[MMH3Media,
 
             manifest["updated_at"] = utc_now_iso()
             require_valid_manifest(manifest)
-            validate_archive_manifest(manifest)
+            validate_manifest(manifest)
             packet_bytes = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=False).encode("utf-8")
             if len(packet_bytes) > MAX_PACKET_JSON:
                 raise MMH3FormatError("packet.json exceeds the 16 MiB safety limit")

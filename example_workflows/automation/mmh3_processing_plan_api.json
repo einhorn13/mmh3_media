@@ -1,0 +1,46 @@
+{
+  "Load": {
+    "class_type": "MMH3Load",
+    "inputs": {
+      "file": "(none)",
+      "verify": "on_access",
+      "path_override": ""
+    }
+  },
+  "Engine": {
+    "class_type": "MMH3H3Engine",
+    "inputs": {
+      "checkpoint": "Auto",
+      "clip_name": "Auto",
+      "video_vae_name": "Auto",
+      "audio_vae_name": "Auto",
+      "profile": "Auto",
+      "mode": "auto",
+      "lora_entries_json": "[]",
+      "lora_catalog": "None",
+      "speed": "Off",
+      "decoder_vae_name": "Same as encoder",
+      "vae_compute_dtype": "default",
+      "context_windows": "Off"
+    }
+  },
+  "Plan": {
+    "class_type": "MMH3ProcessingPlan",
+    "inputs": {
+      "method": "tiles",
+      "scale": 1.5,
+      "tile_width": 640,
+      "tile_height": 384,
+      "overlap": 64,
+      "tone_match": false,
+      "packet": [
+        "Load",
+        0
+      ],
+      "engine": [
+        "Engine",
+        0
+      ]
+    }
+  }
+}

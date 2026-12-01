@@ -20,7 +20,9 @@ from .automation_lipsync import (
     validate_lipsync_chunk_proof,
     validate_audio_sync_source,
 )
-from .node_support import _json_object, CATEGORY, MMH3, MMH3ResourceError, _packet, inspect_packet, io
+from .node_support import _json_object, CATEGORY, MMH3, _packet, io
+from .errors import MMH3ResourceError
+from .inspection import inspect_packet
 
 
 class MMH3LongVideoChunkPlan(io.ComfyNode):
@@ -165,7 +167,7 @@ class MMH3LongVideoAudioSyncSettings(io.ComfyNode):
                 io.Combo.Input("mode", options=list(AUDIO_SYNC_MODES), default="lipsync"),
                 io.Combo.Input("source_mode", options=["auto", "video_reference", "image_reference"], default="auto", optional=True),
                 io.Boolean.Input("require_candidate_review", default=True, optional=True,
-                                 tooltip="Require review before committing a take. Enabled for new UI nodes; legacy API prompts omitting this optional field retain direct-commit behavior."),
+                                 tooltip="Require review before committing a take. Explicitly switch off for automatic commits."),
                 io.Combo.Input("audio_output_mode", options=list(AUDIO_OUTPUT_MODES), default="master_only", optional=True),
                 io.Float.Input("master_gain_db", default=0.0, min=-120.0, max=24.0, step=0.5, advanced=True, optional=True),
                 io.Float.Input("generated_gain_db", default=-18.0, min=-120.0, max=24.0, step=0.5, advanced=True, optional=True),
@@ -176,7 +178,7 @@ class MMH3LongVideoAudioSyncSettings(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, packet, chunk_plan_json: str, mode: str, tracks_json: str, source_mode: str = "auto", require_candidate_review: bool = False, audio_output_mode: str = "master_only", master_gain_db: float = 0.0, generated_gain_db: float = -18.0, peak_limit: bool = True) -> io.NodeOutput:
+    def execute(cls, packet, chunk_plan_json: str, mode: str, tracks_json: str, source_mode: str = "auto", require_candidate_review: bool = True, audio_output_mode: str = "master_only", master_gain_db: float = 0.0, generated_gain_db: float = -18.0, peak_limit: bool = True) -> io.NodeOutput:
         value = _packet(packet)
         info = inspect_packet(value)
         chunk_plan = _json_object(chunk_plan_json, "chunk_plan_json")
@@ -238,7 +240,7 @@ class MMH3H3AudioSyncProof(io.ComfyNode):
         settings = _json_object(settings_json, "settings_json")
         job = _json_object(job_json, "job_json")
         proof = build_h3_audio_sync_chunk_proof(settings, job)
-        process_info = {"audio_sync": proof, "lipsync": proof}
+        process_info = {"audio_sync": proof}
         validate_lipsync_chunk_proof(settings, job, process_info)
         return io.NodeOutput(
             json.dumps(process_info, ensure_ascii=False, indent=2),

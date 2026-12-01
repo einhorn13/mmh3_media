@@ -255,16 +255,10 @@ def parse_native_h3_contract(node_id: str, info: Mapping[str, Any]) -> NativeH3C
         raise MMH3ResourceError(f"Native H3 node {node_id} is missing required inputs: {', '.join(missing)}")
 
     if node_id == REFERENCE_TO_VIDEO_NODE_ID:
-        # Current ComfyUI permits text-encoder-only references by making the
-        # video/audio VAEs optional. Older H3 releases exposed both as required.
-        # MMH3 supplies them when materializing Ref2VA, so accept either schema
-        # placement while still failing closed if an input disappears or changes
-        # type.
         for name in ("vae", "audio_vae"):
-            input_map = required if name in required else optional
-            if name not in input_map:
-                raise MMH3ResourceError(f"Native H3 node {node_id} is missing input: {name}")
-            actual_type = _input_type(input_map[name])
+            if name in required or name not in optional:
+                raise MMH3ResourceError(f"Native H3 node {node_id} must expose {name} as an optional input; update ComfyUI")
+            actual_type = _input_type(optional[name])
             if actual_type != "VAE":
                 raise MMH3ResourceError(
                     f"Native H3 node {node_id} input {name!r} changed type: expected VAE, got {actual_type!r}"

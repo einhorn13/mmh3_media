@@ -2,15 +2,16 @@
 
 Selectors look like ``input::folder/name.mmh3``. Directory listings are cached per
 root and revalidated by the mtimes of every directory seen during the last walk, so
-an unchanged tree is re-listed with one ``stat`` per directory instead of a full
-recursive scan. Adding, removing or renaming a file changes its directory's mtime and
-triggers a fresh walk. ``folder_paths`` is imported lazily so this module (and its
+older directories can be checked with one ``stat``. For directories scanned within
+the filesystem timestamp resolution, entry names also distinguish rapid changes.
+``folder_paths`` is imported lazily so this module (and its
 tests) work without a running ComfyUI.
 """
 from __future__ import annotations
 
 import os
 import threading
+import time
 from pathlib import Path
 
 from .errors import MMH3ResourceError
@@ -20,8 +21,10 @@ NONE_OPTION = "(none)"
 MMH3_SUFFIXES = frozenset({".mmh3"})
 BATCH_MEDIA_SUFFIXES = frozenset({".mmh3", ".mp4", ".mov", ".mkv", ".webm", ".avi"})
 
-# (root, suffixes) -> (directory mtimes seen by the walk, sorted relative POSIX paths)
-_listing_cache: dict[tuple[str, frozenset[str]], tuple[dict[str, int], tuple[str, ...]]] = {}
+# Some volumes only distinguish writes two seconds apart.
+_TIMESTAMP_RESOLUTION_NS = 2_000_000_000
+_DirectoryStamps = dict[str, tuple[int, frozenset[tuple[str, bool]] | None]]
+_listing_cache: dict[tuple[str, frozenset[str]], tuple[_DirectoryStamps, tuple[str, ...]]] = {}
 _listing_lock = threading.Lock()
 
 
@@ -34,35 +37,44 @@ def comfy_roots() -> dict[str, Path]:
     }
 
 
-def _walk(base: Path, suffixes: frozenset[str]) -> tuple[dict[str, int], tuple[str, ...]]:
-    mtimes: dict[str, int] = {}
+def _walk(base: Path, suffixes: frozenset[str]) -> tuple[_DirectoryStamps, tuple[str, ...]]:
+    stamps: _DirectoryStamps = {}
+    recent = time.time_ns() - _TIMESTAMP_RESOLUTION_NS
     files: list[str] = []
 
     def on_error(_error: OSError) -> None:
         # An unreadable subdirectory is skipped, like the previous rglob scan.
         return None
 
-    for directory, _dirs, names in os.walk(base, onerror=on_error):
+    for directory, dirs, names in os.walk(base, onerror=on_error):
         try:
-            mtimes[directory] = os.stat(directory).st_mtime_ns
+            mtime = os.stat(directory).st_mtime_ns
         except OSError:
             continue
+        entries = None
+        if mtime >= recent:
+            entries = frozenset((n, True) for n in dirs) | frozenset((n, False) for n in names)
+        stamps[directory] = (mtime, entries)
         for name in names:
             if os.path.splitext(name)[1].casefold() in suffixes:
                 path = Path(directory, name)
                 if path.is_file():
                     files.append(path.relative_to(base).as_posix())
-    return mtimes, tuple(files)
+    return stamps, tuple(files)
 
 
-def _unchanged(mtimes: dict[str, int]) -> bool:
-    for directory, mtime in mtimes.items():
+def _unchanged(stamps: _DirectoryStamps) -> bool:
+    for directory, (mtime, entries) in stamps.items():
         try:
             if os.stat(directory).st_mtime_ns != mtime:
                 return False
+            if entries is not None:
+                with os.scandir(directory) as scan:
+                    if frozenset((entry.name, entry.is_dir()) for entry in scan) != entries:
+                        return False
         except OSError:
             return False
-    return True
+    return bool(stamps)
 
 
 def list_relative_files(root: str | os.PathLike, suffixes: frozenset[str]) -> tuple[str, ...]:
@@ -75,9 +87,9 @@ def list_relative_files(root: str | os.PathLike, suffixes: frozenset[str]) -> tu
         cached = _listing_cache.get(key)
     if cached is not None and _unchanged(cached[0]):
         return cached[1]
-    mtimes, files = _walk(base, suffixes)
+    stamps, files = _walk(base, suffixes)
     with _listing_lock:
-        _listing_cache[key] = (mtimes, files)
+        _listing_cache[key] = (stamps, files)
     return files
 
 

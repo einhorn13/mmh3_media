@@ -17,10 +17,8 @@ def apply_video_reference_settings(packet, mode="keep", start_seconds=-1.0, vide
         from .media_metadata import describe_media_payload
         from .resource_model import descriptor_from_media_metadata
         from .h3_resource_semantics import make_reference_contract
-        from .reference_management import append_reference_order
-        packet, order = append_reference_order(packet, "video")
         extensions = {"minimax_h3": {"reference": make_reference_contract(kind="video")}}
-        packet, _ = packet.put_with_id(video, kind="video", role="reference", order=order, mode="add",
+        packet, _ = packet.put_with_id(video, kind="video", role="reference",
             descriptor=descriptor_from_media_metadata("video", describe_media_payload(video, "video")),
             extensions=extensions)
     for resource in packet.resources():

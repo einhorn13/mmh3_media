@@ -47,6 +47,9 @@ def summary(ledger):
     rows = []
     for entry in ledger["jobs"]:
         rows.append(f"{entry['job_id']}: {entry['state']} · takes={len(entry.get('candidates', []))}")
+    handoff = ledger['studio'].get('handoff')
+    if handoff:
+        rows.append('handoff: ' + handoff['state'] + (' - ' + handoff['error'] if handoff.get('error') else ''))
     return f"{ledger['status']}\n" + "\n".join(rows)
 
 
@@ -82,6 +85,12 @@ def acquire(directory, ledger, output_root, prompt_id):
 
 
 def recover(directory, ledger, output_root, running_prompt_ids, failed_prompt_ids):
+    handoff = ledger['studio'].get('handoff')
+    if handoff and handoff.get('state') in {'pending', 'queued', 'failed'}:
+        if handoff['prompt_id'] in running_prompt_ids:
+            raise MMH3ResourceError('Studio handoff is still queued/running')
+        handoff['state'] = 'recovered'
+        store(directory, ledger)
     submission = ledger["studio"].get("submission")
     if not submission or not any(j["state"] == "running" for j in ledger["jobs"]):
         return ledger

@@ -19,16 +19,12 @@ def validate_role_kind(role: str, kind: str) -> None:
         raise MMH3ResourceError(f"Unsupported v0.3 resource kind {kind!r}")
 
 
-def validate_manifest(manifest: Any, *, allow_unknown_kinds: bool = False) -> None:
-    validate_schema2_manifest(manifest, allow_unknown_kinds=allow_unknown_kinds)
-
-
 def validate_verify_mode(mode: str) -> None:
     if mode not in VERIFY_MODES:
         raise MMH3FormatError(f"verify must be one of {VERIFY_MODES}, got {mode!r}")
 
 
-def validate_schema2_manifest(manifest: Any, *, allow_unknown_kinds: bool = False) -> None:
+def validate_manifest(manifest: Any, *, allow_unknown_kinds: bool = False) -> None:
     """Validate the canonical MMH3 v0.3 / schema-2 manifest contract."""
     from .resource_model import CORE_RESOURCE_KINDS, validate_resource_descriptor
 
@@ -113,8 +109,3 @@ def validate_schema2_manifest(manifest: Any, *, allow_unknown_kinds: bool = Fals
             raise MMH3FormatError(
                 f"Primary {kind!r} must reference kind {kind!r}, got {target.get('kind')!r}"
             )
-
-
-def validate_archive_manifest(manifest: Any) -> None:
-    """Validate the only v0.3 archive target: schema 2."""
-    validate_schema2_manifest(manifest, allow_unknown_kinds=False)

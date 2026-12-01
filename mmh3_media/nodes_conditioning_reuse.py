@@ -31,6 +31,8 @@ class MMH3H3ReuseConditioning(io.ComfyNode):
         graph = GraphBuilder()
         expansion = build_h3_expansion(packet, resolved, clip=clip, video_vae=video_vae, audio_vae=audio_vae,
             contract=contract, graph_builder_factory=lambda: graph, **sizing)
+        if not key:
+            return io.NodeOutput(expansion.positive, expansion.latent, expand=expansion.graph)
         stored = graph.node("MMH3H3RememberConditioning", key=key,
                             positive=expansion.positive, latent=expansion.latent)
         return io.NodeOutput(stored.out(0), stored.out(1), expand=graph.finalize())

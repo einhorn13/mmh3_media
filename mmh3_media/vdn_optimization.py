@@ -43,6 +43,9 @@ VDN_RUNTIME_REQUIRED_INPUTS = {
 def _warn_vdn(message: str) -> None:
     """Emit a visible warning for an experimental but technically runnable VDN setup."""
     warnings.warn(f"MMH3 VDN warning: {message}", RuntimeWarning, stacklevel=3)
+    from .validation_policy import ValidationIssue, Severity, enforce
+    # Off-training VDN sampling is user-owned in both policies; surface it as a toast/log.
+    enforce((ValidationIssue(Severity.WARNING, "vdn_off_training", message, "vdn_h3"),))
 
 
 def _vdn_model_roots() -> tuple[Path, ...]:
@@ -142,7 +145,7 @@ def resolve_vdn_checkpoint(
     settings: "VDNOptimizationSettings",
     available: Sequence[str],
 ) -> str:
-    """Resolve ``auto`` (and the legacy hard-coded DMD default) safely.
+    """Resolve ``auto`` against the checkpoints supported by ApplyVDNH3.
 
     Auto never picks a stage from the wrong trained trajectory.  Unknown custom
     stage names remain selectable explicitly but are not guessed by auto.
@@ -154,8 +157,7 @@ def resolve_vdn_checkpoint(
     if requested and requested != VDN_AUTO_CHECKPOINT and requested in choices:
         return requested
 
-    legacy_dmd_default = requested == "stage-dmd-step-250" and settings.apply_turbo_adapter
-    if requested not in {"", VDN_AUTO_CHECKPOINT} and not legacy_dmd_default:
+    if requested not in {"", VDN_AUTO_CHECKPOINT}:
         raise MMH3ResourceError(
             f"Installed ApplyVDNH3 does not support vdn_checkpoint={requested!r}; "
             f"available: {list(choices)!r}"

@@ -4,7 +4,8 @@ import json
 import math
 
 from .generation_settings import auto_source_geometry, build_generation_settings
-from .node_support import CATEGORY, MMH3, _packet, inspect_packet, io
+from .node_support import CATEGORY, MMH3, _packet, io
+from .inspection import inspect_packet
 from .reference_sizing import (
     DEFAULT_REFERENCE_SHORT_EDGE,
     MAX_REFERENCE_SHORT_EDGE,

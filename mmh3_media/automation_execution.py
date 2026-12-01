@@ -11,6 +11,7 @@ from typing import Any, Mapping
 
 from .errors import MMH3Error, MMH3ResourceError
 from .util import deep_copy_json
+from .runner_index import register_checkpoint
 
 
 EXECUTION_CONTRACT = "mmh3_resumable_execution_v1"
@@ -82,11 +83,25 @@ def create_execution_ledger(
     }
 
 
+def lease_timestamp(value: Any) -> datetime:
+    try:
+        result = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else None
+    except ValueError:
+        result = None
+    if result is None or result.tzinfo is None:
+        raise MMH3ResourceError("Running job requires a timestamp with a UTC offset for each lease boundary")
+    return result
+
+
 def _validate_ledger(ledger: Mapping[str, Any]) -> None:
     if ledger.get("contract") != EXECUTION_CONTRACT:
         raise MMH3ResourceError("Unsupported execution ledger contract")
-    if "error_policy" in ledger and not isinstance(ledger.get("error_policy"), str):
-        raise MMH3ResourceError("Execution ledger error_policy must be a string")
+    if "workflow_template_sha256" in ledger:
+        template_hash = ledger["workflow_template_sha256"]
+        if not isinstance(template_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", template_hash):
+            raise MMH3ResourceError("Execution ledger workflow template fingerprint is malformed")
+    if ledger.get("error_policy") not in ("", "stop_on_error", "continue_on_error"):
+        raise MMH3ResourceError("Execution ledger is missing a valid error_policy")
     plan = ledger.get("plan")
     jobs = ledger.get("jobs")
     if not isinstance(plan, Mapping) or not isinstance(jobs, list):
@@ -122,9 +137,11 @@ def _validate_ledger(ledger: Mapping[str, Any]) -> None:
             raise MMH3ResourceError("Malformed execution queue submission")
         if job["state"] == "running" and (not isinstance(lease, str) or not lease):
             raise MMH3ResourceError("Running execution job is missing its lease")
+        if job["state"] == "running" and lease_timestamp(job.get("lease_expires_at")) <= lease_timestamp(job.get("lease_acquired_at")):
+            raise MMH3ResourceError("Running job lease must expire after acquisition")
         if job["state"] != "running" and lease is not None:
             raise MMH3ResourceError("Only a running execution job may retain a lease")
-        candidates = job.get("candidates", [])
+        candidates = job.get("candidates")
         if not isinstance(candidates, list):
             raise MMH3ResourceError("Execution ledger candidates must be an array")
         candidate_ids: set[str] = set()
@@ -134,7 +151,7 @@ def _validate_ledger(ledger: Mapping[str, Any]) -> None:
             candidate_id = str(candidate.get("candidate_id") or "")
             if not candidate_id or candidate_id in candidate_ids:
                 raise MMH3ResourceError("Execution ledger candidate IDs must be present and unique per job")
-            if candidate.get("job_id") not in (None, job_id):
+            if candidate.get("job_id") != job_id:
                 raise MMH3ResourceError("Execution candidate belongs to another job")
             candidate_ids.add(candidate_id)
         selected = job.get("selected_candidate_id")
@@ -675,7 +692,7 @@ def _sha256_file(path: Path) -> str:
     return hasher.hexdigest()
 
 
-def save_execution_ledger(ledger: Mapping[str, Any], path: str | Path) -> Path:
+def save_execution_ledger(ledger: Mapping[str, Any], path: str | Path, *, output_root=None) -> Path:
     _validate_ledger(ledger)
     target = Path(path).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -689,6 +706,7 @@ def save_execution_ledger(ledger: Mapping[str, Any], path: str | Path) -> Path:
         os.replace(temporary_name, target)
     finally:
         Path(temporary_name).unlink(missing_ok=True)
+    register_checkpoint(target, output_root)
     return target
 
 

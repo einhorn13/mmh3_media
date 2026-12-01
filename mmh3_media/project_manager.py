@@ -19,7 +19,7 @@ from .project_actions import (
 )
 from .project_review import build_project_review_state
 from .project_index import load_project_archive, save_project_index
-from .segment_plan import prepare_segment
+from .segment_plan import _ledger_digest, prepare_segment
 from .util import deep_copy_json, json_dumps_canonical, sha256_file
 
 
@@ -167,8 +167,83 @@ class ProjectManager:
             plan = candidate.manifest["extensions"]["mmh3_media"]["segment_plan"]
             records.append({"id": digest, "name": source.stem, "status": "review", "selected": False,
                 "ledger_sha256": plan["ledger_sha256"], "target_segment_id": plan["target_segment_id"],
-                "action": plan["action"], "prompt": plan["prompt"], "seed": plan["seed"]})
+                "action": plan["action"], "prompt": plan["prompt"], "seed": plan["seed"],
+                **({"repair_id": plan["repair_id"]} if plan.get("repair_id") else {})})
         return self._edit(project_id, expected, edit)
+
+    def _repair_source(self, project_id, candidate_id, segment_id):
+        from .project_timeline import segment_media_path
+        current = load_project_archive(self.current(project_id), verify="manifest")
+        ns = current.manifest["extensions"]["mmh3_media"]
+        chain = ns["chain"]
+        if candidate_id:
+            record = next((r for r in self._records(current) if r["id"] == candidate_id), None)
+            if not record or record["status"] == "trashed":
+                raise MMH3ResourceError("This take is no longer available")
+            path = self.candidate(project_id, candidate_id)
+            segment_id = record.get("accepted_segment_id") if record["status"] == "accepted" else None
+            if not segment_id and record["ledger_sha256"] != _ledger_digest(chain):
+                raise MMH3ResourceError("This draft belongs to an older chain. Choose a current take.")
+        else:
+            segment_id = segment_id or chain["head_segment_id"]
+            path = segment_media_path(self, project_id, segment_id)
+        source = load_archive(path, verify="manifest")
+        plan = source.manifest["extensions"]["mmh3_media"].get("segment_plan")
+        if not plan:
+            raise MMH3ResourceError("This take has no interactive segment plan")
+        plan = dict(plan)
+        if segment_id:
+            target = next((s for s in chain["segments"] if s["segment_id"] == segment_id and s["status"] == "active"), None)
+            if not target or (candidate_id and record.get("accepted_revision") != target["revision"]):
+                raise MMH3ResourceError("Select an active revision to repair")
+            plan.update(action="reroll", target_segment_id=segment_id, parent_segment_id=target["parent_segment_id"])
+        return current, source, path, plan
+
+    def repair_preview(self, project_id, expected, body):
+        from .h3_contract import h3_latent_contract_from_resource
+        from .segment_repair import effective_interval, FPS
+        current, source, path, _ = self._repair_source(project_id, body.get("candidate_id"), body.get("segment_id"))
+        _require_digest(build_project_review_state(current).state_digest, expected)
+        latent = source.get_primary("latent")
+        if not latent:
+            raise MMH3ResourceError("Interval repair requires a saved H3 latent")
+        timeline = h3_latent_contract_from_resource(latent)["timeline"]
+        frames = timeline["frames"]
+        first, last = body.get("first"), body.get("last")
+        if not frames or timeline["fps"] != FPS or frames != body.get("display_frames"):
+            raise MMH3ResourceError("The preview and saved H3 latent have different frame timelines")
+        if type(first) is not int or type(last) is not int or not 0 <= first < last <= frames:
+            raise MMH3ResourceError("Mark the start and end inside the selected take")
+        begin, end, _ = effective_interval(frames, first, last)
+        chain = current.manifest["extensions"]["mmh3_media"]["chain"]
+        binding = {"project_id": project_id, "candidate_id": body.get("candidate_id", ""),
+                   "segment_id": body.get("segment_id", ""), "chain_sha256": _ledger_digest(chain),
+                   "repair_id": uuid.uuid4().hex}
+        import json
+        seed = uuid.uuid4().int % (2**32)
+        edit = {"packet": ["1", 0], "engine": '{"profile":"Standard - 20 steps"}',
+                "mode": "Repair interval", "mode.start_seconds": first / FPS, "mode.end_seconds": last / FPS,
+                "mode.keep_audio": body.get("keep_audio", True), "mode.project_binding": json.dumps(binding),
+                "prompt": str(body.get("prompt") or ""), "seed": seed, "options": "Default"}
+        graph = {"1": {"class_type": "MMH3Load", "inputs": {"file": self.selector(path), "verify": "on_access", "path_override": ""}},
+                 "2": {"class_type": "MMH3H3Edit", "inputs": edit},
+                 "3": {"class_type": "MMH3F01Save", "inputs": {"packet": ["2", 0], "video": ["2", 1],
+                       "filename_prefix": f"MMH3/Repair/{project_id}/{seed}", "save_video": True, "save_archive": True,
+                       "options": "Auto", "review_project": project_id}}}
+        return {"first": begin, "last": end, "fps": FPS, "prompt": graph, "repair_id": binding["repair_id"]}
+
+    def bind_repair_draft(self, source, binding, prompt, seed):
+        current, saved, _, plan = self._repair_source(binding["project_id"], binding.get("candidate_id"), binding.get("segment_id"))
+        chain = current.manifest["extensions"]["mmh3_media"]["chain"]
+        _require_digest(_ledger_digest(chain), binding["chain_sha256"])
+        if saved.manifest != source.manifest:
+            raise MMH3ResourceError("The selected take changed. Preview the interval again.")
+        plan.update(state="draft", operation="segment_repair", prompt=prompt, seed=seed, repair_id=binding["repair_id"], ledger_sha256=_ledger_digest(chain),
+                    source_process_sha256=_ledger_digest(source.manifest["extensions"]["mmh3_media"].get("last_process")))
+        plan.pop("filename_prefix", None)
+        return (source.edit_metadata(prompt=prompt, seed=seed)
+                .set_extension_value("mmh3_media", "chain", chain)
+                .set_extension_value("mmh3_media", "segment_plan", plan))
 
     def choose(self, project_id, candidate_id, expected, action):
         if self.candidate(project_id, candidate_id).parent.name == "trash":

@@ -141,7 +141,7 @@ def build_project_review_state(
     """Project existing state without inventing a common job/segment identity.
 
     ``segments`` is authoritative chain history; ``jobs`` retains all execution
-    states, including unbound candidates and legacy direct-completion artifacts.
+    states, including unbound candidates and direct-completion artifacts.
     A candidate is chain-accepted only when execution selected it AND its explicit
     binding matches the active chain revision/fingerprint. Bindings to superseded
     revisions remain visible but cannot become accepted. Missing preview, creation

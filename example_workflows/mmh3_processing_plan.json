@@ -1,0 +1,359 @@
+{
+  "groups": [
+    {
+      "id": 1,
+      "title": "01 · SOURCE & ENGINE",
+      "bounding": [
+        35,
+        40,
+        880,
+        570
+      ],
+      "color": "#34546a",
+      "font_size": 22,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "02 · PLAN · connect plan_json to H3 Refine",
+      "bounding": [
+        925,
+        40,
+        550,
+        790
+      ],
+      "color": "#4b6067",
+      "font_size": 22,
+      "flags": {}
+    }
+  ],
+  "nodes": [
+    {
+      "title": "1 · Load source .mmh3",
+      "pos": [
+        60,
+        90
+      ],
+      "size": [
+        380,
+        490
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3Load"
+      },
+      "order": 0,
+      "id": 1,
+      "type": "MMH3Load",
+      "inputs": [
+        {
+          "name": "file",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "file"
+          }
+        },
+        {
+          "name": "verify",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "verify"
+          }
+        },
+        {
+          "name": "path_override",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "path_override"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "widgets_values": [
+        "(none)",
+        "on_access",
+        ""
+      ]
+    },
+    {
+      "title": "2 · Optional engine · same as Refine",
+      "pos": [
+        500,
+        90
+      ],
+      "size": [
+        390,
+        450
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3H3Engine"
+      },
+      "order": 1,
+      "id": 2,
+      "type": "MMH3H3Engine",
+      "inputs": [
+        {
+          "name": "checkpoint",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "checkpoint"
+          }
+        },
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        },
+        {
+          "name": "video_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "video_vae_name"
+          }
+        },
+        {
+          "name": "audio_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio_vae_name"
+          }
+        },
+        {
+          "name": "profile",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "profile"
+          }
+        },
+        {
+          "name": "mode",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "mode"
+          }
+        },
+        {
+          "name": "lora_entries_json",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "lora_entries_json"
+          }
+        },
+        {
+          "name": "lora_catalog",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "lora_catalog"
+          }
+        },
+        {
+          "name": "speed",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "speed"
+          }
+        },
+        {
+          "name": "decoder_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "decoder_vae_name"
+          }
+        },
+        {
+          "name": "vae_compute_dtype",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_compute_dtype"
+          }
+        },
+        {
+          "name": "context_windows",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "context_windows"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "engine",
+          "type": "STRING",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "widgets_values": [
+        "Auto",
+        "Auto",
+        "Auto",
+        "Auto",
+        "Auto",
+        "auto",
+        "[]",
+        "None",
+        "Off",
+        "Same as encoder",
+        "default",
+        "Off"
+      ]
+    },
+    {
+      "title": "3 · Preview only · no sampling",
+      "pos": [
+        950,
+        90
+      ],
+      "size": [
+        500,
+        690
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3ProcessingPlan"
+      },
+      "order": 2,
+      "id": 3,
+      "type": "MMH3ProcessingPlan",
+      "inputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "link": 1
+        },
+        {
+          "name": "method",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "method"
+          }
+        },
+        {
+          "name": "scale",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "scale"
+          }
+        },
+        {
+          "name": "tile_width",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "tile_width"
+          }
+        },
+        {
+          "name": "tile_height",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "tile_height"
+          }
+        },
+        {
+          "name": "overlap",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "overlap"
+          }
+        },
+        {
+          "name": "tone_match",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "tone_match"
+          }
+        },
+        {
+          "name": "engine",
+          "type": "STRING",
+          "link": 2
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": []
+        },
+        {
+          "name": "plan_json",
+          "type": "STRING",
+          "links": []
+        },
+        {
+          "name": "summary",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "tiles",
+        1.5,
+        640,
+        384,
+        64,
+        false
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      3,
+      0,
+      "MMH3_MEDIA"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      7,
+      "STRING"
+    ]
+  ],
+  "last_node_id": 3,
+  "last_link_id": 2,
+  "version": 0.4,
+  "definitions": {
+    "subgraphs": []
+  }
+}

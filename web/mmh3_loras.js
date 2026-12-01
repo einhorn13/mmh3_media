@@ -3,7 +3,7 @@ import { app } from "/scripts/app.js";
 const NODES = new Set(["MMH3H3TurboLoRAs", "MMH3H3Engine"]);
 let comboId = 0;
 
-function searchableLoRA(names, selected, label, commit) {
+function searchableLoRA(getNames, selected, label, commit) {
     const host = document.createElement("div");
     host.style.cssText = "min-width:0;display:flex;flex-direction:column;gap:4px";
     const input = document.createElement("input");
@@ -43,7 +43,7 @@ function searchableLoRA(names, selected, label, commit) {
         });
     };
     const filter = (query) => {
-        const found = names.filter(name => name.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+        const found = getNames().filter(name => name.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
         matches = found.slice(0, 100);
         active = -1;
         input.removeAttribute("aria-activedescendant");
@@ -175,7 +175,8 @@ app.registerExtension({
             if (["H3 Turbo LoRAs", "Turbo LoRAs", "MMH3H3TurboLoRAs"].includes(node.title)) node.title = "Load LoRAs";
             for (const w of [state, catalog]) {
                 if (!w) continue;
-                w.type = "converted-widget";
+                // ComfyUI refreshes only combo widgets when Refresh (R) is used.
+                if (w === state) w.type = "converted-widget";
                 w.computeSize = () => [0, 0];
                 w.draw = () => {};
                 w.hidden = true;
@@ -189,12 +190,15 @@ app.registerExtension({
             let entries;
             try { entries = read(); }
             catch (error) { status.textContent = error.message; return; }
-            let options = catalog?.options?.values ?? ["None"];
-            if (typeof options === "function") options = options();
             entries.forEach((entry, index) => {
                 const row = document.createElement("div");
                 Object.assign(row.style, { display: "grid", gridTemplateColumns: "minmax(0, 1fr) 70px 28px", gap: "5px" });
-                const file = searchableLoRA([...new Set([...options, entry.name])], entry.name,
+                const file = searchableLoRA(() => {
+                    // Read the current catalog even for rows created before Refresh.
+                    let options = catalog?.options?.values ?? ["None"];
+                    if (typeof options === "function") options = options();
+                    return [...new Set([...options, entry.name])];
+                }, entry.name,
                     `LoRA ${index + 1}`, name => edit(items => { items[index].name = name; }));
                 const strength = document.createElement("input");
                 strength.type = "number";

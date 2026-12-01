@@ -2,32 +2,29 @@ from __future__ import annotations
 
 from typing import Any
 
-from .node_support import (
-    CATEGORY,
-    MMH3,
-    MMH3ResourceError,
+import json
+import torch
+from .node_support import CATEGORY, MMH3, _packet, _parse_object, folder_paths, io
+from .errors import MMH3ResourceError
+from .h3 import concat_h3_av_latent, h3_expected_audio_t, nested_parts, validate_h3_av_latent
+from .h3_tile_refine import run_native_h3_tile_refine
+from .upscale_execution import UPSCALE_EXECUTION_SETTINGS_CONTRACT
+from .latent_upscale import (
+    UPSCALE_GEOMETRY_MODES,
+    build_latent_upscale_process_report,
+    prepare_packet_latent_upscale,
+)
+from .latent_upscale_refine import (
+    build_latent_stitch_upscale_target,
+    build_latent_upscale_refine_sampling,
+    build_latent_upscale_refine_target,
+)
+from .spatial_tiles import (
     TILE_BLEND_MODES,
     TILE_CONTEXT_SOURCES,
     TILE_OVERLAP_MODES,
     TILE_TRAVERSALS,
-    UPSCALE_GEOMETRY_MODES,
-    _packet,
-    _parse_object,
-    build_latent_stitch_upscale_target,
-    build_latent_upscale_process_report,
-    build_latent_upscale_refine_sampling,
-    build_latent_upscale_refine_target,
-    concat_h3_av_latent,
-    folder_paths,
-    h3_expected_audio_t,
-    io,
-    json,
-    nested_parts,
     plan_spatial_tiles,
-    prepare_packet_latent_upscale,
-    run_native_h3_tile_refine,
-    torch,
-    validate_h3_av_latent,
 )
 from .control_contract import get_control_configuration
 from .control_provider import (
@@ -43,9 +40,7 @@ from .h3_fun_model_patch import (
     load_current_h3_fun_patch,
 )
 from .control_tiles import (
-    apply_control_to_conditioning,
     build_tiled_control_process_info,
-    clone_guider_with_conditioning,
     crop_control_inputs_for_tile,
 )
 from .upscaler_adapter import UPSCALER_NODE, build_upscaler_inputs, resolve_upscaler_api
@@ -96,25 +91,12 @@ class MMH3H3LearnedUpscale(io.ComfyNode):
         import nodes
         from comfy_execution.graph_utils import GraphBuilder
 
-        backend = nodes.NODE_CLASS_MAPPINGS.get(UPSCALER_NODE)
-        if backend is None:
-            raise MMH3ResourceError("Install Minimax H3 Latent Upscaler (3D) to use F07")
-        api = resolve_upscaler_api(backend)
+        from .upscaler_adapter import select_upscaler_api, upscale_graph
+        api = select_upscaler_api(nodes.NODE_CLASS_MAPPINGS, device, precision)
         graph = GraphBuilder()
-        upscaler = graph.node(
-            UPSCALER_NODE,
-            **build_upscaler_inputs(
-                api,
-                latent=video_latent,
-                model_name=model_name,
-                target_width=target_width,
-                target_height=target_height,
-                align=align,
-                device=device,
-                precision=precision,
-                offload_after_upscale=offload_after_upscale,
-            ),
-        )
+        upscaler = upscale_graph(graph, api, latent=video_latent, model_name=model_name,
+            target_width=target_width, target_height=target_height, align=align,
+            device=device, precision=precision, offload_after_upscale=offload_after_upscale)
         return io.NodeOutput(upscaler.out(0), expand=graph.finalize())
 
 class MMH3H3LatentUpscalePrepare(io.ComfyNode):
@@ -293,13 +275,9 @@ class MMH3H3LatentUpscaleReport(io.ComfyNode):
                 io.String.Input("native_tile_adapter_json", default="", multiline=True, advanced=True),
                 io.String.Input("external_tile_report_json", default="", multiline=True, advanced=True),
                 io.String.Input("execution_profile_json", default="", multiline=True, advanced=True),
-                io.String.Input("upscaler_model", default="minimax_h3_latent_upscaler_3d_bf16.safetensors"),
-                io.Combo.Input("device", options=["cuda", "rocm", "cpu"], default="cuda"),
-                io.Combo.Input("precision", options=["fp32", "fp16", "bf16"], default="bf16"),
-                io.Combo.Input("sigma_profile", options=["3_steps", "4_steps", "5_steps", "fast_res2m_4step", "source_aware"], default="3_steps"),
-                io.String.Input("refine_sampling_json", default="", multiline=True, optional=True, advanced=True),
-                io.String.Input("preflight_json", default="", multiline=True, optional=True, advanced=True,
-                    tooltip="When connected, the checked settings replace the legacy upscaler model/device/precision widgets."),
+                io.String.Input("refine_sampling_json", force_input=True),
+                io.String.Input("execution_settings_json", force_input=True,
+                    tooltip="Connect the executed upscale preflight or the settings from the stitch-upscale graph."),
                 io.String.Input("audio_delivery_json", default="", multiline=True, optional=True, advanced=True),
             ],
             outputs=[
@@ -319,23 +297,27 @@ class MMH3H3LatentUpscaleReport(io.ComfyNode):
         tile_run_report_json: str,
         native_tile_adapter_json: str,
         external_tile_report_json: str,
-        upscaler_model: str,
-        device: str,
-        precision: str,
-        sigma_profile: str,
-        refine_sampling_json: str = "",
+        refine_sampling_json: str,
+        execution_settings_json: str,
         execution_profile_json: str = "",
-        preflight_json: str = "",
         audio_delivery_json: str = "",
     ) -> io.NodeOutput:
-        preflight = _parse_object(preflight_json, "preflight") if preflight_json.strip() else None
-        if preflight is not None:
-            if preflight.get("contract") != "mmh3_f07_preflight_v1" or preflight.get("ready") is not True:
+        execution = _parse_object(execution_settings_json, "upscale execution settings")
+        geometry = _parse_object(geometry_report_json, "geometry")
+        refine_sampling = _parse_object(refine_sampling_json, "refine sampling")
+        preflight = execution.get("contract") == "mmh3_f07_preflight_v1"
+        if preflight:
+            if execution.get("ready") is not True:
                 raise MMH3ResourceError("F07 report requires a successful preflight")
-            if preflight["geometry"] != _parse_object(geometry_report_json, "geometry"):
+            if execution.get("geometry") != geometry:
                 raise MMH3ResourceError("F07 report geometry disagrees with preflight")
-            settings = preflight["settings"]
-            upscaler_model, device, precision = settings["upscaler_model"], settings["device"], settings["precision"]
+            if not refine_sampling.get("refine") or refine_sampling["refine"] != execution.get("refine"):
+                raise MMH3ResourceError("F07 executed sampling recipe disagrees with preflight")
+        elif execution.get("contract") != UPSCALE_EXECUTION_SETTINGS_CONTRACT:
+            raise MMH3ResourceError("F07 report requires versioned upscale execution settings")
+        settings = execution.get("settings")
+        if not isinstance(settings, dict) or not {"upscaler_model", "device", "precision"} <= settings.keys():
+            raise MMH3ResourceError("Upscale execution settings must identify the model, device and precision")
         try:
             process_loras = json.loads(process_loras_json or "[]")
         except json.JSONDecodeError as exc:
@@ -363,21 +345,14 @@ class MMH3H3LatentUpscaleReport(io.ComfyNode):
             if str(execution_profile_json or "").strip()
             else None
         )
-        refine_sampling = (
-            _parse_object(refine_sampling_json, "refine_sampling_json")
-            if str(refine_sampling_json or "").strip()
-            else None
-        )
-        if preflight is not None and (refine_sampling is None or refine_sampling.get("refine") != preflight["refine"]):
-            raise MMH3ResourceError("F07 executed sampling recipe disagrees with preflight")
         report = build_latent_upscale_process_report(
-            _parse_object(geometry_report_json, "geometry_report_json"),
+            geometry,
             _parse_object(source_lora_report_json, "source_lora_report_json"),
             process_loras=process_loras,
-            upscaler_model=upscaler_model,
-            device=device,
-            precision=precision,
-            sigma_profile=sigma_profile,
+            upscaler_model=settings["upscaler_model"],
+            device=settings["device"],
+            precision=settings["precision"],
+            sigma_profile="source_aware",
             execution_profile=execution_profile,
             refine_sampling=refine_sampling,
             tile_plan=tile_plan,
@@ -386,11 +361,11 @@ class MMH3H3LatentUpscaleReport(io.ComfyNode):
             external_tile_report=external_tile_report,
         )
         info = report.to_dict()
-        if preflight is not None:
-            info["preflight"] = preflight
+        if preflight:
+            info["preflight"] = execution
         if audio_delivery_json.strip():
             info["audio_delivery"] = _parse_object(audio_delivery_json, "audio delivery")
-            if preflight is not None and info["audio_delivery"]["policy"] != settings["audio_policy"]:
+            if preflight and info["audio_delivery"].get("policy") != settings.get("audio_policy"):
                 raise MMH3ResourceError("F07 audio delivery disagrees with preflight")
         return io.NodeOutput(
             json.dumps(info, ensure_ascii=False, indent=2),
@@ -431,25 +406,19 @@ class MMH3H3NativeTileRefine(io.ComfyNode):
                 io.Combo.Input("blend_mode", options=list(TILE_BLEND_MODES), default="hard"),
                 io.Combo.Input("context_source", options=list(TILE_CONTEXT_SOURCES), default="composited"),
                 MMH3.Input("packet", optional=True),
-                io.Conditioning.Input("positive", optional=True),
                 io.Combo.Input(
                     "control_checkpoint",
                     options=["", *available_h3_fun_checkpoints(folder_paths)],
                     default="",
                     optional=True,
-                    tooltip="Current #15975 MODEL_PATCH checkpoint. Preferred over legacy control_net inputs.",
+                    tooltip="H3 Fun model patch checkpoint.",
                 ),
-                io.ControlNet.Input("control_net", optional=True),
                 io.Vae.Input("control_vae", optional=True),
-                io.String.Input(
-                    "control_preflight_info_json",
-                    default="{}",
-                    multiline=True,
-                    optional=True,
-                ),
                 io.Image.Input("control_video", optional=True),
                 io.Mask.Input("mask", optional=True),
                 io.Image.Input("source_video", optional=True),
+                io.Boolean.Input("tone_match", default=False, optional=True, advanced=True,
+                    tooltip="Match small RGB offsets to finished tile overlaps; one bounded correction across the clip."),
             ],
             outputs=[
                 io.Latent.Output("latent"),
@@ -482,14 +451,12 @@ class MMH3H3NativeTileRefine(io.ComfyNode):
         blend_mode: str,
         context_source: str,
         packet=None,
-        positive=None,
         control_checkpoint: str = "",
-        control_net=None,
         control_vae=None,
-        control_preflight_info_json: str = "{}",
         control_video=None,
         mask=None,
         source_video=None,
+        tone_match: bool = False,
     ) -> io.NodeOutput:
         if not isinstance(video, torch.Tensor) or video.ndim != 4:
             raise MMH3ResourceError("MMH3 native tile refine expects a [T,H,W,C] IMAGE tensor")
@@ -526,10 +493,11 @@ class MMH3H3NativeTileRefine(io.ComfyNode):
         current_control_patch = None
         prepared_control = (None, None, None)
         control_process_info: dict[str, Any] | None = None
-        supplied_control_inputs = any(
+        selected_checkpoint = str(control_checkpoint or "").strip()
+        supplied_control_inputs = bool(selected_checkpoint) or any(
             value is not None
-            for value in (positive, control_net, control_vae, control_video, mask, source_video)
-        ) or bool(str(control_checkpoint or "").strip()) or str(control_preflight_info_json or "{}").strip() not in ("", "{}")
+            for value in (control_vae, control_video, mask, source_video)
+        )
         if packet is None:
             if supplied_control_inputs:
                 raise MMH3ResourceError(
@@ -543,33 +511,19 @@ class MMH3H3NativeTileRefine(io.ComfyNode):
             if config.strength == 0.0:
                 control_process_info = build_control_pass_through_info(config)
             else:
-                current_control_patch = None
-                selected_checkpoint = str(control_checkpoint or "").strip()
-                if selected_checkpoint:
-                    current_control_patch = load_current_h3_fun_patch(
-                        folder_paths, selected_checkpoint, guider.model_patcher
+                if not selected_checkpoint:
+                    raise MMH3ResourceError("Select an H3 Fun model patch in control_checkpoint")
+                current_control_patch = load_current_h3_fun_patch(
+                    folder_paths, selected_checkpoint, guider.model_patcher
+                )
+                expected_quant = "bf16" if config.effective_algorithm.endswith("_bf16") else "int8_convrot"
+                if current_control_patch.quantization != expected_quant:
+                    raise MMH3ResourceError(
+                        f"Selected tile control algorithm requires {expected_quant}, but checkpoint runtime detected {current_control_patch.quantization}"
                     )
-                    expected_quant = (
-                        "bf16" if config.effective_algorithm.endswith("_bf16") else "int8_convrot"
-                    )
-                    if current_control_patch.quantization != expected_quant:
-                        raise MMH3ResourceError(
-                            f"Selected tile control algorithm requires {expected_quant}, but checkpoint runtime detected {current_control_patch.quantization}"
-                        )
-                    preflight_info = current_patch_preflight_info(
-                        config, current_control_patch, width=width, height=height, frames=frames
-                    )
-                else:
-                    # Backward-compatible #15860 path for old saved workflows. New examples use MODEL_PATCH.
-                    if positive is None or control_net is None:
-                        raise MMH3ResourceError(
-                            "Active tile-aware F16 control requires control_checkpoint for current MODEL_PATCH, "
-                            "or positive + control_net + preflight for the legacy #15860 path"
-                        )
-                    preflight_info = _parse_object(
-                        control_preflight_info_json,
-                        "control_preflight_info_json",
-                    )
+                preflight_info = current_patch_preflight_info(
+                    config, current_control_patch, width=width, height=height, frames=frames
+                )
                 control_plan = build_control_apply_plan(config, preflight_info)
                 prepared_control = prepare_control_inputs(
                     control_plan,
@@ -578,13 +532,11 @@ class MMH3H3NativeTileRefine(io.ComfyNode):
                     source_video=source_video,
                 )
                 control_process_info = build_tiled_control_process_info(control_plan, plan)
-                if current_control_patch is not None:
-                    control_process_info["backend"] = CURRENT_BACKEND
-                    control_process_info["checkpoint"] = current_control_patch.filename
+                control_process_info["backend"] = CURRENT_BACKEND
+                control_process_info["checkpoint"] = current_control_patch.filename
 
         import comfy.model_management  # type: ignore
         import comfy.sample  # type: ignore
-        import comfy.sampler_helpers  # type: ignore
         import comfy.utils  # type: ignore
         import latent_preview  # type: ignore
 
@@ -600,33 +552,19 @@ class MMH3H3NativeTileRefine(io.ComfyNode):
                     mask=prepared_control[1],
                     source_video=prepared_control[2],
                 )
-                if current_control_patch is not None:
-                    import copy
-                    tile_guider = copy.copy(guider)
-                    tile_guider.model_patcher = apply_current_h3_fun_patch(
-                        guider.model_patcher,
-                        current_control_patch,
-                        control_vae if control_vae is not None else video_vae,
-                        control_video=tile_inputs.control_video,
-                        mask=tile_inputs.mask,
-                        source_video=tile_inputs.source_video,
-                        strength=control_plan.config.strength,
-                        start_percent=control_plan.config.start_percent,
-                        end_percent=control_plan.config.end_percent,
-                    )
-                else:
-                    tile_positive = apply_control_to_conditioning(
-                        positive,
-                        control_net,
-                        control_vae if control_vae is not None else video_vae,
-                        control_plan,
-                        tile_inputs,
-                    )
-                    tile_guider = clone_guider_with_conditioning(
-                        guider,
-                        tile_positive,
-                        convert_conditioning=comfy.sampler_helpers.convert_cond,
-                    )
+                import copy
+                tile_guider = copy.copy(guider)
+                tile_guider.model_patcher = apply_current_h3_fun_patch(
+                    guider.model_patcher,
+                    current_control_patch,
+                    control_vae if control_vae is not None else video_vae,
+                    control_video=tile_inputs.control_video,
+                    mask=tile_inputs.mask,
+                    source_video=tile_inputs.source_video,
+                    strength=control_plan.config.strength,
+                    start_percent=control_plan.config.start_percent,
+                    end_percent=control_plan.config.end_percent,
+                )
             latent_image = target["samples"]
             noise = comfy.sample.prepare_noise(latent_image, int(seed), target.get("batch_index"))
             callback = latent_preview.prepare_callback(tile_guider.model_patcher, sigmas.shape[-1] - 1)
@@ -653,6 +591,7 @@ class MMH3H3NativeTileRefine(io.ComfyNode):
             encode_video=lambda pixels: {"samples": video_vae.encode(pixels)},
             sample_joint=sample_joint,
             decode_video=lambda latent: video_vae.decode(latent["samples"]),
+            tone_match=tone_match,
         )
         final_video_latent = {"samples": video_vae.encode(result.video.detach().clone())}
         final_latent = concat_h3_av_latent(final_video_latent, source_audio_latent)

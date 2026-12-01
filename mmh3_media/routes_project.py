@@ -1,15 +1,37 @@
 """Thin ComfyUI HTTP adapter; blocking archive work stays off the event loop."""
 import asyncio
+from urllib.parse import urlsplit
+
 from aiohttp import web
 
-from .errors import MMH3Error
+from .errors import DATA_ERRORS, MMH3Error
 from .project_actions import ProjectPublicationBusy, ProjectStateConflict
 from .project_manager import ProjectManager
 from .archive import load_archive, materialize_resource_file
+from .project_frame_timing import video_frame_timing
 from .archive_preview import read_archive_preview
 from .project_storage import storage_report, move_candidate
 from .project_timeline import project_timeline, assembly_preview, export_project, export_path, segment_media_path
 from . import studio_projects
+
+
+def is_cross_origin_mutation(request) -> bool:
+    """Reject cross-origin mutations, including form POSTs; same-origin fetch sends JSON.
+
+    Compare only host:port, like ComfyUI's own origin middleware. Behind a TLS
+    reverse proxy aiohttp sees ``http`` while the browser sends an ``https`` Origin,
+    so a scheme comparison would reject every legitimate same-site request.
+    """
+    if request.content_type != "application/json":
+        return True
+    origin = request.headers.get("Origin")
+    if not origin:
+        return False
+    try:
+        origin_host = urlsplit(origin).netloc
+    except ValueError:
+        return True
+    return not origin_host or origin_host.casefold() != str(request.host or "").casefold()
 
 
 def register_project_routes(routes, input_root, output_root):
@@ -20,10 +42,7 @@ def register_project_routes(routes, input_root, output_root):
         async with slots:
             return await asyncio.to_thread(fn, *args, **kwargs)
 
-    def cross_origin(request):
-        # No cross-origin mutations, including form POSTs. Same-origin fetch sends JSON.
-        origin = request.headers.get("Origin")
-        return (origin and origin != f"{request.scheme}://{request.host}") or request.content_type != "application/json"
+    cross_origin = is_cross_origin_mutation
 
     @routes.get("/mmh3_media/projects")
     async def projects(request):
@@ -73,6 +92,8 @@ def register_project_routes(routes, input_root, output_root):
             elif operation == "branch":
                 result = await call(manager.branch, project_id, expected, body.get("source_sha256"),
                     body.get("operation_id"), body.get("candidate_id", ""), body.get("source_file", ""), body.get("name", ""))
+            elif operation == "repair_preview":
+                result = await call(manager.repair_preview, project_id, expected, body)
             elif operation == "storage":
                 result = await call(storage_report, manager, project_id)
             elif operation == "timeline":
@@ -106,17 +127,26 @@ def register_project_routes(routes, input_root, output_root):
             path = (await call(manager.candidate, project_id, candidate_id) if candidate_id else
                     await call(segment_media_path, manager, project_id, segment_id) if segment_id else
                     await call(manager.current, project_id))
-            if request.query.get("kind") == "video":
-                def video():
+            kind = request.query.get("kind")
+            if kind in ("video", "audio", "timing"):
+                def saved_media():
                     packet = load_archive(path, verify="on_access")
-                    resource = packet.get_primary("video")
+                    resource = packet.get_primary("audio" if kind == "audio" else "video")
                     if resource is None:
-                        raise ValueError("No decoded video preview in this archive")
-                    return materialize_resource_file(packet, resource)
-                return web.FileResponse(await call(video), headers={"Cache-Control": "no-store"})
+                        raise ValueError("No saved media of the requested kind")
+                    media_path = materialize_resource_file(packet, resource)
+                    if kind == "timing":
+                        timing = video_frame_timing(media_path)
+                        timing["separate_audio"] = packet.get_primary("audio") is not None
+                        return timing
+                    return media_path
+                result = await call(saved_media)
+                if kind == "timing":
+                    return web.json_response(result, headers={"Cache-Control": "no-store"})
+                return web.FileResponse(result, headers={"Cache-Control": "no-store"})
             data, mime, _ = await call(read_archive_preview, path)
             return web.Response(body=data, content_type=mime, headers={"Cache-Control": "no-store"})
-        except (MMH3Error, ValueError, OSError):
+        except (*DATA_ERRORS, OSError):
             return web.json_response({"error": "Preview unavailable; no generation or decoding was performed"}, status=404)
 
     @routes.get("/mmh3_media/studio_reference")
@@ -124,7 +154,7 @@ def register_project_routes(routes, input_root, output_root):
         try:
             content = await call(studio_projects.reference_thumbnail, output_root, request.query.get("project_id"), request.query.get("key"))
             return web.Response(body=content, content_type="image/png", headers={"Cache-Control": "no-store"})
-        except (MMH3Error, ValueError, OSError):
+        except (*DATA_ERRORS, OSError):
             return web.json_response({"error": "Reference thumbnail unavailable"}, status=404)
 
     @routes.get("/mmh3_media/project_export")
@@ -132,7 +162,7 @@ def register_project_routes(routes, input_root, output_root):
         try:
             path = await call(export_path, manager, request.query.get("project_id"), request.query.get("export_id"))
             return web.FileResponse(path, headers={"Content-Disposition": 'attachment; filename="final.mp4"', "Cache-Control": "no-store"})
-        except (MMH3Error, ValueError, OSError):
+        except (*DATA_ERRORS, OSError):
             return web.json_response({"error": "Export unavailable"}, status=404)
 
     @routes.get("/mmh3_media/project_snapshot")
@@ -140,7 +170,7 @@ def register_project_routes(routes, input_root, output_root):
         try:
             path = await call(manager.snapshot_path, request.query.get("project_id"), request.query.get("snapshot_id"))
             return web.FileResponse(path, headers={"Content-Disposition": 'attachment; filename="project.mmh3"', "Cache-Control": "no-store"})
-        except (MMH3Error, ValueError, OSError):
+        except (*DATA_ERRORS, OSError):
             return web.json_response({"error": "Snapshot unavailable"}, status=404)
 
     @routes.get("/mmh3_media/conditioning_memory")

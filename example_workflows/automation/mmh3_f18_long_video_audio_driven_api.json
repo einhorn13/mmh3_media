@@ -253,7 +253,11 @@
         "18",
         0
       ],
-      "latent_origin": "sampler_output"
+      "latent_origin": "sampler_output",
+      "executed_sigmas": [
+        "15",
+        0
+      ]
     }
   },
   "20": {

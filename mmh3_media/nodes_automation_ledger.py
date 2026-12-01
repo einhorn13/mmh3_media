@@ -21,15 +21,8 @@ from .automation_execution import (
     select_resume_jobs,
     transition_execution_job,
 )
-from .node_support import (
-    _json_object,
-    CATEGORY,
-    MMH3,
-    MMH3ResourceError,
-    _safe_output_prefix,
-    folder_paths,
-    io,
-)
+from .node_support import _json_object, CATEGORY, MMH3, _safe_output_prefix, folder_paths, io
+from .errors import MMH3ResourceError
 
 
 
@@ -226,7 +219,7 @@ class MMH3AutomationCheckpoint(io.ComfyNode):
             target.relative_to(output_root)
         except ValueError as exc:
             raise MMH3ResourceError("Checkpoint path escapes the ComfyUI output directory") from exc
-        saved = save_execution_ledger(ledger, target)
+        saved = save_execution_ledger(ledger, target, output_root=output_root)
         return io.NodeOutput(
             json.dumps(ledger, ensure_ascii=False, indent=2),
             str(saved),

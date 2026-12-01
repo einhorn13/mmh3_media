@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import copy
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 import torch
 
@@ -97,86 +96,6 @@ def crop_control_inputs_for_tile(
         return value[:, rect.y : rect.bottom, rect.x : rect.right, ...]
 
     return H3TileControlInputs(crop(control_video), crop(mask), crop(source_video), tile)
-
-
-def apply_control_to_conditioning(
-    positive: Any,
-    control_net: Any,
-    vae: Any,
-    plan: H3ControlApplyPlan,
-    tile_inputs: H3TileControlInputs,
-) -> Any:
-    """Attach a fresh, tile-local ControlNet hint while preserving chains."""
-    if plan.pass_through:
-        return positive
-    if control_net is None or vae is None:
-        raise MMH3ResourceError("Active tile control requires both control_net and VAE")
-    if not isinstance(positive, (list, tuple)):
-        raise MMH3ResourceError("Tile control positive conditioning must be a sequence")
-    hint = tile_inputs.control_video
-    if hint is None and tile_inputs.mask is None:
-        raise MMH3ResourceError("Active tile control has no tile-local control input")
-    required = ("copy", "set_cond_hint")
-    if any(not callable(getattr(control_net, name, None)) for name in required):
-        raise MMH3ResourceError("Tile control_net does not expose the standard ControlNet copy/hint API")
-    control_hint = hint.movedim(-1, 1) if hint is not None else None
-    source_hint = (
-        tile_inputs.source_video.movedim(-1, 1)
-        if tile_inputs.source_video is not None
-        else None
-    )
-    cache: dict[Any, Any] = {}
-    output = []
-    for item in positive:
-        if not isinstance(item, (list, tuple)) or len(item) != 2 or not isinstance(item[1], dict):
-            raise MMH3ResourceError("Tile control conditioning item must be [embedding, metadata]")
-        metadata = item[1].copy()
-        previous = metadata.get("control")
-        if previous in cache:
-            control = cache[previous]
-        else:
-            control = control_net.copy().set_cond_hint(
-                control_hint,
-                plan.config.strength,
-                (plan.config.start_percent, plan.config.end_percent),
-                vae=vae,
-            )
-            if tile_inputs.mask is not None:
-                set_inpaint = getattr(control, "set_inpaint", None)
-                if not callable(set_inpaint):
-                    raise MMH3ResourceError("Selected tile ControlNet does not support MiniMax H3 inpaint")
-                set_inpaint(tile_inputs.mask, source_hint)
-            set_previous = getattr(control, "set_previous_controlnet", None)
-            if not callable(set_previous):
-                raise MMH3ResourceError("Tile ControlNet does not support conditioning chains")
-            set_previous(previous)
-            cache[previous] = control
-        metadata["control"] = control
-        metadata["control_apply_to_uncond"] = True
-        output.append([item[0], metadata])
-    return output
-
-
-def clone_guider_with_conditioning(
-    guider: Any,
-    positive: Any,
-    *,
-    convert_conditioning: Callable[[Any], list[dict[str, Any]]],
-) -> Any:
-    """Shallow-clone a Comfy guider and replace only its positive conditioning."""
-    original = getattr(guider, "original_conds", None)
-    if not isinstance(original, dict) or "positive" not in original:
-        raise MMH3ResourceError("Tile control requires a guider with positive conditioning")
-    converted = convert_conditioning(positive)
-    if not isinstance(converted, list):
-        raise MMH3ResourceError("Conditioning converter did not return a list")
-    clone = copy.copy(guider)
-    clone.original_conds = {
-        key: [item.copy() for item in values]
-        for key, values in original.items()
-    }
-    clone.original_conds["positive"] = converted
-    return clone
 
 
 def build_tiled_control_process_info(

@@ -5,7 +5,10 @@ import os
 from .sampling_runtime import sampler_options, scheduler_options, scheduler_sigmas
 
 
-from .node_support import CATEGORY, MMH3, MMH3ResourceError, io, folder_paths
+from .node_support import CATEGORY, MMH3, io, folder_paths
+from .errors import MMH3ResourceError
+from .fasth3_omniref import FASTH3_OMNIREF_CHECKPOINTS
+from .validation_policy import ValidationPolicyFingerprint, current_policy
 from .optimization_contract import (
     record_optimization, require_unoptimized_sampling_model,
     resolve_sampling_profile, validate_optimization_application,
@@ -37,7 +40,7 @@ from .sla_optimization import (
 
 
 
-class MMH3H3VDNApply(io.ComfyNode):
+class MMH3H3VDNApply(ValidationPolicyFingerprint, io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
@@ -98,7 +101,7 @@ class MMH3H3VDNApply(io.ComfyNode):
         return io.NodeOutput(patched, json.dumps(profile, ensure_ascii=False, indent=2), status)
 
 
-class MMH3H3SLAApply(io.ComfyNode):
+class MMH3H3SLAApply(ValidationPolicyFingerprint, io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
@@ -186,7 +189,7 @@ class MMH3H3SLAApply(io.ComfyNode):
         return io.NodeOutput(patched, json.dumps(profile, ensure_ascii=False, indent=2), status)
 
 
-class MMH3H3FP16AccumulationPatch(io.ComfyNode):
+class MMH3H3FP16AccumulationPatch(ValidationPolicyFingerprint, io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
@@ -231,7 +234,8 @@ class MMH3H3SageAttentionPatch(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="MMH3H3SageAttentionPatch", display_name="H3 SageAttention composition",
-            category=CATEGORY + "/Generate", inputs=[io.Model.Input("model"), io.String.Input("sage_attention"),
+            category=CATEGORY + "/Advanced", is_dev_only=True,
+            inputs=[io.Model.Input("model"), io.String.Input("sage_attention"),
                 io.Boolean.Input("allow_compile", default=False),
                 io.Boolean.Input("preserve_strategy", default=True)], outputs=[io.Model.Output("model")])
 
@@ -335,7 +339,8 @@ def fasth3_v2_checkpoint_options():
 class MMH3FastH3V2Model(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3FastH3V2Model", display_name="H3 FastH3 V2 Model", category=CATEGORY + "/Generate",
+        return io.Schema(node_id="MMH3FastH3V2Model", display_name="H3 FastH3 V2 Model",
+            category=CATEGORY + "/Advanced", is_dev_only=True,
             description="Load a complete FastH3 V2 Comfy checkpoint and validate all 50 VSA gates. Use FastH3 V2 Sampling for text-to-audio-video. No base-model LoRA substitution.",
             inputs=[io.Combo.Input("checkpoint", options=fasth3_v2_checkpoint_options())],
             outputs=[io.Model.Output("model")])
@@ -344,6 +349,24 @@ class MMH3FastH3V2Model(io.ComfyNode):
     def execute(cls, checkpoint):
         from .fasth3_v2 import load_fasth3_v2
         return io.NodeOutput(load_fasth3_v2(checkpoint))
+
+
+class MMH3FastH3OmniRefModel(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        files = folder_paths.get_filename_list("diffusion_models")
+        choices = [name for checkpoint in FASTH3_OMNIREF_CHECKPOINTS for name in files
+                   if name.replace("\\", "/").rsplit("/", 1)[-1].lower() == checkpoint]
+        return io.Schema(node_id="MMH3FastH3OmniRefModel", display_name="H3 FastH3 OmniRef Model",
+            category=CATEGORY + "/Advanced", is_dev_only=True,
+            description="Load the complete FastH3 OmniRef Ref2VA checkpoint and validate its native joint audio-video heads and VSA gates. Connect to H3 Sampling and select FastH3 OmniRef - 8 steps.",
+            inputs=[io.Combo.Input("checkpoint", options=choices or ["(install FastH3 OmniRef Comfy checkpoint)"])],
+            outputs=[io.Model.Output("model")])
+
+    @classmethod
+    def execute(cls, checkpoint):
+        from .fasth3_omniref import load_fasth3_omniref
+        return io.NodeOutput(load_fasth3_omniref(checkpoint))
 
 
 class MMH3H3SamplingPreset(io.ComfyNode):
@@ -364,6 +387,7 @@ class MMH3H3SamplingPreset(io.ComfyNode):
                         io.DynamicCombo.Option("Standard - 20 steps", []),
                         io.DynamicCombo.Option("Turbo - 8 steps", []),
                         io.DynamicCombo.Option("FastH3 V2 - 8 steps", []),
+                        io.DynamicCombo.Option("FastH3 OmniRef - 8 steps", []),
                         io.DynamicCombo.Option("Taomate - 3 steps (experimental)", []),
                         io.DynamicCombo.Option("Taomate - 6 steps (experimental)", []),
                         io.DynamicCombo.Option("Taomate Ref2VA - 8 steps (experimental)", []),
@@ -387,7 +411,7 @@ class MMH3H3SamplingPreset(io.ComfyNode):
                     ],
                 ),
                 io.Combo.Input("task_family", display_name="Task family", options=["fl2va", "ref2va"], default="fl2va"),
-                io.Model.Input("model", tooltip="Unpatched H3 base. Standard/Custom pass it through; Turbo/FastH3 load their adapter. Connect MODEL to Optimizations and applied_loras_json to Pack."),
+                io.Model.Input("model", tooltip="Connect an unpatched base MODEL or the dedicated FastH3 V2/OmniRef checkpoint loader for the matching preset. Connect MODEL to Optimizations and applied_loras_json to Pack."),
                 io.String.Input("turbo_loras_json", display_name="LoRAs", default="", optional=True, force_input=True, tooltip="Connect Load LoRAs to select your own adapter files and strengths."),
                 MMH3.Input("source_packet", optional=True, tooltip="Inherit the recorded source LoRA stack. Auto restores it; extension appends entries; custom/disabled replace/drop acceleration while keeping creative LoRAs. Sampling settings still come from the selected profile."),
                 io.Clip.Input("source_clip", optional=True, tooltip="Base CLIP for inherited text-encoder LoRAs. Use the CLIP output for conditioning."),
@@ -417,7 +441,7 @@ class MMH3H3SamplingPreset(io.ComfyNode):
         names = [selected.get("lora_name")] + _recipe_lora_names(PROFILE_PRESETS.get(label)) + _recipe_lora_names(TURBO_RECIPES.get(label))
         if isinstance(turbo_loras_json, str):
             names += _selection_lora_names(turbo_loras_json)
-        return lora_file_stamps(names)
+        return (current_policy(), lora_file_stamps(names))
 
     @classmethod
     def execute(
@@ -450,6 +474,12 @@ class MMH3H3SamplingPreset(io.ComfyNode):
         )
         from .sampling_presets import TAOMATE_RECIPES
         from .fasth3 import FASTH3_PROFILE, apply_fasth3
+        from .fasth3_omniref import FASTH3_OMNIREF_PROFILE, FASTH3_OMNIREF_SOURCE, apply_fasth3_omniref_recipe
+        omniref_source = getattr(model, "get_attachment", lambda key: None)(FASTH3_OMNIREF_SOURCE)
+        if preset.profile == FASTH3_OMNIREF_PROFILE and not omniref_source:
+            raise MMH3ResourceError("FastH3 OmniRef Sampling requires H3 FastH3 OmniRef Model")
+        if omniref_source and preset.profile != FASTH3_OMNIREF_PROFILE:
+            raise MMH3ResourceError("Select FastH3 OmniRef - 8 steps for the OmniRef checkpoint")
         applied_loras = []
         info = preset.to_dict()
         if already_patched:
@@ -470,7 +500,7 @@ class MMH3H3SamplingPreset(io.ComfyNode):
         lora_mode = turbo_lora_mode(turbo_loras_json)
         from .fasth3_v2 import FASTH3_V2_PROFILE, FASTH3_V2_SOURCE, apply_fasth3_v2_recipe
         if source_packet is not None:
-            if preset.profile in {FASTH3_PROFILE, FASTH3_V2_PROFILE}:
+            if preset.profile in {FASTH3_PROFILE, FASTH3_V2_PROFILE, FASTH3_OMNIREF_PROFILE}:
                 import logging
                 logging.getLogger(__name__).warning("Combining a FastH3 recipe with a source LoRA stack is experimental")
             # The source stack owns adapters; do not also load the preset adapter.
@@ -544,6 +574,9 @@ class MMH3H3SamplingPreset(io.ComfyNode):
             info.update(adapter=applied_loras[0] if applied_loras else None, adapters=applied_loras,
                         recommended_lora=applied_loras[0]["name"] if applied_loras else None,
                         turbo_loras_override=json.loads(turbo_loras_json), runtime_validated=False)
+
+        if preset.profile == FASTH3_OMNIREF_PROFILE:
+            model = apply_fasth3_omniref_recipe(model, info)
 
         # Sampling is a trajectory contract, so carry it with MODEL into H3 Optimizations.
         # CLIP-only and no-op LoRA loaders can return the shared base MODEL.
@@ -660,7 +693,7 @@ def h3_optimization_inputs(*, optional=False):
     ]
 
 
-class MMH3H3ModelOptimizations(io.ComfyNode):
+class MMH3H3ModelOptimizations(ValidationPolicyFingerprint, io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(

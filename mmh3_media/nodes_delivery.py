@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from .decoded_upscale import upscale_decoded_video
-from .node_support import CATEGORY, MMH3, MMH3ResourceError, _packet, io, ui, InputImpl, Types
+from .node_support import CATEGORY, MMH3, _packet, io, ui, InputImpl, Types
+from .errors import MMH3ResourceError
 from .video_output import save_output_video
 from .video_output import DECODE_MODES, trt_decoder_options, DecodedVideo
 
@@ -15,8 +16,7 @@ class MMH3SaveVideo(io.ComfyNode):
             inputs=[io.Video.Input("video"),
                     io.String.Input("filename_prefix", default="video/MMH3"),
                     io.Combo.Input("format", options=["auto", "mp4", "mkv", "webm"], default="auto"),
-                    io.Combo.Input("codec", options=["auto", "h264", "av1"], default="auto", optional=True,
-                                   tooltip="Legacy API prompts may omit codec; auto preserves compatibility."),
+                    io.Combo.Input("codec", options=["auto", "h264", "av1"], default="auto"),
                     MMH3.Input("packet", optional=True)],
             outputs=[io.Video.Output("video"), MMH3.Output("packet")],
             hidden=[io.Hidden.prompt, io.Hidden.extra_pnginfo],
@@ -24,7 +24,7 @@ class MMH3SaveVideo(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, video, filename_prefix, format="auto", codec="auto", packet=None):
+    def execute(cls, video, filename_prefix, format, codec, packet=None):
         saved, out, preview = save_video_result(video, filename_prefix, format, codec, packet,
                                                 prompt=cls.hidden.prompt, extra_pnginfo=cls.hidden.extra_pnginfo)
         return io.NodeOutput(saved, out, ui=preview)
@@ -69,11 +69,9 @@ class MMH3H3VideoDecode(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, samples, vae, decode_mode="vae", trt_decoder="auto", draft_tae=None):
+    def execute(cls, samples, vae, decode_mode="vae", trt_decoder="auto"):
         import json
         import nodes
-        if draft_tae is not None:
-            decode_mode = 'draft' if draft_tae else decode_mode
         from .video_output import load_video_decoder
         vae, report = load_video_decoder(vae, decode_mode, trt_decoder, nodes.NODE_CLASS_MAPPINGS)
         images = nodes.NODE_CLASS_MAPPINGS['VAEDecode']().decode(vae, samples)[0]
@@ -208,3 +206,18 @@ class MMH3VideoUpscale(io.ComfyNode):
             make_video=make_video,
         )
         return io.NodeOutput(out, video, rid, summary, ui=ui.PreviewText(summary))
+
+
+class MMH3H3DecoderInfo(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id='MMH3H3DecoderInfo', category=CATEGORY + '/Advanced', is_dev_only=True,
+            inputs=[io.Vae.Input('vae'), io.String.Input('weights', default='connected_vae')],
+            outputs=[io.Vae.Output('vae')])
+
+    @classmethod
+    def execute(cls, vae, weights='connected_vae'):
+        from copy import copy
+        result = copy(vae)
+        result.mmh3_decoder_weights = weights
+        return io.NodeOutput(result)

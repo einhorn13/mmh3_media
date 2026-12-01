@@ -8,6 +8,7 @@ from .errors import MMH3ResourceError
 from .util import deep_copy_json
 from .fasth3 import FASTH3_PROFILE
 from .fasth3_v2 import FASTH3_V2_PROFILE
+from .fasth3_omniref import FASTH3_OMNIREF_LABEL, FASTH3_OMNIREF_PROFILE
 
 
 STANDARD_PROFILE = "standard (20 steps)"
@@ -35,6 +36,7 @@ SAMPLING_PROFILES = (
     TURBO_8_PROFILE,
     FASTH3_PROFILE,
     FASTH3_V2_PROFILE,
+    FASTH3_OMNIREF_PROFILE,
     VDN_DMD_PROFILE,
     VDN_STAGE_B_PROFILE,
     *TAOMATE_RECIPES,
@@ -47,6 +49,12 @@ PROFILE_PRESETS: dict[str, dict[str, Any]] = {
         "sampler": "res_multistep", "scheduler": "simple",
         "sigma_preset": "scheduler_generated", "runtime_validated": False,
         "trajectory": "fasth3_v2_comfy_native8", "supported_task_families": ["fl2va"],
+    },
+    FASTH3_OMNIREF_PROFILE: {
+        "steps": 8, "video_shift": 12.0, "audio_shift": 3.0,
+        "sampler": "euler", "scheduler": "simple",
+        "sigma_preset": "scheduler_generated", "runtime_validated": False,
+        "trajectory": "fasth3_omniref_comfy_native8", "supported_task_families": ["ref2va"],
     },
     FASTH3_PROFILE: {
         "steps": 6, "video_shift": 12.0, "audio_shift": 3.0,
@@ -122,25 +130,17 @@ TURBO_RECIPES: dict[str, dict[str, Any]] = {
         "sigma_preset": "scheduler_generated",
         "runtime_validated": True,
         "trajectory": "h3_turbo4",
-        # lightx2v FL2VA 4-step 768p: v1.3 and v1.1 share the 4-step, 6/3-shift recipe.
-        # Known report (HF lightx2v/Minimax-h3-Turbo discussion #57): v1.3 degrades with
-        # VEDA, H3 Sparse Attention or extra LoRAs (e.g. Motion Repair V2) where v1.2 works.
-        # We keep the latest release first; if this is confirmed, put
-        # minimax_h3_fl2v_turbo_4step_v1.2_768p_comfyui_bf16 ahead of v1.3.
-        "recommended_lora": "minimax\\turbo\\minimax_h3_fl2va_turbo_4step_v1.3_768p_bf16.safetensors",
+        "recommended_lora": "minimax\\turbo\\minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors",
         "alternative_loras": [
-            "minimax\\turbo\\minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors",
-            "minimax\\turbo\\minimax_h3_fl2v_turbo_4step_v1.1_768p_comfyui_bf16.safetensors",
+            "minimax\\turbo\\minimax_h3_fl2va_turbo_4step_v1.3_768p_bf16.safetensors",
         ],
         "task_overrides": {
             # lightx2v Ref2V keeps the 12/3 shifts (the shift-6 advice is FL2V-only, discussion #57).
-            # One user there reports Ref2V 4-step v1.0 below v0.1 with reference LoRAs; latest stays first.
             "ref2va": {
                 "video_shift": 12.0,
                 "recommended_lora": "minimax\\turbo\\minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
                 "alternative_loras": [
                     "minimax\\turbo\\minimax_h3_ref2va_turbo_4step_v1.0_768p_bf16.safetensors",
-                    "minimax\\minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
                 ],
             },
         },
@@ -153,22 +153,14 @@ TURBO_RECIPES: dict[str, dict[str, Any]] = {
         "sampler": "euler",
         "scheduler": "simple",
         "sigma_preset": "scheduler_generated",
-        "runtime_validated": True,
+        "runtime_validated": False,
         "trajectory": "h3_turbo8",
-        # lightx2v FL2VA 8-step 768p: v1.1 and v1.0 share the 8-step, 6/3-shift recipe.
-        "recommended_lora": "minimax\\turbo\\minimax_h3_fl2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors",
-        "alternative_loras": [
-            "minimax\\turbo\\minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
-            "minimax\\turbo\\mm3_fl2va_lightx2v_turbo_8step_v1.0_resized_avg_rank_24_bf16.safetensors",
-        ],
-        # lightx2v Ref2V 8-step 768p: Euler, 8 steps, shifts 12/3 (discussion #51); v1.1 shares it.
+        "recommended_lora": "minimax\\turbo\\minimax_h3_fl2v_turbo_8step_v1.2_768p_comfyui_bf16.safetensors",
         "task_overrides": {
             "ref2va": {
                 "video_shift": 12.0,
+                "runtime_validated": True,
                 "recommended_lora": "minimax\\turbo\\minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors",
-                "alternative_loras": [
-                    "minimax\\turbo\\minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
-                ],
             },
         },
     },
@@ -244,7 +236,8 @@ UI_PROFILE_NAMES = {
     "Standard - 20 steps": "standard (20 steps)",
     "Turbo - 4 steps": "turbo (4 steps)",
     "Turbo - 8 steps": "turbo (8 steps)",
-    "FastH3 V2 - 8 steps": "fasth3 v2 native (8 steps)",
+    "FastH3 V2 - 8 steps": FASTH3_V2_PROFILE,
+    FASTH3_OMNIREF_LABEL: FASTH3_OMNIREF_PROFILE,
     "FastH3 dense - 6 steps (experimental)": "fasth3 dense experimental (6 steps)",
     "VDN-H3 DMD - 8 steps (experimental)": "vdn-h3 dmd (8 steps)",
     "VDN-H3 Stage-B - 50 steps (experimental)": "vdn-h3 stage-b (50 steps)",
@@ -346,7 +339,7 @@ def missing_lora_error(label: str, candidates, installed) -> MMH3ResourceError:
 
 # Preset labels in the order H3 Sampling lists them.
 PRESET_UI_LABELS = (
-    "Turbo - 4 steps", "Standard - 20 steps", "Turbo - 8 steps", "FastH3 V2 - 8 steps",
+    "Turbo - 4 steps", "Standard - 20 steps", "Turbo - 8 steps", "FastH3 V2 - 8 steps", FASTH3_OMNIREF_LABEL,
     TAOMATE_3_PROFILE, TAOMATE_6_PROFILE, TAOMATE_8_PROFILE, "Einhorn - 6 steps",
     "VDN-H3 DMD - 8 steps (experimental)", "VDN-H3 Stage-B - 50 steps (experimental)",
     "FastH3 dense - 6 steps (experimental)", "Custom",
@@ -368,6 +361,9 @@ def preset_file_status(label: str, task_family: str, installed) -> dict[str, Any
         return {"state": "manual", "files": [], "designed": True, "message": "Select the converted dense LoRA in the node"}
     recipe = PROFILE_PRESETS.get(profile) or TURBO_RECIPES[profile]
     designed = task_family in recipe.get("supported_task_families", [task_family])
+    if profile == FASTH3_OMNIREF_PROFILE:
+        return {"state": "manual", "files": [], "designed": designed,
+                "message": "Select a complete FastH3 OmniRef checkpoint for Ref2VA"}
     preset = build_sampling_preset(profile=profile, task_family=task_family, warn=False)
     note = "" if designed else f" (not designed for {task_family.upper()})"
     if not preset.recommended_lora:
@@ -393,7 +389,7 @@ def preset_status_table(installed) -> dict[str, dict[str, dict[str, Any]]]:
     for family in TASK_FAMILIES:
         pick = "Turbo - 4 steps" if table["Turbo - 4 steps"][family]["state"] == "ok" else "Standard - 20 steps"
         table["Auto"][family] = {"state": "ok", "files": table[pick][family]["files"], "designed": True,
-                                 "message": f"Auto → {pick} (FastH3 V2 checkpoints use FastH3 V2)"}
+                                 "message": f"Auto → {pick} (FastH3 V2 and OmniRef checkpoints use their matching presets)"}
     return table
 
 

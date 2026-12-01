@@ -69,5 +69,8 @@ def apply_fasth3_v2_recipe(model, profile):
     profile["checkpoint"] = dict(source)
     profile["vsa_model"] = checked
     profile["vsa_settings"] = dict(FASTH3_V2_VSA)
+    profile["integration_scope"] = ["t2va", "i2va", "fl2va"]
+    profile["training_scope"] = ["t2va"]
+    profile["schedule_parity"] = "comfy_template; FastVideo trained-ladder parity unverified"
     profile["recipe_source"] = FASTH3_V2_WORKFLOW
     return patched

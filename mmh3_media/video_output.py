@@ -56,8 +56,11 @@ def decode_report(vae, mode, engine=None):
     elif 'taeh' in name.lower():
         mode = 'draft'
     return {'version': 1, 'mode': mode, 'quality': 'draft' if mode == 'draft' else 'full',
+            'compute_dtype': str(getattr(vae, 'vae_dtype', 'unknown')),
+            'noncausal': 'sol' in (name + str(getattr(vae, 'mmh3_decoder_weights', ''))).lower(),
+            'distilled': 'sol' in (name + str(getattr(vae, 'mmh3_decoder_weights', ''))).lower() or mode == 'draft',
             'backend': 'tensorrt' if mode == 'trt' else 'pytorch', 'decoder_class': name,
-            'weights': engine if mode == 'trt' else TAEH3_FILENAME if mode == 'draft' else 'connected_vae'}
+            'weights': engine if mode == 'trt' else TAEH3_FILENAME if mode == 'draft' else getattr(vae, 'mmh3_decoder_weights', 'connected_vae')}
 
 
 def load_video_decoder(vae, mode, selected, runtime_nodes):
@@ -182,15 +185,3 @@ def validate_taeh3_file(path):
                 or weights.get_slice("decoder.1.weight").get_shape()[1:] != [24, 3, 3]
                 or weights.get_slice("decoder.22.bias").get_shape() != [12]):
             raise MMH3ResourceError("Draft TAE requires madebyollin temporal taeh3 weights, not the older 2D MiniMax preview model.")
-
-
-def build_video_decode_graph(samples, vae, *, draft_tae, runtime_nodes, graph):
-    if "VAEDecode" not in runtime_nodes:
-        raise MMH3ResourceError("Missing VAEDecode. Update ComfyUI.")
-    if draft_tae:
-        loader = runtime_nodes.get("VAELoader")
-        if "taeh3" not in getattr(loader, "video_taes", ()):
-            raise MMH3ResourceError("Draft TAE requires ComfyUI with native taeh3 support. Update ComfyUI or switch Draft TAE off.")
-        vae = graph.node("VAELoader", vae_name=TAEH3_FILENAME).out(0)
-    decoded = graph.node("VAEDecode", samples=samples, vae=vae)
-    return decoded.out(0), graph.finalize()

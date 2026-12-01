@@ -1,7 +1,12 @@
 import { app } from "/scripts/app.js";
 import { api } from "/scripts/api.js";
+import { button as plainButton, chainMethod, createReferenceSocket, findWidget, onWidgetChange } from "./mmh3_ui_common.js";
 
 const purposes = ["unknown", "identity", "motion", "style", "detail", "voice", "environment", "other"];
+const CARD_TYPE = "application/x-mmh3-tray-card";
+const WAVE_BARS = 22;
+const MAX_WAVEFORM_BYTES = 64 * 1024 * 1024;
+const waveforms = new Map();
 
 function kindOf(file) {
     if (file.type.startsWith("image/")) return "image";
@@ -15,21 +20,102 @@ function kindOf(file) {
 }
 
 function button(label, title) {
-    const el = document.createElement("button");
-    el.type = "button";
-    el.textContent = label;
-    el.title = title;
-    el.setAttribute("aria-label", title);
+    const el = plainButton(label, null, title);
     el.style.cssText = "cursor:pointer;border:1px solid #666;background:#292d33;color:inherit;border-radius:5px;padding:4px 7px";
     return el;
+}
+
+function viewUrl(file) {
+    const path = file.split("/"), filename = path.pop();
+    return api.apiURL(`/view?${new URLSearchParams({filename, subfolder: path.join("/"), type: "input"})}`);
+}
+
+const THUMB = "width:45px;height:45px;flex:0 0 45px;border-radius:4px;background:#15191d";
+
+// A muted video element shows a real frame; hovering previews the motion.
+function videoThumb(entry) {
+    const video = document.createElement("video");
+    video.muted = true; video.playsInline = true; video.loop = true; video.preload = "metadata";
+    video.src = viewUrl(entry.file);
+    video.title = `${entry.name || entry.file} — hover to preview`;
+    video.style.cssText = `${THUMB};object-fit:cover`;
+    video.addEventListener("loadedmetadata", () => {
+        video.currentTime = Math.min(0.1, (video.duration || 0) / 2);
+    }, {once: true});
+    video.addEventListener("mouseenter", () => { void video.play().catch(() => {}); });
+    video.addEventListener("mouseleave", () => { video.pause(); });
+    return video;
+}
+
+async function peaksFor(file) {
+    if (!waveforms.has(file)) {
+        waveforms.set(file, (async () => {
+            const response = await api.fetchApi(`/view?${new URLSearchParams({
+                filename: file.split("/").pop(), subfolder: file.split("/").slice(0, -1).join("/"), type: "input"})}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            if (Number(response.headers.get("content-length")) > MAX_WAVEFORM_BYTES) throw new Error("too large");
+            // OfflineAudioContext decodes without a user gesture and never plays.
+            const audio = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await response.arrayBuffer());
+            const data = audio.getChannelData(0), size = Math.max(1, Math.floor(data.length / WAVE_BARS));
+            return Array.from({length: WAVE_BARS}, (_, bar) => {
+                let peak = 0;
+                for (let i = bar * size, end = Math.min(data.length, i + size); i < end; i += 16) peak = Math.max(peak, Math.abs(data[i]));
+                return peak;
+            });
+        })()); // A failure stays cached (icon fallback) so re-renders do not refetch large files.
+    }
+    return waveforms.get(file);
+}
+
+// Mini waveform; click plays or pauses the clip.
+function audioThumb(entry) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 90; canvas.height = 90;
+    canvas.style.cssText = `${THUMB};cursor:pointer`;
+    canvas.title = `${entry.name || entry.file} — click to play`;
+    canvas.setAttribute("role", "button");
+    canvas.setAttribute("aria-label", `Play ${entry.name || entry.file}`);
+    const ctx = canvas.getContext("2d");
+    const draw = (peaks, progress = 0) => {
+        if (!ctx) return;
+        ctx.clearRect(0, 0, 90, 90);
+        const width = 90 / peaks.length;
+        peaks.forEach((peak, index) => {
+            const height = Math.max(3, peak * 74);
+            ctx.fillStyle = index / peaks.length < progress ? "#7fd3ff" : "#8fa3b3";
+            ctx.fillRect(index * width + 1, 45 - height / 2, width - 2, height);
+        });
+    };
+    let peaks = Array(WAVE_BARS).fill(0.08);
+    draw(peaks);
+    peaksFor(entry.file).then(values => { peaks = values; draw(peaks); }).catch(() => {
+        if (!ctx) return;
+        ctx.fillStyle = "#8fa3b3"; ctx.font = "44px sans-serif"; ctx.textAlign = "center"; ctx.fillText("♫", 45, 60);
+    });
+    let player = null;
+    canvas.addEventListener("click", () => {
+        player ??= Object.assign(new Audio(viewUrl(entry.file)), {preload: "auto"});
+        player.ontimeupdate = () => draw(peaks, player.duration ? player.currentTime / player.duration : 0);
+        player.onended = () => draw(peaks);
+        if (player.paused) void player.play().catch(() => {}); else player.pause();
+    });
+    return canvas;
+}
+
+function imageThumb(entry) {
+    const img = document.createElement("img");
+    img.src = viewUrl(entry.file);
+    img.alt = entry.name || entry.file.split("/").pop();
+    img.style.cssText = `${THUMB};object-fit:cover`;
+    img.draggable = false;
+    return img;
 }
 
 app.registerExtension({
     name: "mmh3.media.create.tray",
     nodeCreated(node) {
         if (node.comfyClass !== "MMH3Create") return;
-        const widget = name => node.widgets?.find(w => w.name === name);
-        const state = widget("media_json"), task = widget("task"), prompt = widget("prompt");
+        const state = findWidget(node, "media_json"), task = findWidget(node, "task"), prompt = findWidget(node, "prompt");
         if (!state || !task) return;
         state.type = "converted-widget";
         state.computeSize = () => [0, 0];
@@ -67,9 +153,27 @@ app.registerExtension({
             render();
             node.graph?.setDirtyCanvas(true, true);
         };
-        const connected = kind => (node.inputs ?? []).filter(i => i.link != null &&
-            new RegExp(`(?:^|\\.)reference_${kind}s?\\.${kind}_\\d+$`).test(i.name ?? "")).length;
+        const connected = kind => (node.inputs ?? []).filter(input =>
+            input.link != null && createReferenceSocket(input.name)?.kind === kind).length;
         const frameConnected = role => (node.inputs ?? []).some(i => i.name === role && i.link != null);
+        // Which cards are active and which prompt tag each one gets (shared by render and prompt completion).
+        const layout = entries => {
+            const refs = task.value === "References to video";
+            const counts = {image: connected("image"), video: connected("video"), audio: connected("audio")};
+            let frames = (node.inputs ?? []).filter(i => ["first_frame", "last_frame"].includes(i.name) && i.link != null).length;
+            const items = entries.map((entry, index) => {
+                const reference = (entry.role || "reference") === "reference";
+                const shadowed = !reference && (frameConnected(entry.role) ||
+                    entries.slice(0, index).some(e => e.role === entry.role));
+                const active = refs ? reference : !reference && !shadowed;
+                let tag = "";
+                if (active && reference) tag = `<${{image: "Picture", video: "Video", audio: "Audio"}[entry.kind]} ${++counts[entry.kind]}>`;
+                if (active && !reference) frames++;
+                return {entry, index, reference, shadowed, active, tag};
+            });
+            return {refs, counts, frames, items};
+        };
+        node.mmh3PromptTags = () => layout(read()).items.map(item => item.tag).filter(Boolean);
         const insert = tag => {
             const el = prompt?.inputEl ?? prompt?.element?.querySelector?.("textarea") ?? prompt?.element;
             if (el && typeof el.value === "string") {
@@ -84,37 +188,64 @@ app.registerExtension({
                 prompt.callback?.(prompt.value);
             }
         };
+        const move = (from, to) => {
+            const next = read();
+            if (from < 0 || from >= next.length) return;
+            const [item] = next.splice(from, 1);
+            next.splice(Math.max(0, Math.min(next.length, to > from ? to - 1 : to)), 0, item);
+            commit(next);
+        };
+        const dragIndex = event => {
+            const value = event.dataTransfer?.getData(CARD_TYPE);
+            return value === "" || value == null ? -1 : Number(value);
+        };
+        const isCardDrag = event => [...(event.dataTransfer?.types ?? [])].includes(CARD_TYPE);
+        const select = (label, options, value, onChange) => {
+            const element = document.createElement("select");
+            element.setAttribute("aria-label", label);
+            for (const [optionValue, optionLabel, disabled] of options) {
+                const option = document.createElement("option");
+                option.value = optionValue; option.textContent = optionLabel; option.disabled = Boolean(disabled);
+                element.append(option);
+            }
+            element.value = value;
+            element.style.cssText = "width:100%;margin-top:3px;background:#303840;color:inherit";
+            element.addEventListener("change", () => onChange(element.value));
+            return element;
+        };
         const render = () => {
-            const entries = read(), refs = task.value === "References to video";
-            const counts = {image: connected("image"), video: connected("video"), audio: connected("audio")};
-            let frames = (node.inputs ?? []).filter(i => ["first_frame", "last_frame"].includes(i.name) && i.link != null).length;
+            const entries = read();
+            const {refs, counts, frames, items} = layout(entries);
             cards.replaceChildren();
-            entries.forEach((entry, index) => {
-                const reference = (entry.role || "reference") === "reference";
-                const shadowed = !reference && (frameConnected(entry.role) ||
-                    entries.slice(0, index).some(e => e.role === entry.role));
-                const active = refs ? reference : !reference && !shadowed;
-                let tag = "";
-                if (active && reference) tag = `<${{image:"Picture", video:"Video", audio:"Audio"}[entry.kind]} ${++counts[entry.kind]}>`;
-                if (active && !reference) frames++;
+            for (const {entry, index, reference, shadowed, active, tag} of items) {
                 const card = document.createElement("div");
-                card.style.cssText = `flex:0 0 132px;min-width:0;border:1px solid #505962;border-radius:6px;padding:4px;opacity:${active ? 1 : 0.55}`;
+                card.style.cssText = `flex:0 0 132px;min-width:0;border:1px solid #505962;border-radius:6px;padding:4px;opacity:${active ? 1 : 0.55};cursor:grab`;
+                card.draggable = true;
+                card.title = "Drag to reorder";
+                card.addEventListener("dragstart", event => {
+                    if (event.target !== card) return;
+                    event.dataTransfer.setData(CARD_TYPE, String(index));
+                    event.dataTransfer.effectAllowed = "move";
+                    card.style.opacity = "0.35";
+                });
+                card.addEventListener("dragend", () => { card.style.opacity = String(active ? 1 : 0.55); card.style.boxShadow = ""; });
+                const after = event => event.clientX > card.getBoundingClientRect().left + card.offsetWidth / 2;
+                card.addEventListener("dragover", event => {
+                    if (!isCardDrag(event)) return;
+                    event.preventDefault(); event.stopPropagation();
+                    event.dataTransfer.dropEffect = "move";
+                    card.style.boxShadow = after(event) ? "inset -3px 0 0 #7fd3ff" : "inset 3px 0 0 #7fd3ff";
+                });
+                card.addEventListener("dragleave", () => { card.style.boxShadow = ""; });
+                card.addEventListener("drop", event => {
+                    if (!isCardDrag(event)) return;
+                    event.preventDefault(); event.stopPropagation();
+                    card.style.boxShadow = "";
+                    move(dragIndex(event), index + (after(event) ? 1 : 0));
+                });
                 const top = document.createElement("div");
                 top.style.cssText = "display:flex;gap:4px;align-items:center";
-                if (entry.kind === "image") {
-                    const img = document.createElement("img");
-                    const path = entry.file.split("/"), filename = path.pop();
-                    const qs = new URLSearchParams({filename, subfolder:path.join("/"), type:"input"});
-                    img.src = api.apiURL(`/view?${qs}`);
-                    img.alt = entry.name || filename;
-                    img.style.cssText = "width:45px;height:45px;object-fit:cover;border-radius:4px;background:#15191d";
-                    top.append(img);
-                } else {
-                    const icon = document.createElement("span");
-                    icon.textContent = entry.kind === "video" ? "▶" : "♫";
-                    icon.style.cssText = "width:45px;height:45px;display:grid;place-items:center;font-size:22px;background:#15191d;border-radius:4px";
-                    top.append(icon);
-                }
+                top.append(entry.kind === "image" ? imageThumb(entry) : entry.kind === "video" ? videoThumb(entry) : audioThumb(entry));
                 const info = document.createElement("div");
                 info.style.cssText = "min-width:0;flex:1";
                 const tagButton = button(tag || (reference ? "Reference" : entry.role === "first_frame" ? "First" : "Last"), tag ? `Insert ${tag} into prompt` : "Media role");
@@ -127,51 +258,33 @@ app.registerExtension({
                 info.append(tagButton, name);
                 top.append(info);
                 card.append(top);
+                const update = (key, value) => { const next = read(); next[index][key] = value; commit(next); };
                 if (entry.kind === "image") {
-                    const role = document.createElement("select");
-                    role.setAttribute("aria-label", `Role for ${name.textContent}`);
-                    for (const [value, label] of [["first_frame","First frame"],["last_frame","Last frame"],["reference","Reference"]]) {
-                        const option = document.createElement("option"); option.value = value; option.textContent = label;
-                        option.disabled = value !== "reference" && (frameConnected(value) || entries.some((e, i) => i !== index && e.role === value));
-                        role.append(option);
-                    }
-                    role.value = entry.role || "reference";
-                    role.style.cssText = "width:100%;margin-top:4px;background:#303840;color:inherit";
-                    role.addEventListener("change", () => { const next = read(); next[index].role = role.value; commit(next); });
-                    card.append(role);
+                    const taken = value => value !== "reference" && (frameConnected(value) || entries.some((e, i) => i !== index && e.role === value));
+                    card.append(select(`Role for ${name.textContent}`,
+                        [["first_frame", "First frame", taken("first_frame")], ["last_frame", "Last frame", taken("last_frame")], ["reference", "Reference"]],
+                        entry.role || "reference", value => update("role", value)));
                 }
                 if (reference) {
-                    const select = document.createElement("select");
-                    select.setAttribute("aria-label", `Purpose for ${name.textContent}`);
-                    for (const value of purposes) { const option = document.createElement("option"); option.value = value; option.textContent = value; select.append(option); }
-                    select.value = entry.purpose || "unknown";
-                    select.style.cssText = "width:100%;margin-top:3px;background:#303840;color:inherit";
-                    select.addEventListener("change", () => { const next = read(); next[index].purpose = select.value; commit(next); });
-                    card.append(select);
+                    card.append(select(`Purpose for ${name.textContent}`, purposes.map(value => [value, value]),
+                        entry.purpose || "unknown", value => update("purpose", value)));
                 }
                 if (reference && entry.kind === "video") {
-                    const timing = document.createElement("select");
-                    timing.setAttribute("aria-label", `Timing for ${name.textContent}`);
-                    for (const [value, label] of [["full","Full video"],["follow_timeline","Follow timeline"]]) {
-                        const option = document.createElement("option"); option.value = value; option.textContent = label; timing.append(option);
-                    }
-                    timing.value = entry.timing || "full";
-                    timing.style.cssText = "width:100%;margin-top:3px;background:#303840;color:inherit";
-                    timing.addEventListener("change", () => { const next = read(); next[index].timing = timing.value; commit(next); });
-                    card.append(timing);
+                    card.append(select(`Timing for ${name.textContent}`, [["full", "Full video"], ["follow_timeline", "Follow timeline"]],
+                        entry.timing || "full", value => update("timing", value)));
                 }
                 const actions = document.createElement("div");
                 actions.style.cssText = "display:flex;justify-content:flex-end;gap:3px;margin-top:4px";
                 for (const [label, delta] of [["←", -1], ["→", 1]]) {
-                    const move = button(label, `Move ${name.textContent}`);
-                    move.disabled = index + delta < 0 || index + delta >= entries.length;
-                    move.addEventListener("click", () => { const next = read(); [next[index], next[index + delta]] = [next[index + delta], next[index]]; commit(next); });
-                    actions.append(move);
+                    const step = button(label, `Move ${name.textContent}`);
+                    step.disabled = index + delta < 0 || index + delta >= entries.length;
+                    step.addEventListener("click", () => move(index, index + delta + (delta > 0 ? 1 : 0)));
+                    actions.append(step);
                 }
                 const remove = button("×", `Remove ${name.textContent}`);
                 remove.addEventListener("click", () => { const next = read(); next.splice(index, 1); commit(next); });
                 actions.append(remove); card.append(actions); cards.append(card);
-            });
+            }
             summary.textContent = refs ? `Ref2VA · ${counts.image} pictures · ${counts.video} videos · ${counts.audio} audio`
                 : `Video · ${frames} frame${frames === 1 ? "" : "s"} · drop files here`;
         };
@@ -198,16 +311,19 @@ app.registerExtension({
             }
         };
         add.addEventListener("click", () => input.click());
-        input.addEventListener("change", () => { void upload(input.files); input.value = ""; });
+        // Snapshot the live FileList: clearing the input (or the end of the drop event)
+        // empties it while the async upload loop is still waiting on the first file.
+        input.addEventListener("change", () => { const files = [...(input.files ?? [])]; input.value = ""; void upload(files); });
         for (const event of ["dragenter", "dragover"]) root.addEventListener(event, e => { e.preventDefault(); e.stopPropagation(); });
-        root.addEventListener("drop", e => { e.preventDefault(); e.stopPropagation(); void upload(e.dataTransfer.files); });
+        root.addEventListener("drop", e => {
+            e.preventDefault(); e.stopPropagation();
+            // A card dropped past the last card moves to the end; files upload.
+            if (isCardDrag(e)) return move(dragIndex(e), read().length);
+            void upload([...(e.dataTransfer?.files ?? [])]);
+        });
         node.addDOMWidget("mmh3_media_tray", "Media", root, {serialize:false, hideOnZoom:false, getMinHeight:() => 215, getMaxHeight:() => 215});
-        for (const hook of ["onConfigure", "onConnectionsChange"]) {
-            const previous = node[hook];
-            node[hook] = function(...args) { const result = previous?.apply(this, args); queueMicrotask(render); return result; };
-        }
-        const callback = task.callback;
-        task.callback = function(...args) { const result = callback?.apply(this, args); queueMicrotask(render); return result; };
+        for (const hook of ["onConfigure", "onConnectionsChange"]) chainMethod(node, hook, () => queueMicrotask(render));
+        onWidgetChange(task, () => queueMicrotask(render));
         render();
     },
 });

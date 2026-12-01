@@ -2,20 +2,13 @@ from __future__ import annotations
 
 from .h3_contract import h3_latent_contract_from_resource
 
-from .node_support import (
-    CATEGORY,
-    MMH3,
-    MMH3ResourceError,
-    _packet,
-    build_h3_continuation_handover,
-    concat_h3_av_latent,
-    encode_decoded_prefix,
-    get_resource_payload,
-    io,
-    json,
-    prepare_decoded_prefix,
-    split_h3_av_latent,
-)
+import json
+from .node_support import CATEGORY, MMH3, _packet, io
+from .archive import get_resource_payload
+from .continuation import build_h3_continuation_handover
+from .decoded_continuation import encode_decoded_prefix, prepare_decoded_prefix
+from .errors import MMH3ResourceError
+from .h3 import concat_h3_av_latent, split_h3_av_latent
 
 class MMH3H3AudioVAE(io.ComfyNode):
     @classmethod
@@ -224,7 +217,7 @@ class MMH3H3DecodedContinuation(io.ComfyNode):
         return io.Schema(
             node_id="MMH3H3DecodedContinuation",
             display_name="MMH3 H3 Decoded Continuation",
-            category=CATEGORY + "/Continue",
+            category=CATEGORY + "/Advanced", is_dev_only=True,
             description=(
                 "Build an H3 continuation target from the synchronized tail of decoded packet video/audio. "
                 "Normalizes to 24 FPS, stereo 32 kHz, VAE-encodes the prefix and records the lossy round trip."

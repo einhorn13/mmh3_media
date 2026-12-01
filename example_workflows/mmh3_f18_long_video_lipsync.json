@@ -2,7 +2,7 @@
   "id": "ac45126f-f5bc-55b4-a1af-94a83e71a26b",
   "revision": 0,
   "last_node_id": 40,
-  "last_link_id": 73,
+  "last_link_id": 74,
   "nodes": [
     {
       "id": 1,
@@ -1670,6 +1670,16 @@
           }
         },
         {
+          "name": "executed_sigmas",
+          "type": "SIGMAS",
+          "link": 74
+        },
+        {
+          "name": "runtime_settings_json",
+          "type": "STRING",
+          "link": null
+        },
+        {
           "name": "applied_loras_json",
           "type": "STRING",
           "link": 60,
@@ -1828,6 +1838,13 @@
           "type": "STRING",
           "links": [
             72
+          ]
+        },
+        {
+          "name": "executed_sigmas",
+          "type": "SIGMAS",
+          "links": [
+            74
           ]
         }
       ],
@@ -2433,7 +2450,7 @@
       18,
       7,
       31,
-      14,
+      16,
       "STRING"
     ],
     [
@@ -2523,6 +2540,14 @@
       18,
       3,
       "STRING"
+    ],
+    [
+      74,
+      33,
+      3,
+      31,
+      14,
+      "SIGMAS"
     ]
   ],
   "groups": [
@@ -2603,7 +2628,7 @@
         "state": {
           "lastGroupId": 0,
           "lastNodeId": 28,
-          "lastLinkId": 77,
+          "lastLinkId": 78,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -2625,7 +2650,7 @@
             1180,
             40,
             140,
-            80
+            100
           ]
         },
         "inputs": [
@@ -2821,6 +2846,18 @@
             "pos": [
               1180,
               100
+            ]
+          },
+          {
+            "id": "c9102293-b865-5f69-be37-18cab022e172",
+            "name": "executed_sigmas",
+            "type": "SIGMAS",
+            "linkIds": [
+              78
+            ],
+            "pos": [
+              1180,
+              120
             ]
           }
         ],
@@ -3044,7 +3081,8 @@
                 "name": "SIGMAS",
                 "type": "SIGMAS",
                 "links": [
-                  43
+                  43,
+                  78
                 ]
               }
             ],
@@ -3417,6 +3455,14 @@
             "target_id": -20,
             "target_slot": 2,
             "type": "STRING"
+          },
+          {
+            "id": 78,
+            "origin_id": 25,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 3,
+            "type": "SIGMAS"
           }
         ],
         "extra": {}

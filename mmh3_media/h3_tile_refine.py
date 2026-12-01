@@ -71,6 +71,7 @@ def run_native_h3_tile_refine(
     encode_video: Callable[[torch.Tensor], dict[str, Any]],
     sample_joint: Callable[[dict[str, Any], SpatialTile], dict[str, Any]],
     decode_video: Callable[[dict[str, Any]], torch.Tensor],
+    tone_match: bool = False,
 ) -> NativeH3TileRefineResult:
     """Run H3 video refinement one spatial tile at a time.
 
@@ -119,7 +120,7 @@ def run_native_h3_tile_refine(
         sampled_tiles += 1
         return decoded[: tile_video.shape[0]].to(device=tile_video.device, dtype=tile_video.dtype)
 
-    spatial = run_spatial_video_tiles(video, plan, process_tile)
+    spatial = run_spatial_video_tiles(video, plan, process_tile, tone_match=tone_match)
     report = {
         "version": 1,
         "contract": NATIVE_H3_TILE_CONTRACT,

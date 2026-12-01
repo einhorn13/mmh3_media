@@ -114,18 +114,6 @@ def _adaln_dim(module: Any) -> int | None:
     return int(weight.shape[1])
 
 
-def _base_diffusion_model(model: Any) -> Any:
-    direct = getattr(model, "get_model_object", None)
-    if callable(direct):
-        try:
-            value = direct("diffusion_model")
-            if value is not None:
-                return value
-        except AttributeError:
-            pass
-    return getattr(getattr(model, "model", None), "diffusion_model", None)
-
-
 def load_current_h3_fun_patch(folder_paths_module: Any, checkpoint_name: str, model: Any) -> LoadedH3FunPatch:
     import comfy.model_management  # type: ignore
     import comfy.model_patcher  # type: ignore
@@ -196,11 +184,10 @@ def load_current_h3_fun_patch(folder_paths_module: Any, checkpoint_name: str, mo
         dtype=compute_dtype,
     )
     control.requires_grad_(False)
-    patcher_class = getattr(comfy.model_patcher, "CoreModelPatcher", comfy.model_patcher.ModelPatcher)
-    patcher = patcher_class(control, load_device=load_device, offload_device=offload_device)
+    patcher = comfy.model_patcher.CoreModelPatcher(control, load_device=load_device, offload_device=offload_device)
     control.load_state_dict(state_dict, assign=patcher.is_dynamic())
 
-    base_dim = _adaln_dim(_base_diffusion_model(model))
+    base_dim = _adaln_dim(model.get_model_object("diffusion_model"))
     control_dim = _adaln_dim(control)
     if base_dim is not None and control_dim is not None and base_dim != control_dim:
         raise MMH3ResourceError(
@@ -246,7 +233,12 @@ def apply_current_h3_fun_patch(
     sampling = model.get_model_object("model_sampling")
     control_chw = None if control_video is None else control_video[..., :3].movedim(-1, 1)
     source_chw = None if source_video is None else source_video[..., :3].movedim(-1, 1)
-    patch = patch_class(
+    from .window_fun_patch import WindowAwareFunControl
+
+    class H3FunWindowPatch(WindowAwareFunControl, patch_class):
+        pass
+
+    patch = H3FunWindowPatch(
         loaded.patcher,
         vae,
         control_chw,

@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 from .nodes_optimization import h3_optimization_inputs
-from .node_support import CATEGORY, MMH3, MMH3ResourceError, _packet, io, ui
-from .stitch_upscale import (DEFAULT_UPSCALER, UPSCALER_NODE, UPSCALE_ASPECTS,
+from .node_support import CATEGORY, MMH3, _packet, io, ui
+from .errors import MMH3ResourceError
+from .stitch_upscale import (UPSCALE_ASPECTS,
     build_stitch_upscale_expansion, restore_upscale_av, resolve_stitch_upscale_geometry, assemble_upscale_source_audio)
-from .upscaler_adapter import resolve_upscaler_api
+from .upscaler_adapter import DEFAULT_UPSCALER, upscaler_model_options
 from .video_output import trt_decoder_options
+from .validation_policy import ValidationPolicyFingerprint
 
 
-class MMH3H3StitchUpscale(io.ComfyNode):
+class MMH3H3StitchUpscale(ValidationPolicyFingerprint, io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        import folder_paths
         return io.Schema(
             node_id='MMH3H3StitchUpscale', display_name='H3 Upscale + Stitch', category=CATEGORY + "/Assemble",
             description='Upscale an ordered continuation chain, preserve exact AV seams, then decode once. Add more segment inputs; no duplicated generation blocks.',
@@ -35,8 +36,8 @@ class MMH3H3StitchUpscale(io.ComfyNode):
                 ]),
                 io.Float.Input('denoise', default=0.0, min=0.0, max=1.0, step=0.05, advanced=True,
                                tooltip='0 inherits the source-aware amount. 0.05–0.50 is recommended; stronger refinement may replace source structure.'),
-                io.String.Input('upscaler_model', default=DEFAULT_UPSCALER, advanced=True,
-                                tooltip='Installed model filename in latent_upscale_models.'),
+                io.Combo.Input('upscaler_model', options=upscaler_model_options(), default=DEFAULT_UPSCALER, advanced=True,
+                               tooltip='Learned latent upscaler weights from models/latent_upscale_models.'),
                 io.Model.Input('fl2va_model', optional=True, tooltip='Unpatched FL2VA base for T2VA/I2VA/FL2VA segments.'),
                 io.Model.Input('ref2va_model', optional=True, tooltip='Unpatched Ref2VA base, needed only when the chain includes Ref2VA segments.'),
                 io.Int.Input('steps_override', default=0, min=0, max=100, optional=True, advanced=True,
@@ -67,10 +68,8 @@ class MMH3H3StitchUpscale(io.ComfyNode):
         packets = [_packet(segments[key]) for key in sorted(segments, key=lambda key: int(key.rsplit('_', 1)[1]))
                    if segments[key] is not None]
         import nodes
-        backend = nodes.NODE_CLASS_MAPPINGS.get(UPSCALER_NODE)
-        if backend is None:
-            raise MMH3ResourceError('Install Minimax H3 Latent Upscaler (3D) to use Upscale + Stitch')
-        upscaler_api = resolve_upscaler_api(backend)
+        from .upscaler_adapter import select_upscaler_api
+        upscaler_api = select_upscaler_api(nodes.NODE_CLASS_MAPPINGS)
         plan = resolve_stitch_upscale_geometry(packets, resolution)
         outputs, graph, summary = build_stitch_upscale_expansion(
             packets, width=plan.target_width, height=plan.target_height, denoise=denoise,

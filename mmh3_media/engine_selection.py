@@ -43,21 +43,28 @@ def catalog(folder: str, tokens: Iterable[str], exclude: Iterable[str] = (), *,
     return sorted((list_files or model_files)(folder), key=rank) or [NO_MODEL_PLACEHOLDER]
 
 
-def select_checkpoint(requested: str, family: str, files: Iterable[str]) -> str:
+def select_checkpoint(requested: str, family: str, files: Iterable[str], *, omniref: bool = False) -> str:
+    from .fasth3_omniref import omniref_checkpoint_names
+    from .fasth3_v2 import is_fasth3_v2_checkpoint
+    def supported(name):
+        lower = name.lower()
+        return (lower.endswith('.safetensors') and not any(t in lower for t in
+                ('hyperflow', 'flash', 'quantfunc', 'hybrid', 'vdn', 'pdmd'))
+                and ('minimax' in lower or 'h3' in lower))
     if requested != "Auto":
+        if requested.lower().endswith(".gguf") or any(t in requested.lower() for t in ("hyperflow", "quantfunc", "vdn", "pdmd")):
+            raise MMH3ResourceError("This checkpoint needs a different H3 runtime/loader: " + requested)
         return requested
-    files = list(files)
-    candidates = sorted(name for name in files if family in PurePosixPath(name.replace("\\", "/")).name.lower())
+    if omniref:
+        checkpoints = omniref_checkpoint_names(files)
+        if not checkpoints:
+            raise MMH3ResourceError("Install an official FastH3 OmniRef INT8 ConvRot or BF16 checkpoint in models/diffusion_models")
+        return checkpoints[0]
+    candidates = [n for n in files if supported(n) and family in PurePosixPath(n.replace("\\", "/")).name.lower()
+                  and not is_fasth3_v2_checkpoint(n)]
     if not candidates:
-        if not files:
-            raise MMH3ResourceError("No diffusion checkpoints found. Add a model or select one in H3 Engine.")
-        # Prefer any H3 checkpoint over an unrelated model that merely sorts first.
-        fallback = sorted(files, key=lambda name: (not any(t in name.lower() for t in ("h3", "minimax")), name.lower()))[0]
-        LOGGER.warning("H3 Engine: no checkpoint name identifies %s; trying %s", family, fallback)
-        return fallback
-    if len(candidates) > 1:
-        LOGGER.warning("H3 Engine: several %s checkpoints found; using %s. Select a file explicitly to change it.", family, candidates[0])
-    return candidates[0]
+        raise MMH3ResourceError(f"No compatible {family} checkpoint found; select a supported H3 safetensors explicitly")
+    return min(candidates, key=lambda n: ('pruned_int8_convrot' not in n.lower(), n.lower()))
 
 
 def select_asset(folder: str, requested: str, tokens: Iterable[str], exclude: Iterable[str] = (), *,
@@ -68,12 +75,18 @@ def select_asset(folder: str, requested: str, tokens: Iterable[str], exclude: It
     choices = catalog(folder, tokens, exclude, list_files=list_files)
     if choices == [NO_MODEL_PLACEHOLDER]:
         raise MMH3ResourceError(f"No {folder} files found. Install or select a model in H3 Engine.")
-    result = choices[0]
-    lower = result.lower()
-    if not all(token in lower for token in tokens) or any(token in lower for token in exclude):
-        LOGGER.warning("H3 Engine: no %s file matches %s; trying %s", folder, ', '.join(tokens), result)
-    else:
-        LOGGER.info("H3 Engine: Auto selected %s", result)
+    matches = [n for n in choices if all(t in n.lower() for t in tokens)
+               and not any(t in n.lower() for t in exclude)]
+    if folder == 'text_encoders':
+        matches = [n for n in choices if 'qwen' in n.lower() and ('h3' in n.lower() or 'minimax' in n.lower())]
+    if folder == 'vae':
+        if 'video' in tokens:
+            matches = [n for n in choices if all(t in n.lower() for t in tokens if t != 'video') and 'vae' in n.lower() and 'audio' not in n.lower()]
+        matches = [n for n in matches if not any(t in n.lower() for t in ('sol', 'taeh', 'lightvae', 'decoder'))]
+    if not matches:
+        raise MMH3ResourceError(f"No compatible {folder} asset matches {tokens}; install or select one explicitly")
+    result = min(matches, key=lambda n: ('int8_convrot' not in n.lower(), n.lower()))
+    LOGGER.info("H3 Engine: Auto selected %s", result)
     return result
 
 

@@ -439,6 +439,30 @@
           "widget": {
             "name": "speed"
           }
+        },
+        {
+          "name": "decoder_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "decoder_vae_name"
+          }
+        },
+        {
+          "name": "vae_compute_dtype",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_compute_dtype"
+          }
+        },
+        {
+          "name": "context_windows",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "context_windows"
+          }
         }
       ],
       "outputs": [
@@ -459,6 +483,9 @@
         "auto",
         "[]",
         "None",
+        "Off",
+        "Same as encoder",
+        "default",
         "Off"
       ]
     },
@@ -781,6 +808,11 @@
           "name": "video",
           "type": "VIDEO",
           "link": 8
+        },
+        {
+          "name": "review_project",
+          "type": "STRING",
+          "link": null
         }
       ],
       "outputs": [

@@ -9,18 +9,22 @@ from .errors import MMH3ResourceError
 from .node_support import CATEGORY, MMH3, _packet, folder_paths, io
 from .engine_selection import parse_engine_config, select_asset, select_checkpoint, select_control_checkpoint, warn_model_family
 from .segment_plan import SEGMENT_ACTIONS
+from .validation_policy import ValidationPolicyFingerprint
 from .h3_fun_model_patch import available_h3_fun_checkpoints
 
 LOGGER = logging.getLogger(__name__)
 
 
 def _selected_profile(profile, family, checkpoint, lora_files, lora_config=""):
-    from .fasth3_v2 import is_fasth3_v2_checkpoint
+    from .fasth3_omniref import FASTH3_OMNIREF_LABEL, is_omniref_checkpoint
+    from .fasth3_v2 import FASTH3_V2_LABEL, is_fasth3_v2_checkpoint
     from .sampling_presets import build_sampling_preset, TURBO_4_PROFILE
     selected = dict(profile) if isinstance(profile, dict) else {"profile": str(profile)}
     if selected.get("profile") == "Auto":
-        if is_fasth3_v2_checkpoint(checkpoint):
-            selected = {"profile": "FastH3 V2 - 8 steps"}
+        if is_omniref_checkpoint(checkpoint):
+            selected = {"profile": FASTH3_OMNIREF_LABEL}
+        elif is_fasth3_v2_checkpoint(checkpoint):
+            selected = {"profile": FASTH3_V2_LABEL}
         else:
             from .sampling_presets import resolve_installed_lora
             from .turbo_loras import turbo_lora_mode
@@ -77,18 +81,36 @@ def _build_engine(graph, config, task, *, source_packet=None):
     only when the source records some, because a packet literal is never cached.
     """
     from types import SimpleNamespace
+    from .fasth3_omniref import FASTH3_OMNIREF_PROFILE, is_omniref_checkpoint
     from .fasth3_v2 import is_fasth3_v2_checkpoint
+    from .engine_features import context_settings, decoder_graph
+    from .sampling_presets import UI_PROFILE_NAMES
     family = "ref2va" if task == "ref2va" else "fl2va"
-    checkpoint = select_checkpoint(config.get("checkpoint", "Auto"), family, folder_paths.get_filename_list("diffusion_models"))
+    requested = config.get("profile", "Auto")
+    label = requested.get("profile") if isinstance(requested, dict) else requested
+    omniref_profile = UI_PROFILE_NAMES.get(label, label) == FASTH3_OMNIREF_PROFILE
+    checkpoint = select_checkpoint(config.get("checkpoint", "Auto"), family,
+                                   folder_paths.get_filename_list("diffusion_models"), omniref=omniref_profile)
     warn_model_family(task, checkpoint)
-    profile = _selected_profile(config.get("profile", "Auto"), family, checkpoint, folder_paths.get_filename_list("loras"), config.get("loras", ""))
+    profile = _selected_profile(requested, family, checkpoint, folder_paths.get_filename_list("loras"), config.get("loras", ""))
     fast = is_fasth3_v2_checkpoint(checkpoint)
-    model = (graph.node("MMH3FastH3V2Model", checkpoint=checkpoint) if fast
-             else graph.node("UNETLoader", unet_name=checkpoint, weight_dtype="default"))
-    clip = graph.node("CLIPLoader", clip_name=select_asset("text_encoders", config.get("clip_name", "Auto"), ("qwen", "minimax", "h3")),
-                      type="minimax", device="default")
-    video_vae = graph.node("VAELoader", vae_name=select_asset("vae", config.get("video_vae_name", "Auto"), ("minimax", "h3", "video"), ("audio",)))
-    audio_vae = graph.node("VAELoader", vae_name=select_asset("vae", config.get("audio_vae_name", "Auto"), ("minimax", "h3", "audio")))
+    if is_omniref_checkpoint(checkpoint):
+        model = graph.node("MMH3FastH3OmniRefModel", checkpoint=checkpoint)
+    elif fast:
+        model = graph.node("MMH3FastH3V2Model", checkpoint=checkpoint)
+    else:
+        model = graph.node("UNETLoader", unet_name=checkpoint, weight_dtype="default")
+    assets = {
+        'checkpoint': checkpoint,
+        'clip_name': select_asset("text_encoders", config.get("clip_name", "Auto"), ("qwen", "minimax", "h3")),
+        'video_vae_name': select_asset("vae", config.get("video_vae_name", "Auto"), ("minimax", "h3", "video"), ("audio",)),
+        'audio_vae_name': select_asset("vae", config.get("audio_vae_name", "Auto"), ("minimax", "h3", "audio"))}
+    if 'sol' in assets['video_vae_name'].lower():
+        raise MMH3ResourceError('Use Decoder VAE for Sol; Video VAE must include an encoder')
+    clip = graph.node("CLIPLoader", clip_name=assets['clip_name'], type="minimax", device="default")
+    video_vae = graph.node("VAELoader", vae_name=assets['video_vae_name'])
+    decoder = decoder_graph(graph, video_vae.out(0), dict(config, video_vae_name=assets['video_vae_name']))
+    audio_vae = graph.node("VAELoader", vae_name=assets['audio_vae_name'])
     sampling_inputs = dict(model=model.out(0), task_family=family, turbo_loras_json=config.get("loras", ""),
                            **_dynamic_inputs("profile", profile))
     if source_packet is not None:
@@ -108,16 +130,20 @@ def _build_engine(graph, config, task, *, source_packet=None):
     return SimpleNamespace(family=family, checkpoint=checkpoint, profile=profile, fast=fast,
                            clip=sampling.out(8) if source_packet is not None else clip.out(0),
                            video_vae=video_vae.out(0), audio_vae=audio_vae.out(0),
-                           sampling=sampling, optimized=optimized, base_model=optimized.out(0))
+                           sampling=sampling, optimized=optimized, base_model=optimized.out(0), decoder=decoder,
+                           context=context_settings(config.get("context_windows")), config=dict(config, resolved_assets=assets))
 
 
 def _sample(graph, engine, conditioning, seed, latent):
     model = graph.node("MiniMaxH3SigmaShift", model=engine.base_model, shift_video=engine.sampling.out(2),
                        shift_audio=engine.sampling.out(3)).out(0)
+    from .engine_features import apply_context
+    model = apply_context(graph, model, engine.context)
     guider = graph.node("BasicGuider", model=model, conditioning=conditioning)
     noise = graph.node("RandomNoise", noise_seed=seed)
     sampler = graph.node("KSamplerSelect", sampler_name=engine.sampling.out(4))
     sigmas = graph.node("MMH3H3Scheduler", model=model, scheduler=engine.sampling.out(5), steps=engine.sampling.out(1), denoise=1.0)
+    engine.executed_sigmas = sigmas.out(0)
     return graph.node("SamplerCustomAdvanced", noise=noise.out(0), guider=guider.out(0), sampler=sampler.out(0),
                       sigmas=sigmas.out(0), latent_image=latent).out(0)
 
@@ -125,7 +151,8 @@ def _sample(graph, engine, conditioning, seed, latent):
 def _provenance(engine):
     """PackH3Result inputs recording how the engine sampled."""
     return dict(sampling_profile_json=engine.sampling.out(0), applied_loras_json=engine.sampling.out(7),
-                optimization_profile_json=engine.optimized.out(1))
+                optimization_profile_json=engine.optimized.out(1), executed_sigmas=engine.executed_sigmas,
+                runtime_settings_json=json.dumps(dict(engine.config, resolved_checkpoint=engine.checkpoint, context_windows_effective=engine.context)))
 
 
 def _decode_inputs():
@@ -141,7 +168,7 @@ def _decode_and_pack(graph, engine, *, packet, latent, audio, operation, mode=""
     """Decode the sampled AV latent and record a result packet; returns (packet, video) links."""
     options = options or {}
     separated = graph.node("MMH3H3AVSeparate", av_latent=latent)
-    decoded = graph.node("MMH3H3DecodeVideo", samples=separated.out(0), vae=engine.video_vae, audio=audio,
+    decoded = graph.node("MMH3H3DecodeVideo", samples=separated.out(0), vae=engine.decoder, audio=audio,
                          decode_mode=options.get("decode_mode", "vae"), trt_decoder=options.get("trt_decoder", "auto"),
                          streaming=options.get("streaming", "auto"))
     packed = graph.node("MMH3PackH3Result", packet=packet, latent=latent, video=decoded.out(0), audio=audio,
@@ -193,7 +220,7 @@ class MMH3H3Engine(io.ComfyNode):
         profile.options.insert(0, io.DynamicCombo.Option("Auto", []))
         return io.Schema(node_id="MMH3H3Engine", display_name="H3 Engine", category=CATEGORY + "/Generate",
             essentials_category="MMH3", search_aliases=["H3 models", "H3 quality", "H3 sampling"],
-            description="Choose models, sampling, LoRAs and optimizations. Auto selects the task checkpoint and uses Turbo only when its matching LoRA is available.",
+            description="Choose models, sampling, LoRAs and optimizations. Auto follows the task and uses the native preset for a selected FastH3 checkpoint. For a base checkpoint, Auto uses Turbo only if its matching LoRA is installed.",
             inputs=[
                 io.Combo.Input("checkpoint", options=["Auto"] + folder_paths.get_filename_list("diffusion_models"), default="Auto", tooltip="Auto follows the task; select any model explicitly to use it with any task."),
                 io.Combo.Input("clip_name", display_name="Text encoder", options=["Auto"] + folder_paths.get_filename_list("text_encoders"), default="Auto"),
@@ -207,15 +234,22 @@ class MMH3H3Engine(io.ComfyNode):
                     io.DynamicCombo.Option("Off", []),
                     io.DynamicCombo.Option("Custom", h3_optimization_inputs()),
                 ], tooltip="Off uses ComfyUI defaults, or the preset's own optimizations (Einhorn). Custom exposes attention, FP16 and SageAttention options."),
+                io.Combo.Input("decoder_vae_name", display_name="Decoder VAE", options=["Same as encoder", "Sol Auto"] + folder_paths.get_filename_list("vae"), default="Same as encoder", optional=True, advanced=True),
+                io.Combo.Input("vae_compute_dtype", options=["default", "fp16", "bf16", "fp32"], default="default", optional=True, advanced=True),
+                io.DynamicCombo.Input("context_windows", options=[io.DynamicCombo.Option("Off", []),
+                    io.DynamicCombo.Option("Native H3", [io.Int.Input("context_length", default=124, min=22, step=17),
+                        io.Int.Input("context_overlap", default=39, min=5, step=17), io.Boolean.Input("freenoise", default=True)])],
+                    optional=True, extra_dict={"advanced": True}),
             ], outputs=[io.String.Output("engine", display_name="Engine")])
 
     @classmethod
     def execute(cls, checkpoint, clip_name, video_vae_name, audio_vae_name, profile,
-                mode="auto", lora_entries_json="[]", lora_catalog="None", speed="Off"):
+                mode="auto", lora_entries_json="[]", lora_catalog="None", speed="Off", decoder_vae_name="Same as encoder", vae_compute_dtype="default", context_windows="Off"):
         from .turbo_loras import build_lora_selection
         config = {"checkpoint": checkpoint, "clip_name": clip_name, "video_vae_name": video_vae_name,
                   "audio_vae_name": audio_vae_name, "profile": profile,
-                  "loras": build_lora_selection(mode, lora_entries_json), "speed": speed}
+                  "loras": build_lora_selection(mode, lora_entries_json), "speed": speed,
+                  "decoder_vae_name": decoder_vae_name, "vae_compute_dtype": vae_compute_dtype, "context_windows": context_windows}
         return io.NodeOutput(json.dumps(config, ensure_ascii=False, sort_keys=True))
 
     @classmethod
@@ -225,7 +259,7 @@ class MMH3H3Engine(io.ComfyNode):
                 for name in ("diffusion_models", "text_encoders", "vae", "loras")}
 
 
-class MMH3F01Generate(io.ComfyNode):
+class MMH3F01Generate(ValidationPolicyFingerprint, io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="MMH3F01Generate", display_name="H3 Generate", category=CATEGORY + "/Generate",
@@ -317,12 +351,13 @@ class MMH3F01Save(io.ComfyNode):
                             io.Combo.Input("format", options=["auto", "mp4", "mkv", "webm"], default="auto"),
                             io.Combo.Input("codec", options=["auto", "h264", "av1"], default="auto"),
                         ]),
-                    ])],
+                    ]), io.String.Input("review_project", optional=True, force_input=True,
+                                       tooltip="Project ID for registering a repaired draft in Project Manager.")],
             outputs=[MMH3.Output("packet"), io.String.Output("archive_path")],
             hidden=[io.Hidden.prompt, io.Hidden.extra_pnginfo], is_output_node=True)
 
     @classmethod
-    def execute(cls, packet, video=None, filename_prefix="MMH3/Generate", save_video=True, save_archive=True, options="Auto"):
+    def execute(cls, packet, video=None, filename_prefix="MMH3/Generate", save_video=True, save_archive=True, options="Auto", review_project=""):
         # Save here rather than expanding: the frontend keeps only the last UI
         # message per node, so an expansion would replace the video player.
         from .nodes_delivery import save_video_result
@@ -341,13 +376,21 @@ class MMH3F01Save(io.ComfyNode):
         if save_archive:
             result, path, card = save_archive_result(result, filename_prefix)
             preview.update(card)
+            if review_project:
+                from .project_manager import ProjectManager
+                manager = ProjectManager(folder_paths.get_input_directory(), folder_paths.get_output_directory())
+                state = manager.state(review_project)
+                try:
+                    manager.add_candidate(review_project, manager.selector(path), state["state"]["state_digest"])
+                except (ValueError, OSError, MMH3ResourceError) as exc:
+                    raise MMH3ResourceError(f"Repair saved at {path}. Could not add the take to the project: {exc}") from exc
         return io.NodeOutput(result, str(path), ui=preview or None)
 
 
 _DECODED_ACTION = "Continue from video"
 
 
-class MMH3F02Continue(io.ComfyNode):
+class MMH3F02Continue(ValidationPolicyFingerprint, io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="MMH3F02Continue", display_name="H3 Continue", category=CATEGORY + "/Continue",
@@ -491,7 +534,7 @@ class MMH3F02Continue(io.ComfyNode):
         return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(_summary(engine_graph, summary)))
 
 
-class MMH3H3Edit(io.ComfyNode):
+class MMH3H3Edit(ValidationPolicyFingerprint, io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="MMH3H3Edit", display_name="H3 Edit", category=CATEGORY + "/Edit",
@@ -518,6 +561,13 @@ class MMH3H3Edit(io.ComfyNode):
                         io.Int.Input("gap_frames", default=46, min=1, max=3600),
                         io.Combo.Input("missing_audio", options=["error", "silence", "generate"], default="error"),
                     ]),
+                    io.DynamicCombo.Option("Repair interval", [
+                        io.Float.Input("start_seconds", default=0.0, min=0.0, max=86400.0, step=0.001),
+                        io.Float.Input("end_seconds", default=1.0, min=0.0, max=86400.0, step=0.001),
+                        io.Boolean.Input("keep_audio", default=True),
+                        io.String.Input("project_binding", optional=True, force_input=True,
+                                        tooltip="Project Manager source and revision for this repair."),
+                    ]),
                 ]),
                 io.String.Input("prompt", default="", multiline=True, dynamic_prompts=False,
                                 tooltip="Describe the edited result. Blank keeps the source prompt."),
@@ -540,6 +590,16 @@ class MMH3H3Edit(io.ComfyNode):
         engine_graph = _build_engine(graph, config, source.manifest.get("generation", {}).get("task", "t2va"))
         video_vae, audio_vae = engine_graph.video_vae, engine_graph.audio_vae
         bridge = mode.get("mode") == "Bridge two clips"
+        repair = mode.get("mode") == "Repair interval"
+        if repair:
+            prompt = prompt.strip() or source.manifest.get("generation", {}).get("prompt", "")
+            seed = source.manifest.get("generation", {}).get("seed", 0) if seed == -1 else seed
+            if mode.get("project_binding"):
+                from .project_manager import ProjectManager
+                manager = ProjectManager(folder_paths.get_input_directory(), folder_paths.get_output_directory())
+                source = manager.bind_repair_draft(source, json.loads(mode["project_binding"]), prompt, seed)
+            else:
+                source = source.edit_metadata(prompt=prompt, seed=seed)
         if bridge:
             if packet_b is None:
                 raise MMH3ResourceError("Bridge two clips needs Source B")
@@ -550,14 +610,28 @@ class MMH3H3Edit(io.ComfyNode):
         else:
             if packet_b is not None:
                 LOGGER.warning("H3 Edit: Source B is used only by Bridge two clips")
-            unpack = graph.node("MMH3Unpack", packet=source)
-            policy = dict(packet=source, latent=unpack.out(0), video_policy=mode.get("video_policy", "all"),
+            resource = source.primary("latent")
+            if resource is None:
+                raise MMH3ResourceError("H3 Edit requires a primary H3 AV latent")
+            latent = resource.materialize()
+            policy = dict(packet=source, latent=latent, video_policy=mode.get("video_policy", "all"),
                           audio_policy=mode.get("audio_policy", "preserve"), audio_intervals_json=mode.get("audio_intervals_json", "[]"),
                           preserve_audio=mode.get("preserve_audio", True))
             if video_mask is not None:
                 policy["video_mask"] = video_mask
-            prepared = graph.node("MMH3AVEditPolicy", **policy)
-            geometry = dict(width_override=unpack.out(12), height_override=unpack.out(13), frames_override=unpack.out(14))
+            if repair:
+                prepared = graph.node("MMH3RepairSegmentPlan", packet=source, latent=latent,
+                    mode="replace", start_seconds=mode["start_seconds"], end_seconds=mode["end_seconds"],
+                    audio="preserve" if mode.get("keep_audio", True) else "regenerate", seam_width_frames=16)
+            else:
+                prepared = graph.node("MMH3AVEditPolicy", **policy)
+            generation = source.manifest.get("generation", {})
+            geometry = {}
+            for name in ("width", "height", "frames"):
+                try:
+                    geometry[f"{name}_override"] = int(generation.get(name) or 0)
+                except (TypeError, ValueError):
+                    geometry[f"{name}_override"] = 0
         condition = graph.node("MMH3H3AutoCondition", packet=prepared.out(0), clip=engine_graph.clip, video_vae=video_vae,
                                audio_vae=audio_vae, prompt_override=prompt.strip(), seed_override=int(seed), **geometry)
         sampled = _sample(graph, engine_graph, condition.out(0), condition.out(2), prepared.out(1))
@@ -566,13 +640,21 @@ class MMH3H3Edit(io.ComfyNode):
         audio = graph.node("VAEDecodeAudio", samples=separated.out(1), vae=audio_vae).out(0)
         result_packet = prepared.out(0)
         if not bridge:
+            soundtrack = (source.get_primary("audio") or source.get_primary("video")) if repair else None
             delivered = graph.node("MMH3AVEditAudio", packet=prepared.out(0), decoded_audio=audio,
-                                   delivery_policy=mode.get("delivery_policy", "original_when_preserved"),
-                                   audio_fit=mode.get("audio_fit", "cut"), audio_source=mode.get("audio_source", "auto"))
+                                   delivery_policy="repair_interval" if repair else mode.get("delivery_policy", "original_when_preserved"),
+                                   audio_fit=mode.get("audio_fit", "cut"), audio_source=soundtrack["id"] if soundtrack else mode.get("audio_source", "auto"))
             audio, result_packet = delivered.out(0), delivered.out(1)
+        operation = "two_clip_av_bridge" if bridge else "independent_av_edit"
+        origin = "derived"
+        if repair:
+            from .h3_contract import h3_latent_contract_from_resource
+            operation = "segment_repair"
+            # The new sample and protected cells share the original native AV grid.
+            if h3_latent_contract_from_resource(source.get_primary("latent"))["origin"] == "sampler_output":
+                origin = "sampler_output"
         result, video = _decode_and_pack(graph, engine_graph, packet=result_packet, latent=restored.out(0), audio=audio,
-                                         operation="two_clip_av_bridge" if bridge else "independent_av_edit",
-                                         info=prepared.out(2), options=options, latent_origin="derived")
+                                         operation=operation, info=prepared.out(2), options=options, latent_origin=origin)
         if bridge:
             # Deliver only the generated middle; the packet keeps the full bridged timeline.
             video = graph.node("MMH3BridgeMiddle", video=video, bridge_info_json=prepared.out(2)).out(0)
@@ -668,7 +750,7 @@ def _as_video(value):
 
 def _put_control(packet, video, usage, control_kind=None):
     from .h3_resource_semantics import make_control_resource_contract
-    from .node_support import describe_media_payload
+    from .media_metadata import describe_media_payload
     from .resource_model import descriptor_from_media_metadata
     return packet.put_with_id(video, kind="video", role="control" if usage == "control_video" else "context",
         name=f"{control_kind or usage} control video" if usage == "control_video" else "Inpaint source video",
@@ -685,7 +767,7 @@ class MMH3H3Redecode(io.ComfyNode):
             essentials_category="MMH3", search_aliases=["final decode", "decode without resampling"],
             description="Re-decode a saved H3 latent without running the sampler again. Existing packet audio is reused.",
             inputs=[MMH3.Input("packet"),
-                    io.Combo.Input("video_vae_name", display_name="Video VAE", options=["Auto"] + folder_paths.get_filename_list("vae"), default="Auto"),
+                    io.Combo.Input("video_vae_name", display_name="Video VAE", options=["Auto", "Sol Auto"] + folder_paths.get_filename_list("vae"), default="Auto"),
                     io.Combo.Input("decode_mode", display_name="Video decoder", options=["vae", "draft", "trt"], default="vae"),
                     io.Combo.Input("trt_decoder", options=trt_decoder_options(), default="auto", advanced=True),
                     io.Combo.Input("streaming", options=["auto", "off", "stream"], default="auto", advanced=True),
@@ -695,6 +777,8 @@ class MMH3H3Redecode(io.ComfyNode):
     @classmethod
     def execute(cls, packet, video_vae_name="Auto", decode_mode="vae", trt_decoder="auto", streaming="auto", audio=None):
         from comfy_execution.graph_utils import GraphBuilder
+        from .h3 import split_h3_av_latent
+        from .h3_contract import h3_latent_contract_from_resource
         value = _packet(packet)
         latent = value.get_primary("latent")
         if latent is None:
@@ -703,18 +787,23 @@ class MMH3H3Redecode(io.ComfyNode):
         if audio is None and audio_resource is not None:
             audio = value.ref(audio_resource["id"]).materialize()
         graph = GraphBuilder()
-        separated = graph.node("MMH3H3AVSeparate", av_latent=value.ref(latent["id"]).materialize())
-        vae_name = select_asset("vae", video_vae_name, ("minimax", "h3", "video"), ("audio",))
-        vae = graph.node("VAELoader", vae_name=vae_name)
+        video_latent, audio_latent = split_h3_av_latent(value.ref(latent["id"]).materialize())
+        from .engine_features import decoder_graph
+        if video_vae_name == 'Sol Auto':
+            decoder = decoder_graph(graph, None, {'decoder_vae_name': 'Sol Auto'})
+        else:
+            vae_name = select_asset("vae", video_vae_name, ("minimax", "h3", "video"), ("audio",))
+            vae = graph.node("VAELoader", vae_name=vae_name)
+            decoder = graph.node('MMH3H3DecoderInfo', vae=vae.out(0), weights=vae_name).out(0)
         if audio is None:
             audio_name = select_asset("vae", "Auto", ("minimax", "h3", "audio"))
             audio_vae = graph.node("VAELoader", vae_name=audio_name)
-            audio = graph.node("VAEDecodeAudio", samples=separated.out(1), vae=audio_vae.out(0)).out(0)
-        decoded = graph.node("MMH3H3DecodeVideo", samples=separated.out(0), vae=vae.out(0), audio=audio,
+            audio = graph.node("VAEDecodeAudio", samples=audio_latent, vae=audio_vae.out(0)).out(0)
+        decoded = graph.node("MMH3H3DecodeVideo", samples=video_latent, vae=decoder, audio=audio,
                              decode_mode=decode_mode, trt_decoder=trt_decoder, streaming=streaming)
         packed = graph.node("MMH3PackH3Result", packet=value, video=decoded.out(0), audio=audio,
                             operation="redecode", mode=decode_mode, status="Decoded existing latent without sampling",
-                            process_info_json="{}", latent_origin="sampler_output")
+                            process_info_json="{}", latent_origin=h3_latent_contract_from_resource(latent)["origin"])
         return io.NodeOutput(packed.out(0), decoded.out(0), expand=graph.finalize())
 
 

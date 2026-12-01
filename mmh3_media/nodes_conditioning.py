@@ -2,22 +2,15 @@
 from __future__ import annotations
 
 from .generation_contract import H3_CONTINUATION_FAMILIES, resolve_h3_continuation_family
-from .node_support import (
-    CATEGORY,
-    H3_LATENT_ORIGINS,
-    MMH3,
-    MMH3ResourceError,
-    _packet,
-    _parse_object,
-    build_h3_expansion,
-    io,
-    json,
-    materialize_video_reference,
-    pack_h3_result,
-    resolve_packet,
-    resolve_reference_set,
-    torch,
-)
+import json
+import torch
+from .node_support import CATEGORY, MMH3, _packet, _parse_object, io
+from .comfy_h3_expansion import build_h3_expansion
+from .constants import H3_LATENT_ORIGINS
+from .errors import MMH3ResourceError
+from .h3_references import materialize_video_reference
+from .process_result import pack_h3_result
+from .resolution import resolve_packet, resolve_reference_set
 from .reference_sizing import native_reference_image_size, reference_image_sizing_from_manifest, reference_resize_dimensions
 
 
@@ -441,6 +434,8 @@ class MMH3PackH3Result(io.ComfyNode):
                     optional=True,
                     advanced=True,
                 ),
+                io.Sigmas.Input("executed_sigmas", optional=True),
+                io.String.Input("runtime_settings_json", default="", optional=True, advanced=True, force_input=True),
                 io.String.Input("applied_loras_json", default="", multiline=True, optional=True, advanced=True),
                 io.String.Input("control_process_info_json", default="", multiline=True, optional=True, advanced=True),
                 io.Combo.Input(
@@ -476,6 +471,8 @@ class MMH3PackH3Result(io.ComfyNode):
         optimization_profile_json: str = "",
         applied_loras_json: str = "",
         control_process_info_json: str = "",
+        executed_sigmas=None,
+        runtime_settings_json="",
     ) -> io.NodeOutput:
         applied_loras = None
         if applied_loras_json.strip():
@@ -515,6 +512,14 @@ class MMH3PackH3Result(io.ComfyNode):
             process_info["optimization"] = _parse_object(
                 optimization_profile_json, "optimization_profile_json"
             )
+        from .engine_features import runtime_identity
+        process_info['runtime'] = runtime_identity()
+        if runtime_settings_json:
+            process_info['runtime_settings'] = _parse_object(runtime_settings_json, 'runtime_settings_json')
+            from .engine_features import asset_identities
+            process_info['runtime_assets'] = asset_identities(process_info['runtime_settings'])
+        if executed_sigmas is not None:
+            process_info.setdefault('sampling', {}).update(executed_sigmas=executed_sigmas.detach().cpu().tolist(), sigma_dtype=str(executed_sigmas.dtype))
         result = pack_h3_result(
             _packet(packet),
             latent=latent,

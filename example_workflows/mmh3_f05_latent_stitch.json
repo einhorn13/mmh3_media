@@ -561,6 +561,16 @@
           }
         },
         {
+          "name": "executed_sigmas",
+          "type": "SIGMAS",
+          "link": null
+        },
+        {
+          "name": "runtime_settings_json",
+          "type": "STRING",
+          "link": null
+        },
+        {
           "name": "applied_loras_json",
           "type": "STRING",
           "link": null,

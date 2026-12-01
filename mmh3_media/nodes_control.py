@@ -16,18 +16,9 @@ from .h3_fun_model_patch import (
     load_current_h3_fun_patch,
     current_patch_preflight_info,
 )
-from .node_support import (
-    CATEGORY,
-    MMH3,
-    MMH3ResourceError,
-    InputImpl,
-    Types,
-    _packet,
-    folder_paths,
-    io,
-    json,
-    ui,
-)
+import json
+from .node_support import CATEGORY, MMH3, InputImpl, Types, _packet, folder_paths, io, ui
+from .errors import MMH3ResourceError
 
 from .h3_resource_semantics import find_control_resource
 from .inpaint_prepare import (

@@ -8,9 +8,12 @@ from .long_video_ui import expand_api
 
 
 def refinement_template(packet, *, method, scale, checkpoint, clip_name, video_vae_name, audio_vae_name,
-                        denoise, steps, audio_policy, tile_width=640, tile_height=384, overlap=64, mask=None):
+                        denoise, steps, audio_policy, tile_width=640, tile_height=384, overlap=64, mask=None,
+                        tone_match=False):
     if method not in {"full_frame", "tiles", "masked_tiles"}:
         raise MMH3ResourceError("Unknown refinement method")
+    if tone_match and method == 'full_frame':
+        raise MMH3ResourceError('Tone correction requires tiles or masked_tiles')
     if method == "masked_tiles" and mask is None:
         raise MMH3ResourceError("Masked refinement needs a MASK input")
     if method != "masked_tiles" and mask is not None:
@@ -40,6 +43,8 @@ def refinement_template(packet, *, method, scale, checkpoint, clip_name, video_v
     if method != "full_frame":
         tile_key, tile = find("MMH3H3NativeTileRefine")
         tile["inputs"].update(tile_width=tile_width, tile_height=tile_height, overlap=overlap)
+        if tone_match:
+            tile['inputs']['tone_match'] = True
         if method == "masked_tiles":
             template["MaskRestore"] = {"class_type": "MMH3RefineMaskRestore", "inputs": {
                 "source_video": tile["inputs"]["video"], "refined_video": [tile_key, 1],
@@ -98,12 +103,38 @@ class _Ports:
         return self.values[index]
 
 
-def expand_refinement(graph, packet, options, mask=None):
+def expand_refinement(graph, packet, options, mask=None, engine_config=None):
     template, source, result = refinement_template(packet, mask=mask, **options)
     template.pop(source)
     if mask is not None:
         template["MaskRestore"]["inputs"]["mask"] = mask
-    nodes = expand_api(graph, template, external_nodes={source: _Ports([packet])})
+    external = {source: _Ports([packet])}
+    if engine_config:
+        from .engine_features import decoder_graph, context_settings
+        # Decoder selection affects delivery only; all conditioning retains the encoder VAE.
+        for node in template.values():
+            if node['class_type'] == 'MMH3H3VideoDecode':
+                port = node['inputs']['vae']
+                loader = template[port[0]]
+                encoder = graph.node('VAELoader', **loader['inputs']).out(port[1])
+                decoder = decoder_graph(graph, encoder, engine_config)
+                external['DecoderChoice'] = _Ports([decoder])
+                node['inputs']['vae'] = ['DecoderChoice', 0]
+        settings = context_settings(engine_config.get('context_windows'))
+        if settings:
+            if options['method'] != 'full_frame':
+                raise MMH3ResourceError('Native H3 context windows currently require full_frame refine')
+            shifts = [key for key, node in template.items() if node['class_type'] == 'MiniMaxH3SigmaShift']
+            # Insert into the API template so links remain expansion-local.
+            import nodes as runtime_nodes
+            from .engine_features import require_node
+            require_node(runtime_nodes.NODE_CLASS_MAPPINGS, 'MiniMaxH3ContextWindows', ('model', 'context_length', 'context_overlap', 'fuse_method', 'freenoise'))
+            for key in shifts:
+                for node in template.values():
+                    if node['inputs'].get('model') == [key, 0]:
+                        node['inputs']['model'] = ['H3Context' + key, 0]
+                template['H3Context' + key] = dict(class_type='MiniMaxH3ContextWindows', inputs=dict(model=[key, 0], **settings))
+    nodes = expand_api(graph, template, external_nodes=external)
     pack = template[result]
     video_ref = pack["inputs"]["video"]
     return nodes[result].out(0), nodes[video_ref[0]].out(video_ref[1])

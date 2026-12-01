@@ -6,7 +6,7 @@ from functools import lru_cache
 import zipfile
 
 from .archive import get_representation_bytes, load_archive_manifest
-from .errors import MMH3ResourceError
+from .errors import MMH3IntegrityError, MMH3ResourceError
 from .inspection import inspect_packet
 from .representations import PACKET_TARGET, best_representation, representation_is_fresh
 from .util import safe_member_path
@@ -27,12 +27,19 @@ def _source_thumbnail(path: str, mtime_ns: int, size: int, resource_id: str) -> 
     if resource is None or resource["kind"] not in {"image", "video"}:
         raise MMH3ResourceError("Automatic preview requires an image or video resource")
     member = safe_member_path(packet.origins.get(resource_id, resource["path"]))
-    with zipfile.ZipFile(path) as archive:
-        info = archive.getinfo(member)
-        if info.file_size > MAX_THUMBNAIL_SOURCE_BYTES:
-            raise MMH3ResourceError("Source exceeds the 256 MiB automatic preview limit")
-        with archive.open(info) as stream:
-            return thumbnail_from_file(stream, resource["kind"])
+    try:
+        with zipfile.ZipFile(path) as archive:
+            try:
+                info = archive.getinfo(member)
+            except KeyError as exc:
+                raise MMH3ResourceError(f"Archive no longer contains resource member {member!r}") from exc
+            if info.file_size > MAX_THUMBNAIL_SOURCE_BYTES:
+                raise MMH3ResourceError("Source exceeds the 256 MiB automatic preview limit")
+            with archive.open(info) as stream:
+                return thumbnail_from_file(stream, resource["kind"])
+    except zipfile.BadZipFile as exc:
+        # BadZipFile is not an OSError; keep a corrupt archive a 404, not a server error.
+        raise MMH3IntegrityError(f"Corrupt ZIP member {member!r}: {exc}") from exc
 
 
 def _gallery(packet):

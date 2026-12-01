@@ -10,6 +10,7 @@ from typing import Any, Mapping
 from .errors import MMH3ResourceError
 from .util import deep_copy_json
 from .automation_execution import (
+    lease_timestamp,
     JOB_STATES,
     _sha256_file,
     _validate_ledger,
@@ -18,19 +19,6 @@ from .automation_execution import (
 
 
 EXECUTION_SUMMARY_CONTRACT = "mmh3_execution_summary_v1"
-
-
-def _parse_utc(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip().replace("Z", "+00:00")
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
 
 
 def _interval_diagnostics(intervals: list[tuple[int, int, str]], expected_end: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -98,21 +86,15 @@ def build_execution_summary(
 
         lease = None
         if state == "running":
-            acquired = _parse_utc(entry.get("lease_acquired_at"))
-            expires = _parse_utc(entry.get("lease_expires_at"))
-            stale = bool(expires and instant >= expires)
-            age_unknown = acquired is None or expires is None
+            stale = instant >= lease_timestamp(entry["lease_expires_at"])
             lease = {
                 "lease_id": str(entry.get("lease_id") or ""),
                 "acquired_at": entry.get("lease_acquired_at"),
                 "expires_at": entry.get("lease_expires_at"),
                 "stale": stale,
-                "age_unknown": age_unknown,
             }
             if stale:
                 issues.append({"code": "stale_lease", "severity": "error", "job_id": entry["job_id"], "message": "Running job lease has expired"})
-            elif age_unknown:
-                issues.append({"code": "lease_age_unknown", "severity": "warning", "job_id": entry["job_id"], "message": "Legacy running lease has no expiry metadata"})
 
         candidate_reports = []
         for candidate in entry.get("candidates", []):
@@ -208,7 +190,7 @@ def build_execution_summary(
         assembly_reasons.append("jobs_not_completed")
     if any(issue["code"].startswith("artifact_") for issue in issues):
         assembly_reasons.append("artifact_verification_failed")
-    if any(issue["code"] in {"stale_lease", "lease_age_unknown"} for issue in issues):
+    if any(issue["code"] == "stale_lease" for issue in issues):
         assembly_reasons.append("lease_requires_inspection")
 
     ready = not assembly_reasons and ledger.get("plan_contract") == "mmh3_long_video_chunk_plan_v1"
@@ -222,7 +204,7 @@ def build_execution_summary(
     if ledger.get("plan_contract") != "mmh3_long_video_chunk_plan_v1":
         assembly_reasons.append("assembly_not_applicable")
 
-    hard_inspect = any(issue["code"] in {"artifact_missing", "artifact_corrupt", "artifact_missing_metadata", "plan_gap", "plan_overlap", "stale_lease", "lease_age_unknown", "assembly_impossible"} for issue in issues)
+    hard_inspect = any(issue["code"] in {"artifact_missing", "artifact_corrupt", "artifact_missing_metadata", "plan_gap", "plan_overlap", "stale_lease", "assembly_impossible"} for issue in issues)
     if ready:
         recommendation = "assemble"
     elif counts["review"]:

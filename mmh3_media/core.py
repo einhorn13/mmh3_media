@@ -8,6 +8,7 @@ from typing import Any, Mapping
 
 from .constants import FORMAT_NAME, SCHEMA_VERSION
 from .errors import MMH3ResourceError
+from .h3_resource_semantics import H3_REFERENCE_KINDS
 from .schema import validate_role_kind, validate_verify_mode
 from .resource_model import make_resource_descriptor, normalize_tags, validate_resource_descriptor
 from .validation import require_valid_manifest
@@ -415,6 +416,10 @@ class MMH3Media:
             key=lambda r: (r.get("order") is None, r.get("order") if r.get("order") is not None else 0, r["id"]),
         )
 
+    def _next_reference_order(self) -> int:
+        return max((res["order"] for res in self.resources()
+                    if res["role"] == "reference" and res["order"] is not None), default=-1) + 1
+
     def put(
         self, payload: Any, *, kind: str, role: str = "auxiliary", order: int | None = None,
         mode: str = "add", name: str = "", tags=None, descriptor: dict[str, Any] | None = None,
@@ -443,14 +448,20 @@ class MMH3Media:
             raise MMH3ResourceError("order must be null or a non-negative integer")
         manifest, payloads, origins = self._copy()
         existing = None
+        h3_reference = role == "reference" and kind in H3_REFERENCE_KINDS
         if resource_id:
             existing = next((r for r in manifest["resources"] if r["id"] == resource_id), None)
-        elif mode in ("replace", "upsert"):
+        elif mode in ("replace", "upsert") and (not h3_reference or order is not None):
             existing = next((r for r in manifest["resources"] if r["role"] == role and r.get("order") == order and r["kind"] == kind), None)
         if mode == "replace" and existing is None:
             raise MMH3ResourceError("replace requires an existing resource_id or matching role/kind/order")
         if mode == "add" and resource_id and existing is not None:
             raise MMH3ResourceError(f"Resource {resource_id!r} already exists")
+        if h3_reference and order is None:
+            if existing is not None and existing["role"] == role:
+                order = existing["order"]
+            if order is None:
+                order = self._next_reference_order()
         rid = existing["id"] if existing is not None else (resource_id.strip() or _resource_id())
         revision = _resource_id()
         if existing is None:
@@ -564,6 +575,9 @@ class MMH3Media:
         manifest, payloads, origins = self._copy()
         res = next(r for r in manifest["resources"] if r["id"] == resource_id)
         if role is not None: validate_role_kind(role, res["kind"]); res["role"] = role
+        h3_reference = res["role"] == "reference" and res["kind"] in H3_REFERENCE_KINDS
+        if h3_reference and (order is None or (order is ... and target["role"] != "reference")):
+            order = target["order"] if target["role"] == "reference" else self._next_reference_order()
         if order is not ...:
             if order is not None and (not isinstance(order, int) or isinstance(order, bool) or order < 0): raise MMH3ResourceError("order must be null or non-negative")
             res["order"] = order

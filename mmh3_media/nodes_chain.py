@@ -3,19 +3,12 @@ from __future__ import annotations
 from .stitch import resolve_stitch_transition
 from .latent_stitch import inspect_h3_latent_stitch_packets, stitch_h3_continuation_latents
 
-from .node_support import (
-    CATEGORY,
-    MMH3,
-    MMH3ResourceError,
-    _packet,
-    build_streaming_stitch,
-    inspect_stitch_packets,
-    io,
-    json,
-    materialize_streaming_segment,
-    pack_h3_result,
-    unpack_primary,
-)
+import json
+from .node_support import CATEGORY, MMH3, _packet, io
+from .errors import MMH3ResourceError
+from .process_result import pack_h3_result, unpack_primary
+from .stitch import inspect_stitch_packets
+from .streaming_stitch import build_streaming_stitch, materialize_streaming_segment
 
 class MMH3VideoStitch(io.ComfyNode):
     @classmethod

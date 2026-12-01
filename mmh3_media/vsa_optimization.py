@@ -31,12 +31,18 @@ def validate_vsa_model(model) -> dict:
 
 
 def validate_vsa_sampling(profile, adapter=None):
+    from .fasth3_omniref import FASTH3_OMNIREF_PROFILE
     from .fasth3_v2 import FASTH3_V2_PROFILE
     import logging
     # Kernel selection cannot manufacture a trained sampling recipe. Allow a
     # caller-managed recipe or explicit Custom, but never silently reuse our
     # ordinary Standard/Turbo/FastH3-dense/VDN profiles.
+    from .validation_policy import warn
+    logger = logging.getLogger(__name__)
     if adapter or (profile and (profile.get("adapter") or profile.get("recommended_lora"))):
-        logging.getLogger(__name__).warning("VSA with an ordinary acceleration adapter is experimental; attempting the selected combination")
-    if profile and (profile.get("profile") not in {"custom", FASTH3_V2_PROFILE} or profile.get("task_family") == "ref2va"):
-        logging.getLogger(__name__).warning("This VSA sampling recipe or Ref2VA conditioning is experimental; attempting it")
+        warn("vsa_adapter_stack", "VSA with an ordinary acceleration adapter is experimental; attempting the selected combination", logger=logger)
+    if profile:
+        recipe, family = profile.get("profile"), profile.get("task_family")
+        if not (recipe == FASTH3_OMNIREF_PROFILE and family == "ref2va") and (
+                recipe not in {"custom", FASTH3_V2_PROFILE} or family == "ref2va"):
+            warn("vsa_recipe", "This VSA sampling recipe or Ref2VA conditioning is experimental; attempting it", logger=logger)

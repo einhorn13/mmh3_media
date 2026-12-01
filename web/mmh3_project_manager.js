@@ -1,34 +1,17 @@
+import { mountComparison } from "./mmh3_project_compare.js";
 import { app } from "/scripts/app.js";
 import { api } from "/scripts/api.js";
 import { formatTime, takesForSegment, timelineLayout } from "./mmh3_project_view.js";
 import { renderStudioProject } from "./mmh3_studio_view.js";
+import { button, el, findUpstream, upstream } from "./mmh3_ui_common.js";
 
 // Retain saved results while the dialog is closed; backend still validates every import.
 const savedResults = new Map();
 
-const el = (tag, text, cls = "") => {
-    const node = document.createElement(tag); node.className = cls;
-    if (text != null) node.textContent = text;
-    return node;
-};
-const button = (text, action) => { const b = el("button", text); b.type = "button"; b.onclick = action; return b; };
-function upstream(node, name = "packet") {
-    const id = node?.inputs?.find(i => i.name === name)?.link;
-    const link = node?.graph?.links?.get?.(id) ?? node?.graph?.links?.[id];
-    return link ? node.graph.getNodeById(link.origin_id) : null;
-}
 // Compact workflows use H3 Continue and Save Result in place of the detailed nodes.
 const PREPARE = new Set(["MMH3H3SegmentPrepare", "MMH3F02Continue"]);
 const SAVE = new Set(["MMH3Save", "MMH3F01Save"]);
-function find(node, kind) {
-    const seen = new Set();
-    const kinds = kind instanceof Set ? kind : new Set([kind]);
-    while (node && !seen.has(node.id)) {
-        if (kinds.has(node.comfyClass)) return node;
-        seen.add(node.id); node = upstream(node);
-    }
-    return null;
-}
+const find = findUpstream;
 export function configureWorkflow(origin, handoff) {
     const graph = origin.graph;
     const prepares = (graph?._nodes || []).filter(n => PREPARE.has(n.comfyClass));
@@ -91,13 +74,16 @@ export async function openProjectManager(origin, initialFile = "") {
     const studioDrafts = new Map();
     const compose = {target:"",prompts:"",seed:Math.floor(Math.random()*4294967295)};
     const view = {zoom:32, filter:"active", compare:[], preview:""};
+    let disposeComparison;
+    const queuedRepairs = new Map();
     const pendingSaves = [];
     const operations = new Map();
     const message = (text, error = false) => { status.textContent = text; status.className = error ? "mmh3-project-error" : "mmh3-project-note"; };
     async function request(action, extra = {}) {
         const response = await api.fetchApi("/mmh3_media/project", {method:"POST", headers:{"Content-Type":"application/json"},
             body:JSON.stringify({action,project_id:data?.id,expected_state_digest:data?.state.state_digest,...extra})});
-        const value = await response.json();
+        // A proxy or server error page is not JSON; report its HTTP status instead of a parse error.
+        const value = await response.json().catch(error => { if (response.ok) throw error; return {}; });
         if (!response.ok) { const error = new Error(value.error || `HTTP ${response.status}`); error.status = response.status; throw error; }
         return value;
     }
@@ -132,6 +118,19 @@ export async function openProjectManager(origin, initialFile = "") {
     }
     const onSaved = event => { if(event.detail.project_id === data?.id){pendingSaves.push(event.detail);importSaved();} };
     window.addEventListener("mmh3-project-saved",onSaved);
+    const repairFailed = event => {
+        const detail = event.detail || {};
+        for (const [id, pending] of queuedRepairs) {
+            if (pending.promptId !== detail.prompt_id) continue;
+            queuedRepairs.delete(id);
+            if (data?.id === pending.projectId) {
+                render();
+                message(detail.exception_message || "Repair interrupted. The original take is still available.", true);
+            }
+        }
+    };
+    api.addEventListener("execution_error", repairFailed);
+    api.addEventListener("execution_interrupted", repairFailed);
     async function inventory() {
         const [p,f] = await Promise.all([api.fetchApi("/mmh3_media/projects"),api.fetchApi("/mmh3_media/batch_files")]);
         if (!p.ok || !f.ok) throw new Error("Could not load projects and saved archives");
@@ -170,12 +169,14 @@ export async function openProjectManager(origin, initialFile = "") {
         const url = mediaUrl(candidateId, segmentId);
         media.src = url;
         media.onerror = () => { media.replaceWith(el("p","No cached image preview.")); };
-        pane.loadSavedVideo = () => {
+        pane.mediaUrl = url;
+        pane.repairSource = {candidate_id:candidateId, segment_id:segmentId};
+        pane.loadSavedVideo = (managed = false) => {
             const existing = pane.querySelector("video");
             if (existing) return existing;
-            const video = el("video"); video.controls = true; video.preload = "metadata";
+            const video = el("video"); video.controls = !managed; video.playsInline = true; video.preload = "metadata";
             video.src = url + "&kind=video";
-            video.onerror = () => video.replaceWith(el("p","No decoded video in this archive."));
+            if (!managed) video.onerror = () => video.replaceWith(el("p","No decoded video in this archive."));
             pane.replaceChildren(el("h3",label),video);
             return video;
         };
@@ -183,6 +184,7 @@ export async function openProjectManager(origin, initialFile = "") {
         pane.append(el("h3",label),media,play); return pane;
     }
     function render() {
+        disposeComparison?.(); disposeComparison = null;
         content.querySelectorAll("video").forEach(v=>v.pause());
         confirmation = null; content.replaceChildren();
         sourcebar.style.display = data?.kind === "studio" ? "none" : "";
@@ -243,17 +245,27 @@ export async function openProjectManager(origin, initialFile = "") {
         detail.append(previews);
         const compareTools=el("div",null,"mmh3-project-toolbar");
         compareTools.append(el("span",view.compare.length?`${view.compare.length}/2 takes pinned for A/B comparison`:"Pin two takes for A/B comparison."),
-            button("Clear A/B",()=>{view.compare=[];render();}),
-            button("Play together",()=>{
-                if(previews.children.length!==2){message("Preview or pin a second take to compare saved videos.");return;}
-                const videos=[...previews.children].map(pane=>pane.loadSavedVideo());
-                const time=Math.max(0,Math.min(...videos.map(v=>v.currentTime)));
-                for(const v of videos){v.currentTime=time;void v.play().catch(e=>{
-                    if(v.isConnected && e.name!=="AbortError"){
-                        videos.forEach(video=>video.pause());message("Saved video could not be played: "+e.message,true);
-                    }
-                });}
-            }),button("Pause both",()=>previews.querySelectorAll("video").forEach(v=>v.pause())));
+            button("Clear A/B",()=>{view.compare=[];render();}));
+        if (previews.children.length === 2) {
+            const repair = {
+                preview: fields => request("repair_preview", fields),
+                async queue(plan, source) {
+                    const projectId = data.id;
+                    const response = await api.fetchApi("/prompt", {method:"POST", headers:{"Content-Type":"application/json"},
+                        body:JSON.stringify({prompt:plan.prompt, client_id:api.clientId})});
+                    const result = await response.json();
+                    if (!response.ok || !result.prompt_id) throw new Error(result.error?.message || "Could not queue repair");
+                    queuedRepairs.set(plan.repair_id, {projectId, source, promptId:result.prompt_id});
+                    message("Repair queued. The new draft will appear here after saving.");
+                },
+            };
+            const launch = button("Open frame comparison", () => {
+                launch.remove();
+                disposeComparison = mountComparison([...previews.children], compareTools, repair);
+            });
+            if (view.compare.length === 2) disposeComparison = mountComparison([...previews.children], compareTools, repair);
+            else compareTools.append(launch);
+        }
         detail.append(compareTools);
         const filter=el("select");filter.setAttribute("aria-label","Take filter");for(const [value,label] of [["active","Usable takes"],["all","All takes · including history"],["rejected","Rejected takes"]])filter.add(new Option(label,value));filter.value=view.filter;filter.onchange=()=>{view.filter=filter.value;render();};detail.append(filter);
         const candidates = el("div",null,"mmh3-take-grid");
@@ -380,13 +392,26 @@ export async function openProjectManager(origin, initialFile = "") {
     sourcebar.append(files,button("Create from accepted archive",() => run(async () => { data=await request("create",{file:files.value}); await inventory(); render(); message("Project created. Original archive preserved."); })),
         button("Add saved draft",() => run(async () => { if(!data) throw new Error("Choose a project first.");const before=data.candidates.map(c=>c.id); data=await request("add",{file:files.value});showAddedTake(before); render(); message("Candidate added. Select it to compare and accept."); })));
     dialog.append(title,top,sourcebar,status,content); document.body.append(dialog); dialog.showModal(); render();
-    dialog.addEventListener("close",() => { closed=true;clearInterval(timer);window.removeEventListener("mmh3-project-saved",onSaved);dialog.querySelectorAll("video").forEach(v=>v.pause());dialog.remove(); },{once:true});
+    dialog.addEventListener("close",() => {
+        closed=true;disposeComparison?.();clearInterval(timer);
+        window.removeEventListener("mmh3-project-saved",onSaved);
+        api.removeEventListener("execution_error", repairFailed);
+        api.removeEventListener("execution_interrupted", repairFailed);
+        dialog.querySelectorAll("video").forEach(v=>v.pause());dialog.remove();
+    },{once:true});
     await run(async () => {
         await inventory(); if(projects.value) data=await request("state",{project_id:projects.value}); render();
         for(const file of savedResults.get(data?.id)||[])pendingSaves.push({project_id:data.id,file});
     });
     if (!closed) timer=setInterval(() => { if(!busy && data && !closed && !studioDrafts.size) void run(async () => {
-        const fresh=await request("state"); if(fresh.state.state_digest!==data.state.state_digest){data=fresh;render();message("Project changed elsewhere. Review the refreshed state before acting.");}
+        const fresh=await request("state");
+        const repaired=fresh.candidates?.find(take=>queuedRepairs.get(take.repair_id)?.projectId===fresh.id);
+        if(repaired){
+            const {source}=queuedRepairs.get(repaired.repair_id); queuedRepairs.delete(repaired.repair_id);
+            data=fresh; compose.target=repaired.target_segment_id||""; view.preview=repaired.id;
+            view.compare=source.candidate_id?[source.candidate_id,repaired.id]:[];
+            render();message("Repair ready. Compare the new draft, then select or accept it.");
+        }else if(fresh.state.state_digest!==data.state.state_digest){data=fresh;render();message("Project changed elsewhere. Review the refreshed state before acting.");}
     }); },15000);
 }
 

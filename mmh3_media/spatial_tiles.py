@@ -394,6 +394,8 @@ def run_spatial_video_tiles(
     video: torch.Tensor,
     plan: SpatialTilePlan,
     process_tile: Callable[[torch.Tensor, SpatialTile], torch.Tensor],
+    *,
+    tone_match: bool = False,
 ) -> SpatialTileRunResult:
     """Run a sampler-agnostic spatial crop/callback/composite loop.
 
@@ -424,6 +426,7 @@ def run_spatial_video_tiles(
     claimed = torch.zeros((height, width), device=video.device, dtype=torch.bool)
     max_sample_elements = 0
     max_result_elements = 0
+    tone_offsets = []
     for tile in plan.tiles:
         sample = tile.sample_rect
         context = source if plan.context_source == "original" else canvas
@@ -446,6 +449,11 @@ def run_spatial_video_tiles(
         ]
         alpha = _composite_mask(plan, tile, claimed).to(dtype=video.dtype)
         current = canvas[:, write.y : write.bottom, write.x : write.right, :]
+        if tone_match:
+            from .tone_match import match_overlap_tone
+            finished = claimed[write.y : write.bottom, write.x : write.right]
+            write_result, offset = match_overlap_tone(write_result, current, finished)
+            tone_offsets.append(offset)
         alpha = alpha.unsqueeze(0).unsqueeze(-1)
         current.copy_(write_result * alpha + current * (1.0 - alpha))
         claimed[write.y : write.bottom, write.x : write.right] = True
@@ -457,6 +465,12 @@ def run_spatial_video_tiles(
         raise MMH3ResourceError("Spatial tile runner observed sample accounting differs from its plan")
     if report["observed"]["max_result_tensor_elements"] != max_result_elements:
         raise MMH3ResourceError("Spatial tile runner observed result accounting differs from its plan")
+    if tone_match:
+        from .tone_match import MAX_TONE_OFFSET
+        report['version'] = 2
+        report['contract'] = 'mmh3_spatial_tile_run_v2'
+        report['tone_correction'] = dict(method='overlap_rgb_median_constant_over_time',
+                                         max_offset=MAX_TONE_OFFSET, offsets=tone_offsets)
     return SpatialTileRunResult(canvas, report)
 
 
@@ -636,14 +650,24 @@ def validate_spatial_tile_run_report(
     plan: SpatialTilePlan | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     value = deep_copy_json(dict(report))
-    if value.get("version") != 1 or value.get("contract") != "mmh3_spatial_tile_run_v1":
-        raise MMH3ResourceError("Expected an MMH3 spatial tile run report v1")
+    version = value.get('version')
+    if (version, value.get('contract')) not in ((1, 'mmh3_spatial_tile_run_v1'), (2, 'mmh3_spatial_tile_run_v2')):
+        raise MMH3ResourceError("Expected an MMH3 spatial tile run report v1 or v2")
     embedded_plan = validate_spatial_tile_plan_report(value.get("plan", {}))
     if plan is not None:
         expected_plan = plan.to_dict() if isinstance(plan, SpatialTilePlan) else validate_spatial_tile_plan_report(plan)
         if embedded_plan != expected_plan:
             raise MMH3ResourceError("Spatial tile run report does not match the owning tile plan")
-    if value != _tile_run_report_from_plan(embedded_plan):
+    canonical_value = dict(value)
+    tone = canonical_value.pop('tone_correction', None)
+    if version == 2:
+        from .tone_match import validate_tone_report
+        validate_tone_report(tone, len(embedded_plan['tiles']))
+        canonical_value['version'] = 1
+        canonical_value['contract'] = 'mmh3_spatial_tile_run_v1'
+    elif 'tone_correction' in value:
+        raise MMH3ResourceError('Tone correction requires a spatial tile run report v2')
+    if canonical_value != _tile_run_report_from_plan(embedded_plan):
         raise MMH3ResourceError("Spatial tile run report does not match its canonical plan and observed accounting")
     return value
 

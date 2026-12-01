@@ -3,7 +3,12 @@ from __future__ import annotations
 import argparse
 import json
 import signal
+import sys
 from pathlib import Path
+
+# ComfyUI's portable Python omits the script directory from its import path.
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from mmh3_media.automation_execution import load_execution_ledger
 from mmh3_media.automation_summary import build_execution_summary, save_execution_summary
@@ -22,7 +27,6 @@ def main() -> int:
     parser.add_argument("--assembly-workflow", help="Optional final assembly API workflow containing __MMH3_LEDGER_JSON__.")
     parser.add_argument("--assembly-save-node-id", default="")
     parser.add_argument("--resume-mode", choices=["pending_and_failed", "failed_only", "include_cancelled"], default="pending_and_failed")
-    parser.add_argument("--continue-on-error", action="store_true", help="Override the ledger and continue after a failed job.")
     parser.add_argument("--error-policy", choices=["ledger", "stop_on_error", "continue_on_error"], default="ledger", help="Execution failure policy; default uses the immutable ledger selection.")
     parser.add_argument("--poll-seconds", type=float, default=1.0)
     parser.add_argument("--job-timeout", type=float, default=86400.0)
@@ -42,7 +46,7 @@ def main() -> int:
     if not args.workflow:
         parser.error("--workflow is required when starting a runner")
     workflow = json.loads(Path(args.workflow).read_text(encoding="utf-8"))
-    ledger = load_execution_ledger(checkpoint_path if checkpoint_path.exists() else ledger_path)
+    ledger = load_execution_ledger(ledger_path)
     client = ComfyQueueClient(args.server)
     interrupts = 0
     def request_stop(_signum, _frame):
@@ -53,14 +57,8 @@ def main() -> int:
         print("PAUSE requested: finish current segment. Press Ctrl+C again to cancel it." if action == "pause"
               else "CANCEL requested for this runner's prompt only.", flush=True)
     previous_handler = signal.signal(signal.SIGINT, request_stop)
-    if args.continue_on_error:
-        continue_on_error = True
-    elif args.error_policy == "continue_on_error":
-        continue_on_error = True
-    elif args.error_policy == "stop_on_error":
-        continue_on_error = False
-    else:
-        continue_on_error = ledger.get("error_policy") == "continue_on_error"
+    policy = ledger["error_policy"] if args.error_policy == "ledger" else args.error_policy
+    continue_on_error = policy == "continue_on_error"
     try:
         final = run_execution_ledger(
             ledger,

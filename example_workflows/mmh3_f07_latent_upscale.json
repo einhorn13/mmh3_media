@@ -121,9 +121,9 @@
           "type": "MMH3_MEDIA",
           "links": [
             2,
-            55,
-            59,
-            60
+            52,
+            56,
+            57
           ]
         }
       ],
@@ -276,7 +276,7 @@
           "type": "VAE",
           "links": [
             15,
-            47
+            44
           ]
         }
       ],
@@ -318,7 +318,7 @@
           "type": "VAE",
           "links": [
             19,
-            49
+            46
           ]
         }
       ],
@@ -413,14 +413,14 @@
           "links": [
             9,
             13,
-            33
+            30
           ]
         },
         {
           "name": "video_latent",
           "type": "LATENT",
           "links": [
-            61
+            58
           ]
         },
         {
@@ -428,7 +428,7 @@
           "type": "LATENT",
           "links": [
             21,
-            32
+            29
           ]
         },
         {
@@ -452,7 +452,7 @@
           "type": "INT",
           "links": [
             18,
-            57
+            54
           ]
         },
         {
@@ -470,7 +470,7 @@
           "type": "STRING",
           "links": [
             22,
-            63
+            60
           ]
         }
       ],
@@ -651,7 +651,7 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            58
+            55
           ]
         },
         {
@@ -774,7 +774,7 @@
           "name": "positive",
           "type": "CONDITIONING",
           "links": [
-            43
+            40
           ]
         },
         {
@@ -786,7 +786,7 @@
           "name": "seed",
           "type": "INT",
           "links": [
-            44
+            41
           ]
         },
         {
@@ -855,7 +855,7 @@
           "name": "latent",
           "type": "LATENT",
           "links": [
-            45
+            42
           ]
         },
         {
@@ -949,52 +949,14 @@
           }
         },
         {
-          "name": "upscaler_model",
-          "type": "STRING",
-          "link": 27,
-          "widget": {
-            "name": "upscaler_model"
-          }
-        },
-        {
-          "name": "device",
-          "type": "COMBO",
-          "link": 28,
-          "widget": {
-            "name": "device"
-          }
-        },
-        {
-          "name": "precision",
-          "type": "COMBO",
-          "link": 29,
-          "widget": {
-            "name": "precision"
-          }
-        },
-        {
-          "name": "sigma_profile",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "sigma_profile"
-          }
-        },
-        {
           "name": "refine_sampling_json",
           "type": "STRING",
-          "link": 24,
-          "widget": {
-            "name": "refine_sampling_json"
-          }
+          "link": 24
         },
         {
-          "name": "preflight_json",
+          "name": "execution_settings_json",
           "type": "STRING",
-          "link": 26,
-          "widget": {
-            "name": "preflight_json"
-          }
+          "link": 26
         },
         {
           "name": "audio_delivery_json",
@@ -1010,21 +972,21 @@
           "name": "process_info_json",
           "type": "STRING",
           "links": [
-            35
+            32
           ]
         },
         {
           "name": "applied_loras_json",
           "type": "STRING",
           "links": [
-            39
+            36
           ]
         },
         {
           "name": "summary",
           "type": "STRING",
           "links": [
-            34
+            31
           ]
         }
       ],
@@ -1035,12 +997,6 @@
         "",
         "",
         "",
-        "",
-        "",
-        "minimax_h3_latent_upscaler_3d_bf16.safetensors",
-        "cuda",
-        "bf16",
-        "source_aware",
         "",
         "",
         ""
@@ -1067,7 +1023,7 @@
         {
           "name": "av_latent",
           "type": "LATENT",
-          "link": 30
+          "link": 27
         }
       ],
       "outputs": [
@@ -1075,7 +1031,7 @@
           "name": "video_latent",
           "type": "LATENT",
           "links": [
-            31
+            28
           ]
         },
         {
@@ -1107,12 +1063,12 @@
         {
           "name": "video_latent",
           "type": "LATENT",
-          "link": 31
+          "link": 28
         },
         {
           "name": "audio_latent",
           "type": "LATENT",
-          "link": 32
+          "link": 29
         }
       ],
       "outputs": [
@@ -1120,9 +1076,9 @@
           "name": "latent",
           "type": "LATENT",
           "links": [
-            36,
-            46,
-            48
+            33,
+            43,
+            45
           ]
         }
       ],
@@ -1152,7 +1108,7 @@
         {
           "name": "packet",
           "type": "MMH3_MEDIA",
-          "link": 33
+          "link": 30
         },
         {
           "name": "operation",
@@ -1173,7 +1129,7 @@
         {
           "name": "status",
           "type": "STRING",
-          "link": 34,
+          "link": 31,
           "widget": {
             "name": "status"
           }
@@ -1181,7 +1137,7 @@
         {
           "name": "process_info_json",
           "type": "STRING",
-          "link": 35,
+          "link": 32,
           "widget": {
             "name": "process_info_json"
           }
@@ -1197,17 +1153,17 @@
         {
           "name": "latent",
           "type": "LATENT",
-          "link": 36
+          "link": 33
         },
         {
           "name": "video",
           "type": "VIDEO",
-          "link": 37
+          "link": 34
         },
         {
           "name": "audio",
           "type": "AUDIO",
-          "link": 38
+          "link": 35
         },
         {
           "name": "first_frame",
@@ -1238,15 +1194,25 @@
         {
           "name": "optimization_profile_json",
           "type": "STRING",
-          "link": 40,
+          "link": 37,
           "widget": {
             "name": "optimization_profile_json"
           }
         },
         {
+          "name": "executed_sigmas",
+          "type": "SIGMAS",
+          "link": null
+        },
+        {
+          "name": "runtime_settings_json",
+          "type": "STRING",
+          "link": null
+        },
+        {
           "name": "applied_loras_json",
           "type": "STRING",
-          "link": 39,
+          "link": 36,
           "widget": {
             "name": "applied_loras_json"
           }
@@ -1265,7 +1231,7 @@
           "name": "packet",
           "type": "MMH3_MEDIA",
           "links": [
-            42
+            39
           ]
         },
         {
@@ -1314,7 +1280,7 @@
         {
           "name": "packet",
           "type": "MMH3_MEDIA",
-          "link": 42
+          "link": 39
         },
         {
           "name": "filename_prefix",
@@ -1351,7 +1317,12 @@
         {
           "name": "video",
           "type": "VIDEO",
-          "link": 41
+          "link": 38
+        },
+        {
+          "name": "review_project",
+          "type": "STRING",
+          "link": null
         }
       ],
       "outputs": [
@@ -1395,77 +1366,77 @@
         {
           "name": "model",
           "type": "MODEL",
-          "link": 50
+          "link": 47
         },
         {
           "name": "conditioning",
           "type": "CONDITIONING",
-          "link": 43
+          "link": 40
         },
         {
           "name": "seed",
           "type": "INT",
-          "link": 44
+          "link": 41
         },
         {
           "name": "latent",
           "type": "LATENT",
-          "link": 45
+          "link": 42
         },
         {
           "name": "samples",
           "type": "LATENT",
-          "link": 46
+          "link": 43
         },
         {
           "name": "video_vae",
           "type": "VAE",
-          "link": 47
+          "link": 44
         },
         {
           "name": "samples_2",
           "type": "LATENT",
-          "link": 48
+          "link": 45
         },
         {
           "name": "audio_vae",
           "type": "VAE",
-          "link": 49
+          "link": 46
         },
         {
           "name": "sampler_name",
           "type": "COMBO",
-          "link": 51
+          "link": 48
         },
         {
           "name": "video_shift",
           "type": "FLOAT",
-          "link": 52
+          "link": 49
         },
         {
           "name": "audio_shift",
           "type": "FLOAT",
-          "link": 53
+          "link": 50
         },
         {
           "name": "refine_sampling_json",
           "type": "STRING",
-          "link": 54
+          "link": 51
         },
         {
           "name": "source_packet",
           "type": "MMH3_MEDIA",
-          "link": 55
+          "link": 52
         },
         {
           "name": "settings_json",
           "type": "STRING",
-          "link": 56
+          "link": 53
         },
         {
           "name": "frames",
           "type": "INT",
-          "link": 57
+          "link": 54
         },
         {
           "name": "decode_mode",
@@ -1489,22 +1460,22 @@
           "name": "latent",
           "type": "LATENT",
           "links": [
-            30
+            27
           ]
         },
         {
           "name": "video",
           "type": "VIDEO",
           "links": [
-            37,
-            41
+            34,
+            38
           ]
         },
         {
           "name": "audio",
           "type": "AUDIO",
           "links": [
-            38
+            35
           ]
         },
         {
@@ -1556,7 +1527,7 @@
         {
           "name": "model",
           "type": "MODEL",
-          "link": 58
+          "link": 55
         },
         {
           "name": "attention",
@@ -1604,15 +1575,15 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            62
+            59
           ]
         },
         {
           "name": "optimization_profile_json",
           "type": "STRING",
           "links": [
-            40,
-            66
+            37,
+            63
           ]
         }
       ],
@@ -1645,7 +1616,7 @@
         {
           "name": "packet",
           "type": "MMH3_MEDIA",
-          "link": 59
+          "link": 56
         },
         {
           "name": "denoise_override",
@@ -1677,8 +1648,8 @@
           "name": "refine_sampling_json",
           "type": "STRING",
           "links": [
-            54,
-            64
+            51,
+            61
           ]
         },
         {
@@ -1695,21 +1666,21 @@
           "name": "video_shift",
           "type": "FLOAT",
           "links": [
-            52
+            49
           ]
         },
         {
           "name": "audio_shift",
           "type": "FLOAT",
           "links": [
-            53
+            50
           ]
         },
         {
           "name": "sampler_name",
           "type": "COMBO",
           "links": [
-            51
+            48
           ]
         },
         {
@@ -1787,7 +1758,7 @@
       "inputs": [
         {
           "name": "upscaler_model",
-          "type": "STRING",
+          "type": "COMBO",
           "link": null,
           "widget": {
             "name": "upscaler_model"
@@ -1839,8 +1810,8 @@
           "name": "settings_json",
           "type": "STRING",
           "links": [
-            56,
-            65
+            53,
+            62
           ]
         },
         {
@@ -1861,23 +1832,14 @@
           "name": "device",
           "type": "AnyType",
           "links": [
-            7,
-            28
+            7
           ]
         },
         {
           "name": "precision",
           "type": "AnyType",
           "links": [
-            8,
-            29
-          ]
-        },
-        {
-          "name": "upscaler_model_text",
-          "type": "STRING",
-          "links": [
-            27
+            8
           ]
         }
       ],
@@ -1911,22 +1873,22 @@
         {
           "name": "video_latent",
           "type": "LATENT",
-          "link": 61
+          "link": 58
         },
         {
           "name": "model",
           "type": "MODEL",
-          "link": 62
+          "link": 59
         },
         {
           "name": "packet",
           "type": "MMH3_MEDIA",
-          "link": 60
+          "link": 57
         },
         {
           "name": "geometry_json",
           "type": "STRING",
-          "link": 63,
+          "link": 60,
           "widget": {
             "name": "geometry_json"
           }
@@ -1934,7 +1896,7 @@
         {
           "name": "refine_sampling_json",
           "type": "STRING",
-          "link": 64,
+          "link": 61,
           "widget": {
             "name": "refine_sampling_json"
           }
@@ -1942,7 +1904,7 @@
         {
           "name": "settings_json",
           "type": "STRING",
-          "link": 65,
+          "link": 62,
           "widget": {
             "name": "settings_json"
           }
@@ -1950,7 +1912,7 @@
         {
           "name": "optimization_profile_json",
           "type": "STRING",
-          "link": 66,
+          "link": 63,
           "widget": {
             "name": "optimization_profile_json"
           }
@@ -1968,7 +1930,7 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            50
+            47
           ]
         },
         {
@@ -2234,7 +2196,7 @@
       26,
       3,
       21,
-      12,
+      8,
       "STRING"
     ],
     [
@@ -2242,7 +2204,7 @@
       26,
       4,
       21,
-      14,
+      10,
       "STRING"
     ],
     [
@@ -2250,35 +2212,11 @@
       31,
       2,
       21,
-      13,
+      9,
       "STRING"
     ],
     [
       27,
-      30,
-      5,
-      21,
-      8,
-      "STRING"
-    ],
-    [
-      28,
-      30,
-      3,
-      21,
-      9,
-      "COMBO"
-    ],
-    [
-      29,
-      30,
-      4,
-      21,
-      10,
-      "COMBO"
-    ],
-    [
-      30,
       26,
       0,
       16,
@@ -2286,7 +2224,7 @@
       "LATENT"
     ],
     [
-      31,
+      28,
       16,
       0,
       17,
@@ -2294,7 +2232,7 @@
       "LATENT"
     ],
     [
-      32,
+      29,
       2,
       2,
       17,
@@ -2302,7 +2240,7 @@
       "LATENT"
     ],
     [
-      33,
+      30,
       2,
       0,
       22,
@@ -2310,7 +2248,7 @@
       "MMH3_MEDIA"
     ],
     [
-      34,
+      31,
       21,
       2,
       22,
@@ -2318,7 +2256,7 @@
       "STRING"
     ],
     [
-      35,
+      32,
       21,
       0,
       22,
@@ -2326,7 +2264,7 @@
       "STRING"
     ],
     [
-      36,
+      33,
       17,
       0,
       22,
@@ -2334,7 +2272,7 @@
       "LATENT"
     ],
     [
-      37,
+      34,
       26,
       1,
       22,
@@ -2342,7 +2280,7 @@
       "VIDEO"
     ],
     [
-      38,
+      35,
       26,
       2,
       22,
@@ -2350,15 +2288,15 @@
       "AUDIO"
     ],
     [
-      39,
+      36,
       21,
       1,
       22,
-      14,
+      16,
       "STRING"
     ],
     [
-      40,
+      37,
       27,
       1,
       22,
@@ -2366,7 +2304,7 @@
       "STRING"
     ],
     [
-      41,
+      38,
       26,
       1,
       25,
@@ -2374,7 +2312,7 @@
       "VIDEO"
     ],
     [
-      42,
+      39,
       22,
       0,
       25,
@@ -2382,7 +2320,7 @@
       "MMH3_MEDIA"
     ],
     [
-      43,
+      40,
       10,
       0,
       26,
@@ -2390,7 +2328,7 @@
       "CONDITIONING"
     ],
     [
-      44,
+      41,
       10,
       2,
       26,
@@ -2398,7 +2336,7 @@
       "INT"
     ],
     [
-      45,
+      42,
       4,
       0,
       26,
@@ -2406,7 +2344,7 @@
       "LATENT"
     ],
     [
-      46,
+      43,
       17,
       0,
       26,
@@ -2414,7 +2352,7 @@
       "LATENT"
     ],
     [
-      47,
+      44,
       8,
       0,
       26,
@@ -2422,7 +2360,7 @@
       "VAE"
     ],
     [
-      48,
+      45,
       17,
       0,
       26,
@@ -2430,7 +2368,7 @@
       "LATENT"
     ],
     [
-      49,
+      46,
       9,
       0,
       26,
@@ -2438,7 +2376,7 @@
       "VAE"
     ],
     [
-      50,
+      47,
       31,
       1,
       26,
@@ -2446,7 +2384,7 @@
       "MODEL"
     ],
     [
-      51,
+      48,
       28,
       5,
       26,
@@ -2454,7 +2392,7 @@
       "COMBO"
     ],
     [
-      52,
+      49,
       28,
       3,
       26,
@@ -2462,7 +2400,7 @@
       "FLOAT"
     ],
     [
-      53,
+      50,
       28,
       4,
       26,
@@ -2470,7 +2408,7 @@
       "FLOAT"
     ],
     [
-      54,
+      51,
       28,
       0,
       26,
@@ -2478,7 +2416,7 @@
       "STRING"
     ],
     [
-      55,
+      52,
       1,
       0,
       26,
@@ -2486,7 +2424,7 @@
       "MMH3_MEDIA"
     ],
     [
-      56,
+      53,
       30,
       0,
       26,
@@ -2494,7 +2432,7 @@
       "STRING"
     ],
     [
-      57,
+      54,
       2,
       5,
       26,
@@ -2502,7 +2440,7 @@
       "INT"
     ],
     [
-      58,
+      55,
       7,
       0,
       27,
@@ -2510,7 +2448,7 @@
       "MODEL"
     ],
     [
-      59,
+      56,
       1,
       0,
       28,
@@ -2518,7 +2456,7 @@
       "MMH3_MEDIA"
     ],
     [
-      60,
+      57,
       1,
       0,
       31,
@@ -2526,7 +2464,7 @@
       "MMH3_MEDIA"
     ],
     [
-      61,
+      58,
       2,
       1,
       31,
@@ -2534,7 +2472,7 @@
       "LATENT"
     ],
     [
-      62,
+      59,
       27,
       0,
       31,
@@ -2542,7 +2480,7 @@
       "MODEL"
     ],
     [
-      63,
+      60,
       2,
       8,
       31,
@@ -2550,7 +2488,7 @@
       "STRING"
     ],
     [
-      64,
+      61,
       28,
       0,
       31,
@@ -2558,7 +2496,7 @@
       "STRING"
     ],
     [
-      65,
+      62,
       30,
       0,
       31,
@@ -2566,7 +2504,7 @@
       "STRING"
     ],
     [
-      66,
+      63,
       27,
       1,
       31,
@@ -2575,7 +2513,7 @@
     ]
   ],
   "last_node_id": 32,
-  "last_link_id": 66,
+  "last_link_id": 63,
   "definitions": {
     "subgraphs": [
       {

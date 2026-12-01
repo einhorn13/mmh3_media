@@ -48,37 +48,53 @@ def optimization_state(model):
 def validate_optimization_application(model, attention="inherit", fp16="inherit", sampling_profile=None):
     """Reject repeats and unknown attention owners before any patch is installed.
 
-    Precision-only and attention-only nodes may compose once each.
+    Precision-only and attention-only nodes may compose once each. Stacking
+    conflicts are COMPATIBILITY issues: Strict blocks them, Permissive attempts the
+    requested combination with a warning. Unknown modes/contracts stay fatal.
     """
+    from .validation_policy import Severity, check, enforce
+
     _validate_modes(attention, fp16)
     if attention == "inherit" and fp16 == "inherit":
         return
     state = optimization_state(model)
-    if fp16 != "inherit" and state["fp16_accumulation"] != "inherit":
-        raise MMH3ResourceError("MODEL already has FP16 accumulation optimization; duplicate application refused")
+    issues = [check(fp16 != "inherit" and state["fp16_accumulation"] != "inherit", Severity.COMPATIBILITY,
+                    "duplicate_fp16_accumulation",
+                    "MODEL already has FP16 accumulation optimization; duplicate application refused")]
     if attention == "inherit":
+        enforce(issues)
         return
-    if state["attention"] != "inherit":
-        raise MMH3ResourceError("MODEL already has attention/architecture optimization; duplicate or incompatible application refused. Use the base MODEL branch.")
+    issues.append(check(state["attention"] != "inherit", Severity.COMPATIBILITY, "duplicate_attention",
+                        "MODEL already has attention/architecture optimization; duplicate or incompatible "
+                        "application refused. Use the base MODEL branch."))
+    from .fasth3_omniref import FASTH3_OMNIREF_SOURCE
+    if state["attention"] == "vsa_native" and _attachment(model, FASTH3_OMNIREF_SOURCE):
+        raise MMH3ResourceError("FastH3 OmniRef sampling already configures native VSA. Leave H3 Optimizations attention on Default.")
     profile = resolve_sampling_profile(model, sampling_profile)
     adapter = _attachment(model, "mmh3_sampling_adapter")
     from .fasth3 import FASTH3_PROFILE
-    if (adapter == FASTH3_PROFILE or (profile and profile.get("profile") == FASTH3_PROFILE)) and attention in SPARSE_MODES | {"vdn_h3"}:
-        raise MMH3ResourceError("FastH3 dense cannot be combined with sparse attention or VDN-H3")
-    explicit_loras = (profile or {}).get("turbo_loras_override") or {}
+    # Every check is collected (Permissive reports all of them), so tolerate a non-object attachment.
+    fields = profile if isinstance(profile, Mapping) else {}
+    fasth3 = adapter == FASTH3_PROFILE or fields.get("profile") == FASTH3_PROFILE
+    issues.append(check(bool(fasth3) and attention in SPARSE_MODES | {"vdn_h3"}, Severity.COMPATIBILITY,
+                        "fasth3_sparse_stack", "FastH3 dense cannot be combined with sparse attention or VDN-H3"))
+    explicit_loras = fields.get("turbo_loras_override") or {}
     explicit_vdn_loras = explicit_loras.get("mode") in {"custom", "extension", "disabled"}
-    if attention == "vdn_h3" and not explicit_vdn_loras and (adapter or (profile and (profile.get("adapter") or profile.get("recommended_lora")))):
-        raise MMH3ResourceError("VDN-H3 cannot be stacked with an ordinary H3/FastH3 acceleration adapter")
-    if profile and profile.get("vdn_required") and attention != "vdn_h3":
-        raise MMH3ResourceError("VDN-H3 sampling preset requires VDN-H3 in H3 Optimizations")
+    ordinary_adapter = bool(adapter or fields.get("adapter") or fields.get("recommended_lora"))
+    issues.append(check(attention == "vdn_h3" and not explicit_vdn_loras and ordinary_adapter, Severity.COMPATIBILITY,
+                        "vdn_adapter_stack", "VDN-H3 cannot be stacked with an ordinary H3/FastH3 acceleration adapter"))
+    issues.append(check(bool(fields.get("vdn_required")) and attention != "vdn_h3", Severity.COMPATIBILITY,
+                        "vdn_required", "VDN-H3 sampling preset requires VDN-H3 in H3 Optimizations"))
+    options = getattr(model, "model_options", {}).get("transformer_options", {})
+    objects = getattr(model, "object_patches", {})
+    external = bool(options.get("optimized_attention_override") or options.get("patches_replace")
+                    or any("attn" in key or key.endswith(".forward") for key in objects))
+    issues.append(check(external, Severity.COMPATIBILITY, "external_attention_patch",
+                        "MODEL already has an external attention/block patch; duplicate or incompatible application refused"))
+    enforce(issues)
     if attention == "vsa_native":
         from .vsa_optimization import validate_vsa_sampling
         validate_vsa_sampling(profile, adapter)
-    options = getattr(model, "model_options", {}).get("transformer_options", {})
-    objects = getattr(model, "object_patches", {})
-    if (options.get("optimized_attention_override") or options.get("patches_replace")
-            or any("attn" in key or key.endswith(".forward") for key in objects)):
-        raise MMH3ResourceError("MODEL already has an external attention/block patch; duplicate or incompatible application refused")
 
 
 def record_optimization(model, attention="inherit", fp16="inherit"):

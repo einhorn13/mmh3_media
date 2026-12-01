@@ -33,7 +33,7 @@ def load_project_archive(path, *, verify="manifest"):
     packet = load_archive(path, verify=verify)
     sidecar = index_path(path)
     if not sidecar.exists():
-        return packet  # Existing projects migrate on their first review edit.
+        return packet  # No review overlay since creation or the last atomic publication.
     try:
         value = json.loads(sidecar.read_text(encoding="utf-8"))
     except (ValueError, OSError) as exc:

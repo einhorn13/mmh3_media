@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Mapping
+from typing import Any, Mapping
 
 import torch
 
@@ -15,7 +15,6 @@ from .control_contract import (
     control_configuration_from_dict,
     get_control_configuration,
 )
-from .control_preflight import H3_CONTROL_APPLY_NODE_ID
 from .core import MMH3Media
 from .errors import MMH3ResourceError
 from .h3_resource_semantics import control_resource_kind, control_usage
@@ -39,7 +38,7 @@ _PROVIDER_CAPABILITY_FIELDS = {
 class H3ControlProviderAdapter:
     algorithm: str
     quantization: str
-    apply_node_id: str = H3_CONTROL_APPLY_NODE_ID
+    apply_node_id: str = "MMH3H3FunControl"
 
 
 @dataclass(frozen=True)
@@ -70,13 +69,6 @@ class H3ControlApplyPlan:
             "applied": not self.pass_through,
             "control": self.config.to_dict(),
         }
-
-
-@dataclass(frozen=True)
-class H3ControlExpansion:
-    positive: Any
-    graph: dict[str, Any]
-    plan: H3ControlApplyPlan
 
 
 @dataclass(frozen=True)
@@ -525,46 +517,3 @@ def validate_masked_edit_inputs(
         "mask_policy": "white_regenerate",
         "has_control_video": control_video is not None,
     }
-
-
-def build_h3_control_expansion(
-    plan: H3ControlApplyPlan,
-    *,
-    positive: Any,
-    control_net: Any,
-    vae: Any,
-    control_video: torch.Tensor | None = None,
-    mask: torch.Tensor | None = None,
-    source_video: torch.Tensor | None = None,
-    graph_builder_factory: Callable[[], Any] | None = None,
-) -> H3ControlExpansion:
-    if plan.pass_through:
-        return H3ControlExpansion(positive, {}, plan)
-    if control_net is None or vae is None:
-        raise MMH3ResourceError("Active H3 Control Apply requires both control_net and vae")
-    control_video, mask, source_video = prepare_control_inputs(
-        plan,
-        control_video=control_video,
-        mask=mask,
-        source_video=source_video,
-    )
-    if graph_builder_factory is None:
-        from comfy_execution.graph_utils import GraphBuilder  # type: ignore
-
-        graph_builder_factory = GraphBuilder
-    graph = graph_builder_factory()
-    inputs: dict[str, Any] = {
-        "positive": positive,
-        "control_net": control_net,
-        "vae": vae,
-        "strength": plan.config.strength,
-        "start_percent": plan.config.start_percent,
-        "end_percent": plan.config.end_percent,
-    }
-    if control_video is not None:
-        inputs["control_video"] = control_video
-    if mask is not None:
-        inputs["mask"] = mask
-        inputs["source_video"] = source_video
-    apply = graph.node(plan.adapter.apply_node_id, **inputs)
-    return H3ControlExpansion(apply.out(0), graph.finalize(), plan)

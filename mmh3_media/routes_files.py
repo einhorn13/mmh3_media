@@ -11,7 +11,7 @@ from aiohttp import web
 
 from .archive import get_representation_bytes, load_archive_manifest
 from .archive_preview import build_archive_card, read_archive_preview
-from .errors import MMH3Error, MMH3ResourceError
+from .errors import DATA_ERRORS, MMH3ResourceError
 from .file_library import batch_media_options, resolve_load_path
 from .preview import preview_info
 from .representations import representation_is_fresh
@@ -59,7 +59,7 @@ async def file_info(request):
     """Return a bounded manifest-only card for one safe input/output selector value."""
     try:
         return web.json_response(await _off_loop(build_archive_card, _selected_path(request)))
-    except MMH3Error as exc:
+    except DATA_ERRORS as exc:
         return web.json_response({"error": str(exc)}, status=400)
     except OSError:
         return web.json_response({"error": "The selected MMH3 archive could not be read"}, status=400)
@@ -73,9 +73,9 @@ async def file_preview(request):
             request.query.get("representation_id"), request.query.get("resource_id"),
         )
         return _binary(body, media_type)
-    except MMH3Error as exc:
+    except DATA_ERRORS as exc:
         return web.json_response({"error": str(exc)}, status=404)
-    except (OSError, ValueError, KeyError):
+    except OSError:
         return web.json_response({"error": "The selected MMH3 preview could not be read"}, status=404)
 
 
@@ -84,7 +84,7 @@ async def file_resource_info(request):
     try:
         resource_id = _required(request, "resource_id")
         return web.json_response(await _off_loop(archive_resource_info, _selected_path(request), resource_id))
-    except MMH3Error as exc:
+    except DATA_ERRORS as exc:
         return web.json_response({"error": str(exc)}, status=400)
     except OSError:
         return web.json_response({"error": "The selected MMH3 archive could not be read"}, status=400)
@@ -96,7 +96,7 @@ async def file_representation(request):
         representation_id = _required(request, "representation_id")
         body, media_type = await _off_loop(archive_representation, _selected_path(request), representation_id)
         return _binary(body, media_type)
-    except MMH3Error as exc:
+    except DATA_ERRORS as exc:
         return web.json_response({"error": str(exc)}, status=404)
     except OSError:
         return web.json_response({"error": "The selected MMH3 representation could not be read"}, status=404)

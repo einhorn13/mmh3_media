@@ -1,49 +1,26 @@
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-dist/
+# The public repository is the installable ComfyUI node package.
+*
+!/.gitattributes
+!/.gitignore
+!/LICENSE
+!/README.md
+!/pyproject.toml
+!/requirements.txt
+!/__init__.py
+!/automation_runner.py
+!/mmh3_media/
+!/mmh3_media/**/
+!/mmh3_media/**/*.py
+!/web/
+!/web/**/
+!/web/**/*.js
+!/example_workflows/
+!/example_workflows/**/
+!/example_workflows/**/*.json
 
-# Isolated ComfyUI runtime state and generated evidence are local-only.
-.comfy_test_instance/
-.test-deps/
-.test-local/
-_runtime/
-_audit/
-
-# Local runtime residue.
-*.log
-*.pid
-*.lock
-*.tmp
-*.bak
-
-# Local development tools and agent workspace (not required by the custom node).
+# Local workspace instructions and development resources.
+/agents.md
+/.agents/
 /tests/
 /tools/
-/_robots/
-/.agents/
-/.codex/
-/.idea/
-/.vscode/
-/trash/
-
-# Local environments, secrets and generated media/model artifacts.
-/.venv/
-/venv/
-/.env
-/.env.*
-!.env.example
-*.mmh3
-*.safetensors
-*.ckpt
-*.pt
-*.pth
-*.zip
-*.7z
-*.mp4
-*.webm
-*.mkv
-*.wav
-*.mp3
+__pycache__/
