@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 import torch
-import torch.nn.functional as torch_functional
 
 from .errors import MMH3ResourceError
 from .util import deep_copy_json
@@ -453,130 +452,6 @@ def run_spatial_video_tiles(
         report['contract'] = 'mmh3_spatial_tile_run_v2'
         report['tone_correction'] = dict(method='overlap_rgb_median_constant_over_time',
                                          max_offset=MAX_TONE_OFFSET, offsets=tone_offsets)
-    return SpatialTileRunResult(canvas, report)
-
-
-def prepare_spatial_region_mask(
-    region_mask: torch.Tensor,
-    *,
-    target_width: int,
-    target_height: int,
-    resize_mode: str = "nearest",
-) -> torch.Tensor:
-    """Normalize one spatial region mask to ``[H,W]`` without timeline batching."""
-    if not isinstance(region_mask, torch.Tensor) or region_mask.ndim not in {2, 3}:
-        raise MMH3ResourceError("Spatial region mask must be [H,W] or [1,H,W]")
-    if region_mask.ndim == 3:
-        if int(region_mask.shape[0]) != 1:
-            raise MMH3ResourceError("Spatial region mask must have exactly one spatial plane, not a timeline batch")
-        region_mask = region_mask[0]
-    if resize_mode not in TILE_MASK_RESIZE_MODES:
-        raise MMH3ResourceError(f"Unsupported spatial region mask resize mode {resize_mode!r}")
-    if region_mask.dtype != torch.bool and not region_mask.is_floating_point():
-        raise MMH3ResourceError("Spatial region mask must be boolean or floating point")
-    mask = region_mask.detach().clone().to(dtype=torch.float32)
-    if not torch.isfinite(mask).all():
-        raise MMH3ResourceError("Spatial region mask contains non-finite values")
-    if mask.numel() == 0 or float(mask.min()) < 0.0 or float(mask.max()) > 1.0:
-        raise MMH3ResourceError("Spatial region mask values must be within [0,1]")
-    target = (int(target_height), int(target_width))
-    if target[0] <= 0 or target[1] <= 0:
-        raise MMH3ResourceError("Spatial region mask target dimensions must be positive")
-    if tuple(mask.shape) != target:
-        options = {"size": target, "mode": resize_mode}
-        if resize_mode == "bilinear":
-            options["align_corners"] = False
-        mask = torch_functional.interpolate(mask[None, None], **options)[0, 0]
-    return mask
-
-
-def run_masked_spatial_video_tiles(
-    video: torch.Tensor,
-    plan: SpatialTilePlan,
-    region_mask: torch.Tensor,
-    process_tile: Callable[[torch.Tensor, torch.Tensor, SpatialTile], torch.Tensor],
-    *,
-    mask_resize_mode: str = "nearest",
-) -> SpatialTileRunResult:
-    """Run spatial tiles with an explicit spatial-only callback and composite mask."""
-    if not isinstance(video, torch.Tensor) or video.ndim != 4:
-        raise MMH3ResourceError("Masked spatial tile runner expects a [T,H,W,C] video tensor")
-    if not isinstance(plan, SpatialTilePlan):
-        raise MMH3ResourceError("Masked spatial tile runner expects a validated SpatialTilePlan")
-    if not callable(process_tile):
-        raise MMH3ResourceError("Masked spatial tile runner requires a callable process_tile adapter")
-    frames, height, width, channels = (int(value) for value in video.shape)
-    if (width, height, frames) != (plan.target_width, plan.target_height, plan.frames):
-        raise MMH3ResourceError("Masked spatial tile runner video shape does not match the tile plan target")
-    if channels != 3 or not video.is_floating_point():
-        raise MMH3ResourceError("Masked spatial tile runner requires floating-point RGB video")
-    if video.element_size() != plan.element_bytes:
-        raise MMH3ResourceError("Masked spatial tile runner tensor element size does not match the plan")
-
-    source_mask_shape = list(region_mask.shape) if isinstance(region_mask, torch.Tensor) else []
-    mask = prepare_spatial_region_mask(
-        region_mask,
-        target_width=width,
-        target_height=height,
-        resize_mode=mask_resize_mode,
-    ).to(device=video.device)
-    # The callback receives private tile clones, including in the masked path.
-    source = video.detach()
-    canvas = source.clone()
-    claimed = torch.zeros((height, width), device=video.device, dtype=torch.bool)
-    processed = 0
-    skipped = 0
-    max_sample_elements = 0
-    max_result_elements = 0
-    for tile in plan.tiles:
-        write = tile.write_rect
-        write_mask = mask[write.y : write.bottom, write.x : write.right]
-        if not torch.any(write_mask > 0):
-            skipped += 1
-            continue
-        sample = tile.sample_rect
-        context = source if plan.context_source == "original" else canvas
-        tile_input = context[:, sample.y : sample.bottom, sample.x : sample.right, :].clone()
-        tile_mask = mask[sample.y : sample.bottom, sample.x : sample.right].clone()
-        tile_result = process_tile(tile_input, tile_mask, tile)
-        if not isinstance(tile_result, torch.Tensor) or tuple(tile_result.shape) != tuple(tile_input.shape):
-            raise MMH3ResourceError(f"Masked spatial tile {tile.index} adapter changed the sample tensor contract")
-        if tile_result.device != video.device or tile_result.dtype != video.dtype:
-            raise MMH3ResourceError(f"Masked spatial tile {tile.index} adapter changed tensor device or dtype")
-        offset_x = write.x - sample.x
-        offset_y = write.y - sample.y
-        write_result = tile_result[:, offset_y : offset_y + write.height, offset_x : offset_x + write.width, :]
-        alpha = _composite_mask(plan, tile, claimed).to(dtype=video.dtype) * write_mask.to(dtype=video.dtype)
-        current = canvas[:, write.y : write.bottom, write.x : write.right, :]
-        alpha = alpha.unsqueeze(0).unsqueeze(-1)
-        current.copy_(write_result * alpha + current * (1.0 - alpha))
-        claimed_view = claimed[write.y : write.bottom, write.x : write.right]
-        claimed_view.logical_or_(write_mask > 0)
-        processed += 1
-        max_sample_elements = max(max_sample_elements, tile_input.numel())
-        max_result_elements = max(max_result_elements, tile_result.numel())
-
-    report = _tile_run_report_from_plan(plan.to_dict())
-    report["contract"] = "mmh3_spatial_masked_tile_run_v1"
-    report["operation"] = "masked_spatial_video_tile_callback_composite"
-    report["region_mask"] = {
-        "source_shape": source_mask_shape,
-        "target_shape": [height, width],
-        "resize_mode": mask_resize_mode,
-        "resized": source_mask_shape[-2:] != [height, width],
-        "active_spatial_pixels": int(torch.count_nonzero(mask > 0).item()),
-        "empty_write_tile_action": "skip_callback",
-        "write_ownership": "mask_gates_composite_and_claimed_pixels",
-        "timeline_semantics": "single_spatial_plane_shared_by_all_frames",
-    }
-    report["observed"].update(
-        {
-            "tiles_processed": processed,
-            "tiles_skipped_empty_mask": skipped,
-            "max_sample_tensor_elements": max_sample_elements,
-            "max_result_tensor_elements": max_result_elements,
-        }
-    )
     return SpatialTileRunResult(canvas, report)
 
 
