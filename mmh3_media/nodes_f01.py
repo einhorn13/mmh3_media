@@ -162,7 +162,7 @@ def _decode_inputs():
             io.Combo.Input("trt_decoder", options=trt_decoder_options(), default="auto",
                            tooltip="Compiled TensorRT decoder for the trt decoder. auto needs exactly one installed decoder engine."),
             io.Combo.Input("streaming", options=["auto", "off", "stream"], default="auto",
-                           tooltip="stream decodes window by window to save memory (draft or trt decoder only); auto streams long clips.")]
+                           tooltip="stream decodes window by window to save memory; auto streams clips longer than 72 frames.")]
 
 
 def _decode_and_pack(graph, engine, *, packet, latent, audio, operation, mode="", status="", info="", settings=None,
@@ -1022,7 +1022,7 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                 plan = dict(start_seconds=mode["start_seconds"], end_seconds=mode["end_seconds"], audio="new_line"
                             if line is not None else "preserve" if mode.get("keep_audio", True) else "regenerate")
                 plan.update({"prompt_line": mode["prompt_line"]} if mode.get("prompt_line") else {})
-                plan.update(dict(new_audio=line, line_fit=mode.get("line_fit", "cut")) if line is not None else {})
+                plan.update(dict(new_audio=line, line_fit=mode.get("line_fit") or "cut") if line is not None else {})
                 check_repair_request(latent, prompt=prompt, **plan)  # interval, prompt line and recording, before models load
                 prepared = graph.node("MMH3RepairSegmentPlan", packet=source, latent=latent, mode="replace",
                                       seam_width_frames=16, **plan, **({"audio_vae": audio_vae} if line is not None else {}))
@@ -1191,7 +1191,7 @@ class MMH3H3Redecode(io.ComfyNode):
                     io.Combo.Input("trt_decoder", options=trt_decoder_options(), default="auto", advanced=True,
                                    tooltip="Compiled TensorRT decoder for the trt decoder. auto needs exactly one installed decoder engine."),
                     io.Combo.Input("streaming", options=["auto", "off", "stream"], default="auto", advanced=True,
-                                   tooltip="stream decodes window by window to save memory (draft or trt decoder only); auto streams long clips."),
+                                   tooltip="stream decodes window by window to save memory; auto streams clips longer than 72 frames."),
                     io.Audio.Input("audio", optional=True, tooltip="Blank reuses the packet audio, or decodes the latent audio if there is none.")],
             outputs=[MMH3.Output("packet"), io.Video.Output("video")], enable_expand=True)
 
