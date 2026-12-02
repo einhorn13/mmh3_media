@@ -13,6 +13,48 @@ from .errors import MMH3ResourceError
 
 CURRENT_BACKEND = "comfy_h3_fun_model_patch_15975"
 CURRENT_PROVIDER = "comfy_minimax_h3_fun_model_patch"
+# comfy_extras/nodes_model_patch.py spreads Fun control blocks evenly over the 50 H3
+# base blocks: v1 (5 blocks) every 10 layers, Union 2.0 (10 blocks) every 5.
+H3_FUN_BASE_LAYERS = 50
+
+
+def h3_fun_block_count(state_dict: Any) -> int:
+    count = 0
+    while f"control_blocks.{count}.after_proj.weight" in state_dict:
+        count += 1
+    return count
+
+
+def h3_fun_layout(
+    block_count: int, metadata: dict[str, str] | None, *, base_layers: int | None = None
+) -> tuple[tuple[int, ...], bool]:
+    """Injection layers and inpaint post-norm flag, as the ComfyUI MODEL_PATCH loader derives them.
+
+    The version is read from the checkpoint (block count, ``control_blocks_places``,
+    ``inpaint_masked_pixel_mode``), never from its filename.
+    """
+    depth = H3_FUN_BASE_LAYERS if base_layers is None else int(base_layers)
+    if not 0 < block_count <= H3_FUN_BASE_LAYERS:
+        raise MMH3ResourceError(f"MiniMax H3 Fun checkpoint has {block_count} control blocks; expected 1..{H3_FUN_BASE_LAYERS}")
+    metadata = metadata or {}
+    layers = tuple(range(0, H3_FUN_BASE_LAYERS, H3_FUN_BASE_LAYERS // block_count))
+    if "control_blocks_places" in metadata:
+        try:
+            layers = tuple(int(v) for v in json.loads(metadata["control_blocks_places"]))
+        except (TypeError, ValueError) as exc:
+            raise MMH3ResourceError("Invalid control_blocks_places metadata in H3 Fun checkpoint") from exc
+    if len(layers) != block_count:
+        if "control_blocks_places" not in metadata:
+            raise MMH3ResourceError(
+                f"H3 Fun checkpoint has {block_count} control blocks, which do not spread evenly over "
+                f"{H3_FUN_BASE_LAYERS} base blocks, and no control_blocks_places metadata"
+            )
+        raise MMH3ResourceError("H3 Fun control_blocks_places count does not match checkpoint control blocks")
+    if layers[0] != 0 or list(layers) != sorted(set(layers)) or layers[-1] >= depth:
+        raise MMH3ResourceError(
+            f"H3 Fun injection layers {list(layers)} must start at 0, increase, and stay below the base model's {depth} blocks"
+        )
+    return layers, metadata.get("inpaint_masked_pixel_mode") == "post_norm"
 
 
 @dataclass(frozen=True)
@@ -28,6 +70,7 @@ class LoadedH3FunPatch:
     adaln_form: str
     injection_layers: tuple[int, ...]
     control_in_dim: int
+    inpaint_post_norm: bool = False
 
     def capability(self, *, vae_fingerprint: str = "runtime_object") -> dict[str, Any]:
         return {
@@ -41,6 +84,7 @@ class LoadedH3FunPatch:
             "vae_fingerprint": vae_fingerprint,
             "control_in_dim": self.control_in_dim,
             "injection_layers": list(self.injection_layers),
+            "inpaint_post_norm": self.inpaint_post_norm,
             "source_folder": self.source_folder,
             "checkpoint": self.filename,
         }
@@ -126,20 +170,14 @@ def load_current_h3_fun_patch(folder_paths_module: Any, checkpoint_name: str, mo
     if not h3_control.is_minimax_h3_fun_state_dict(state_dict):
         raise MMH3ResourceError(f"Checkpoint {checkpoint_name!r} is not recognized as MiniMax H3 Fun Control")
 
-    block_count = 0
-    while f"control_blocks.{block_count}.after_proj.weight" in state_dict:
-        block_count += 1
+    block_count = h3_fun_block_count(state_dict)
     if block_count <= 0:
         raise MMH3ResourceError("MiniMax H3 Fun checkpoint contains no control blocks")
-
-    injection_layers = tuple(range(0, block_count * 10, 10))
-    if metadata and metadata.get("control_blocks_places"):
-        try:
-            injection_layers = tuple(int(v) for v in json.loads(metadata["control_blocks_places"]))
-        except (TypeError, ValueError) as exc:
-            raise MMH3ResourceError("Invalid control_blocks_places metadata in H3 Fun checkpoint") from exc
-    if len(injection_layers) != block_count:
-        raise MMH3ResourceError("H3 Fun control_blocks_places count does not match checkpoint control blocks")
+    base_model = model.get_model_object("diffusion_model")
+    base_blocks = getattr(base_model, "blocks", None)
+    injection_layers, inpaint_post_norm = h3_fun_layout(
+        block_count, metadata, base_layers=len(base_blocks) if base_blocks is not None else None
+    )
 
     load_device = comfy.model_management.get_torch_device()
     offload_device = comfy.model_management.unet_offload_device()
@@ -170,24 +208,34 @@ def load_current_h3_fun_patch(folder_paths_module: Any, checkpoint_name: str, mo
     use_curves = bool(metadata and metadata.get("minimax_h3_fun_controlnet") == "adaln_basis")
     head_dim = int(q_norm.shape[0])
     control_in_dim = int(proj.shape[1] // 4)
-    control = control_class(
-        control_in_dim=control_in_dim,
-        injection_layers=injection_layers,
-        hidden_size=int(proj.shape[0]),
-        num_attention_heads=int(qkv.shape[0] // (3 * head_dim)),
-        attention_head_dim=head_dim,
-        ffn_hidden_size=int(fc1.shape[0] // 2),
-        time_embed_dim=8 if use_curves else 2688,
-        use_adaln_curves=use_curves,
-        operations=operations,
-        device=offload_device,
-        dtype=compute_dtype,
-    )
+    # Pass the flag only when set: v1 (no post-norm) keeps working on cores before PR #16471.
+    post_norm_kwargs = {"inpaint_post_norm": True} if inpaint_post_norm else {}
+    try:
+        control = control_class(
+            control_in_dim=control_in_dim,
+            injection_layers=injection_layers,
+            **post_norm_kwargs,
+            hidden_size=int(proj.shape[0]),
+            num_attention_heads=int(qkv.shape[0] // (3 * head_dim)),
+            attention_head_dim=head_dim,
+            ffn_hidden_size=int(fc1.shape[0] // 2),
+            time_embed_dim=8 if use_curves else 2688,
+            use_adaln_curves=use_curves,
+            operations=operations,
+            device=offload_device,
+            dtype=compute_dtype,
+        )
+    except TypeError as exc:
+        if "inpaint_post_norm" not in str(exc):
+            raise
+        raise MMH3ResourceError(
+            "This ComfyUI cannot run MiniMax H3 Fun ControlNet Union 2.0 (no inpaint_post_norm); update ComfyUI to a build with PR #16471"
+        ) from exc
     control.requires_grad_(False)
     patcher = comfy.model_patcher.CoreModelPatcher(control, load_device=load_device, offload_device=offload_device)
     control.load_state_dict(state_dict, assign=patcher.is_dynamic())
 
-    base_dim = _adaln_dim(model.get_model_object("diffusion_model"))
+    base_dim = _adaln_dim(base_model)
     control_dim = _adaln_dim(control)
     if base_dim is not None and control_dim is not None and base_dim != control_dim:
         raise MMH3ResourceError(
@@ -206,6 +254,7 @@ def load_current_h3_fun_patch(folder_paths_module: Any, checkpoint_name: str, mo
         adaln_form="pruned_curve" if control_dim is not None and control_dim <= 16 else "single",
         injection_layers=injection_layers,
         control_in_dim=control_in_dim,
+        inpaint_post_norm=inpaint_post_norm,
     )
 
 
