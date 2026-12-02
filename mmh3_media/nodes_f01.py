@@ -195,11 +195,29 @@ def _summary(engine, label=""):
     return " · ".join(part for part in (label, engine.family.upper(), name, profile, note) if part)
 
 
-def _with_lint(summary, prompt, mode=None):
-    """The node summary plus at most one H3 prompt-format hint line; the prompt and the run are unchanged."""
+def _with_lint(summary, prompt, mode=None, advice=()):
+    """The node summary plus at most two hint lines, the prompt-format hint first; prompt and run are unchanged."""
     from .prompt_lint import lint_prompt, lint_summary
     note = lint_summary(lint_prompt(prompt, mode=mode))
-    return f"{summary}\n{note}" if note else summary
+    hints = ([note] if note else []) + list(advice)
+    return "\n".join([summary] + hints[:2])
+
+
+def _quality_lines(engine, frames, audio=True):
+    """Quality advice for explicit Engine choices, one line each; Auto and defaults give none, values stay."""
+    from .fasth3_omniref import is_omniref_checkpoint
+    from .quality_advice import quality_advice
+    from .sampling_presets import is_turboh3_checkpoint
+    requested = engine.config.get("profile", "Auto")
+    requested = requested if isinstance(requested, dict) else {"profile": requested}
+    distilled = engine.fast or is_omniref_checkpoint(engine.checkpoint) or is_turboh3_checkpoint(engine.checkpoint)
+    try:
+        advice = quality_advice(mode=engine.family, profile=requested.get("profile", "Auto"), steps=requested.get("steps", 20),
+                                frames=frames, distilled=distilled, audio=audio)
+    except (TypeError, ValueError) as error:  # advice is optional; a malformed value must not stop Generate
+        LOGGER.warning("H3 Generate: quality advice skipped: %s", error)
+        return []
+    return [item["message"] for item in advice]
 
 
 def _packet_prompt_mode(packet):
@@ -257,11 +275,11 @@ class MMH3H3Engine(io.ComfyNode):
                         "Auto follows the task and uses the native preset for a selected FastH3 checkpoint. For a base checkpoint, Auto uses Turbo only if its matching LoRA is installed.",
             inputs=[
                 io.Combo.Input("checkpoint", options=["Auto"] + folder_paths.get_filename_list("diffusion_models"), default="Auto", tooltip="Auto follows the task; select any model explicitly to use it with any task."),
-                io.Combo.Input("clip_name", display_name="Text encoder", options=["Auto"] + folder_paths.get_filename_list("text_encoders"), default="Auto",
+                io.Combo.Input("clip_name", display_name="Text encoder", options=["Auto"] + folder_paths.get_filename_list("text_encoders"), default="Auto", advanced=True,
                                tooltip="Auto picks the MiniMax H3 Qwen encoder in models/text_encoders."),
-                io.Combo.Input("video_vae_name", display_name="Video VAE", options=["Auto"] + folder_paths.get_filename_list("vae"), default="Auto",
+                io.Combo.Input("video_vae_name", display_name="Video VAE", options=["Auto"] + folder_paths.get_filename_list("vae"), default="Auto", advanced=True,
                                tooltip="Encodes keyframes and context. Auto picks the H3 video VAE in models/vae."),
-                io.Combo.Input("audio_vae_name", display_name="Audio VAE", options=["Auto"] + folder_paths.get_filename_list("vae"), default="Auto",
+                io.Combo.Input("audio_vae_name", display_name="Audio VAE", options=["Auto"] + folder_paths.get_filename_list("vae"), default="Auto", advanced=True,
                                tooltip="Auto picks the H3 32 kHz audio VAE in models/vae."),
                 profile,
                 io.Combo.Input("mode", display_name="LoRA mode", options=["auto", "custom", "extension", "disabled"], default="auto",
@@ -418,7 +436,7 @@ class MMH3F01Generate(_EngineInput, io.ComfyNode):
             label = f"Reframe · {tail['gap_frames']} frames delivered, {frames - tail['gap_frames']} held tail frames dropped"
         from .node_support import ui
         prompt = options.get("prompt_override") or overrides.get("prompt") or generation.get("prompt") or ""
-        text = _with_lint(_summary(engine, label), prompt, _packet_prompt_mode(packet))
+        text = _with_lint(_summary(engine, label), prompt, _packet_prompt_mode(packet), _quality_lines(engine, frames, not preserve))
         return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(text))
 
 
