@@ -3,7 +3,7 @@ import { app } from "/scripts/app.js";
 import { api } from "/scripts/api.js";
 import { formatTime, takesForSegment, timelineLayout } from "./mmh3_project_view.js";
 import { renderStudioProject } from "./mmh3_studio_view.js";
-import { button, el, findUpstream, upstream } from "./mmh3_ui_common.js";
+import { button, chainMethod, el, findUpstream, findWidget, setWidgetValue, upstream } from "./mmh3_ui_common.js";
 
 // Retain saved results while the dialog is closed; backend still validates every import.
 const savedResults = new Map();
@@ -12,6 +12,33 @@ const savedResults = new Map();
 const PREPARE = new Set(["MMH3H3SegmentPrepare", "MMH3F02Continue"]);
 const SAVE = new Set(["MMH3Save", "MMH3F01Save"]);
 const find = findUpstream;
+
+// True while the caret sits in a text field of `root`; a re-render would drop the user's keystrokes.
+export function isTyping(root, active) {
+    return Boolean(active && root?.contains(active) && (active.tagName === "TEXTAREA" ||
+        (active.tagName === "INPUT" && !["range", "checkbox", "radio", "button"].includes(active.type))));
+}
+
+// One background refresh. It never disables controls; the result is dropped when the
+// user typed, acted or changed the project while the request was in flight.
+export async function pollOnce({idle, current, fetch, apply}) {
+    if (!idle()) return false;
+    const before = current();
+    const fresh = await fetch();
+    if (!idle() || current() !== before) return false;
+    apply(fresh);
+    return true;
+}
+
+export async function projectRequest(fetchApi, body, signal) {
+    const response = await fetchApi("/mmh3_media/project", {method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(body), signal});
+    // A proxy or server error page is not JSON; report its HTTP status instead of a parse error.
+    const value = await response.json().catch(error => { if (response.ok) throw error; return {}; });
+    if (!response.ok) { const error = new Error(value.error || `HTTP ${response.status}`); error.status = response.status; throw error; }
+    return value;
+}
+
 export function configureWorkflow(origin, handoff) {
     const graph = origin.graph;
     const prepares = (graph?._nodes || []).filter(n => PREPARE.has(n.comfyClass));
@@ -22,24 +49,22 @@ export function configureWorkflow(origin, handoff) {
     const chains = [prepare, review].map(n => find(upstream(n, "chain_packet"), "MMH3Load"));
     if (!prepare || !source || !review || (handoff.target_segment_id && chains.some(n => !n || n === source)))
         throw new Error("Open the Continue workflow with Source, H3 Continue, Review and separate chain loaders for reroll.");
-    const set = (node, name, value) => {
-        const w = node.widgets?.find(w => w.name === name);
-        if (!w) throw new Error(`Missing workflow widget: ${name}`);
-        if (name === "file" && Array.isArray(w.options?.values) && !w.options.values.includes(value)) w.options.values.push(value);
-        w.value = value; w.callback?.(value, app.canvas, node, app.canvas?.graph_mouse, {});
-    };
     // Verify all widgets before changing any graph state.
     const changes = [[source,"file",handoff.source_file],[source,"path_override",""],
         [prepare,"action",handoff.action],[prepare,"target_segment_id",handoff.target_segment_id],
         [prepare,"prompts",handoff.prompts],[prepare,"seed",handoff.seed],[review,"decision","Draft"]];
     if (handoff.target_segment_id) for (const chain of new Set(chains))
         changes.push([chain,"file",handoff.chain_file],[chain,"path_override",""]);
-    if (changes.some(([node,name]) => !node.widgets?.some(w => w.name === name))) throw new Error("Workflow widgets are incomplete.");
+    if (changes.some(([node,name]) => !findWidget(node,name))) throw new Error("Workflow widgets are incomplete.");
     for (const node of graph._nodes || []) if (SAVE.has(node.comfyClass) && find(upstream(node), "MMH3SegmentReview") === review) {
         node.properties ??= {}; node.properties.mmh3_project_id = origin.properties?.mmh3_project_id;
     }
     graph.beforeChange?.();
-    try { for (const [node,name,value] of changes) set(node,name,value); }
+    try { for (const [node,name,value] of changes) {
+        const values = name === "file" && findWidget(node,name).options?.values;
+        if (Array.isArray(values) && !values.includes(value)) values.push(value);
+        setWidgetValue(app,node,name,value);
+    } }
     finally { graph.afterChange?.(); graph.setDirtyCanvas?.(true,true); }
 }
 
@@ -70,7 +95,8 @@ export async function openProjectManager(origin, initialFile = "") {
     const top = el("div", null, "mmh3-project-toolbar"), content = el("div");
     const projects = el("select"); projects.setAttribute("aria-label","Project");
     const files = el("select"); files.setAttribute("aria-label","Saved archive");
-    let data = null, busy = false, closed = false, timer, confirmation = null;
+    let data = null, busy = false, closed = false, polling = false, timer, confirmation = null;
+    const abort = new AbortController();
     const studioDrafts = new Map();
     const compose = {target:"",prompts:"",seed:Math.floor(Math.random()*4294967295)};
     const view = {zoom:32, filter:"active", compare:[], preview:""};
@@ -79,20 +105,15 @@ export async function openProjectManager(origin, initialFile = "") {
     const pendingSaves = [];
     const operations = new Map();
     const message = (text, error = false) => { status.textContent = text; status.className = error ? "mmh3-project-error" : "mmh3-project-note"; };
-    async function request(action, extra = {}) {
-        const response = await api.fetchApi("/mmh3_media/project", {method:"POST", headers:{"Content-Type":"application/json"},
-            body:JSON.stringify({action,project_id:data?.id,expected_state_digest:data?.state.state_digest,...extra})});
-        // A proxy or server error page is not JSON; report its HTTP status instead of a parse error.
-        const value = await response.json().catch(error => { if (response.ok) throw error; return {}; });
-        if (!response.ok) { const error = new Error(value.error || `HTTP ${response.status}`); error.status = response.status; throw error; }
-        return value;
-    }
+    const request = (action, extra = {}) => projectRequest((...args) => api.fetchApi(...args),
+        {action,project_id:data?.id,expected_state_digest:data?.state.state_digest,...extra}, abort.signal);
     async function run(action) {
         if (busy || closed) return;
         const disabled = new Map([...dialog.querySelectorAll("button,select,input,textarea")].map(n=>[n,n.disabled]));
         busy = true; disabled.forEach((_,n)=>n.disabled=true);
         try { await action(); }
         catch (error) {
+            if (closed) return;
             if (error.status === 409 && data?.kind === "studio" && studioDrafts.size) {
                 message("Project changed elsewhere. Your scene edits are preserved; copy them before Refresh.", true);
                 return;
@@ -132,7 +153,7 @@ export async function openProjectManager(origin, initialFile = "") {
     api.addEventListener("execution_error", repairFailed);
     api.addEventListener("execution_interrupted", repairFailed);
     async function inventory() {
-        const [p,f] = await Promise.all([api.fetchApi("/mmh3_media/projects"),api.fetchApi("/mmh3_media/batch_files")]);
+        const [p,f] = await Promise.all(["projects","batch_files"].map(name => api.fetchApi("/mmh3_media/" + name,{signal:abort.signal})));
         if (!p.ok || !f.ok) throw new Error("Could not load projects and saved archives");
         projects.replaceChildren(new Option("Choose a project…", ""));
         for (const item of await p.json()) projects.add(new Option(item.name + " · " + (item.kind === "studio" ? "Studio" : item.id.slice(0,8)), item.id));
@@ -393,7 +414,7 @@ export async function openProjectManager(origin, initialFile = "") {
         button("Add saved draft",() => run(async () => { if(!data) throw new Error("Choose a project first.");const before=data.candidates.map(c=>c.id); data=await request("add",{file:files.value});showAddedTake(before); render(); message("Candidate added. Select it to compare and accept."); })));
     dialog.append(title,top,sourcebar,status,content); document.body.append(dialog); dialog.showModal(); render();
     dialog.addEventListener("close",() => {
-        closed=true;disposeComparison?.();clearInterval(timer);
+        closed=true;abort.abort();disposeComparison?.();clearInterval(timer);
         window.removeEventListener("mmh3-project-saved",onSaved);
         api.removeEventListener("execution_error", repairFailed);
         api.removeEventListener("execution_interrupted", repairFailed);
@@ -403,30 +424,34 @@ export async function openProjectManager(origin, initialFile = "") {
         await inventory(); if(projects.value) data=await request("state",{project_id:projects.value}); render();
         for(const file of savedResults.get(data?.id)||[])pendingSaves.push({project_id:data.id,file});
     });
-    if (!closed) timer=setInterval(() => { if(!busy && data && !closed && !studioDrafts.size) void run(async () => {
-        const fresh=await request("state");
-        const repaired=fresh.candidates?.find(take=>queuedRepairs.get(take.repair_id)?.projectId===fresh.id);
-        if(repaired){
-            const {source}=queuedRepairs.get(repaired.repair_id); queuedRepairs.delete(repaired.repair_id);
-            data=fresh; compose.target=repaired.target_segment_id||""; view.preview=repaired.id;
-            view.compare=source.candidate_id?[source.candidate_id,repaired.id]:[];
-            render();message("Repair ready. Compare the new draft, then select or accept it.");
-        }else if(fresh.state.state_digest!==data.state.state_digest){data=fresh;render();message("Project changed elsewhere. Review the refreshed state before acting.");}
-    }); },15000);
+    const poll = () => pollOnce({
+        idle: () => !busy && !closed && !polling && Boolean(data) && !studioDrafts.size && !isTyping(dialog, document.activeElement),
+        current: () => data,
+        fetch: async () => { polling = true; try { return await request("state"); } finally { polling = false; } },
+        apply(fresh) {
+            const repaired=fresh.candidates?.find(take=>queuedRepairs.get(take.repair_id)?.projectId===fresh.id);
+            if(repaired){
+                const {source}=queuedRepairs.get(repaired.repair_id); queuedRepairs.delete(repaired.repair_id);
+                data=fresh; compose.target=repaired.target_segment_id||""; view.preview=repaired.id;
+                view.compare=source.candidate_id?[source.candidate_id,repaired.id]:[];
+                render();message("Repair ready. Compare the new draft, then select or accept it.");
+            }else if(fresh.state.state_digest!==data.state.state_digest){data=fresh;render();message("Project changed elsewhere. Review the refreshed state before acting.");}
+        },
+    }).catch(error => { if (!closed && !busy) message(error.message, true); });
+    if (!closed) timer=setInterval(poll,15000);
 }
 
 app.registerExtension({name:"mmh3.media.project_manager",nodeCreated(node){
     if(!["MMH3Load","MMH3Save","MMH3F01Save","MMH3SegmentReview"].includes(node.comfyClass))return;
-    let saved=""; const executed=node.onExecuted;
-    node.onExecuted=function(message,...args){
+    let saved="";
+    chainMethod(node,"onExecuted",message=>{
         const file=message?.mmh3_saved?.[0]?.file; saved=file||saved;
         if(file && SAVE.has(node.comfyClass) && node.properties?.mmh3_project_id) {
             const id=node.properties.mmh3_project_id;
             savedResults.set(id,[...new Set([...(savedResults.get(id)||[]),file])]);
             window.dispatchEvent(new CustomEvent("mmh3-project-saved",{detail:{file,project_id:node.properties.mmh3_project_id}}));
         }
-        return executed?.call(this,message,...args);
-    };
+    });
     const open=button("Open Project Manager",()=>void openProjectManager(node,saved||node.widgets?.find(w=>w.name==="file")?.value||""));
     node.addDOMWidget("mmh3_project_manager","button",open,{serialize:false,getMinHeight:()=>34,getMaxHeight:()=>34});
 }});

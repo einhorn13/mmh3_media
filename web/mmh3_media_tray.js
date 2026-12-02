@@ -8,6 +8,20 @@ const WAVE_BARS = 22;
 const MAX_WAVEFORM_BYTES = 64 * 1024 * 1024;
 const waveforms = new Map();
 
+// Saved list, or null when it is damaged: callers must then refuse to edit, never overwrite.
+export function parseMedia(value) {
+    try {
+        const entries = JSON.parse(value || "[]");
+        return Array.isArray(entries) && entries.every(e => e && typeof e.file === "string") ? entries : null;
+    } catch { return null; }
+}
+
+// Status line after a multi-file upload; empty when every file succeeded.
+export function uploadSummary(uploaded, failures) {
+    if (!failures.length) return "";
+    return `${uploaded} uploaded, ${failures.length} failed: ${failures.map(f => `${f.name} (${f.reason})`).join(", ")}`;
+}
+
 function kindOf(file) {
     if (file.type.startsWith("image/")) return "image";
     if (file.type.startsWith("video/")) return "video";
@@ -68,7 +82,7 @@ async function peaksFor(file) {
 }
 
 // Mini waveform; click plays or pauses the clip.
-function audioThumb(entry) {
+function audioThumb(entry, players) {
     const canvas = document.createElement("canvas");
     canvas.width = 90; canvas.height = 90;
     canvas.style.cssText = `${THUMB};cursor:pointer`;
@@ -95,6 +109,7 @@ function audioThumb(entry) {
     let player = null;
     canvas.addEventListener("click", () => {
         player ??= Object.assign(new Audio(viewUrl(entry.file)), {preload: "auto"});
+        players.add(player);
         player.ontimeupdate = () => draw(peaks, player.duration ? player.currentTime / player.duration : 0);
         player.onended = () => draw(peaks);
         if (player.paused) void player.play().catch(() => {}); else player.pause();
@@ -142,9 +157,12 @@ app.registerExtension({
         input.style.display = "none";
         root.append(toolbar, cards, input);
 
-        const read = () => {
-            try { const value = JSON.parse(state.value || "[]"); return Array.isArray(value) ? value : []; }
-            catch { return []; }
+        const read = () => parseMedia(state.value);
+        const players = new Set();
+        const stopPlayback = () => {
+            for (const player of players) player.pause();
+            players.clear();
+            for (const video of cards.querySelectorAll("video")) video.pause();
         };
         const commit = entries => {
             node.graph?.beforeChange?.();
@@ -173,7 +191,7 @@ app.registerExtension({
             });
             return {refs, counts, frames, items};
         };
-        node.mmh3PromptTags = () => layout(read()).items.map(item => item.tag).filter(Boolean);
+        node.mmh3PromptTags = () => layout(read() ?? []).items.map(item => item.tag).filter(Boolean);
         const insert = tag => {
             const el = prompt?.inputEl ?? prompt?.element?.querySelector?.("textarea") ?? prompt?.element;
             if (el && typeof el.value === "string") {
@@ -190,7 +208,7 @@ app.registerExtension({
         };
         const move = (from, to) => {
             const next = read();
-            if (from < 0 || from >= next.length) return;
+            if (!next || from < 0 || from >= next.length) return;
             const [item] = next.splice(from, 1);
             next.splice(Math.max(0, Math.min(next.length, to > from ? to - 1 : to)), 0, item);
             commit(next);
@@ -215,6 +233,17 @@ app.registerExtension({
         };
         const render = () => {
             const entries = read();
+            stopPlayback();
+            if (!entries) {
+                const reset = button("Clear list", "Discard the damaged media list and start empty");
+                // The raw value cannot be recovered after this; ask before discarding it.
+                reset.addEventListener("click", () => { if (confirm("Discard the damaged media list? This cannot be undone.")) commit([]); });
+                cards.replaceChildren(reset);
+                summary.textContent = summary.title = "Saved media list is damaged; editing is blocked. Restore the workflow or use Clear list.";
+                summary.style.color = "#ffc09a";
+                return;
+            }
+            summary.title = ""; summary.style.color = "#bfcbd4";
             const {refs, counts, frames, items} = layout(entries);
             cards.replaceChildren();
             for (const {entry, index, reference, shadowed, active, tag} of items) {
@@ -245,7 +274,7 @@ app.registerExtension({
                 });
                 const top = document.createElement("div");
                 top.style.cssText = "display:flex;gap:4px;align-items:center";
-                top.append(entry.kind === "image" ? imageThumb(entry) : entry.kind === "video" ? videoThumb(entry) : audioThumb(entry));
+                top.append(entry.kind === "image" ? imageThumb(entry) : entry.kind === "video" ? videoThumb(entry) : audioThumb(entry, players));
                 const info = document.createElement("div");
                 info.style.cssText = "min-width:0;flex:1";
                 const tagButton = button(tag || (reference ? "Reference" : entry.role === "first_frame" ? "First" : "Last"), tag ? `Insert ${tag} into prompt` : "Media role");
@@ -258,7 +287,7 @@ app.registerExtension({
                 info.append(tagButton, name);
                 top.append(info);
                 card.append(top);
-                const update = (key, value) => { const next = read(); next[index][key] = value; commit(next); };
+                const update = (key, value) => { const next = read(); if (!next?.[index]) return render(); next[index][key] = value; commit(next); };
                 if (entry.kind === "image") {
                     const taken = value => value !== "reference" && (frameConnected(value) || entries.some((e, i) => i !== index && e.role === value));
                     card.append(select(`Role for ${name.textContent}`,
@@ -282,23 +311,27 @@ app.registerExtension({
                     actions.append(step);
                 }
                 const remove = button("×", `Remove ${name.textContent}`);
-                remove.addEventListener("click", () => { const next = read(); next.splice(index, 1); commit(next); });
+                remove.addEventListener("click", () => { const next = read(); if (!next) return render(); next.splice(index, 1); commit(next); });
                 actions.append(remove); card.append(actions); cards.append(card);
             }
             summary.textContent = refs ? `Ref2VA · ${counts.image} pictures · ${counts.video} videos · ${counts.audio} audio`
                 : `Video · ${frames} frame${frames === 1 ? "" : "s"} · drop files here`;
         };
         const upload = async files => {
-            for (const file of files) {
+            let uploadedCount = 0;
+            const failures = [];
+            for (const [position, file] of files.entries()) {
+                if (!read()) break; // Damaged list: render() already explains it.
                 const kind = kindOf(file);
-                if (!kind) { summary.textContent = `Unsupported file: ${file.name}`; continue; }
-                summary.textContent = `Uploading ${file.name}…`;
+                if (!kind) { failures.push({name: file.name, reason: "unsupported type"}); continue; }
+                summary.textContent = `Uploading ${position + 1}/${files.length}: ${file.name}…`;
                 try {
                     const data = new FormData();
                     data.append("image", file); data.append("type", "input"); data.append("subfolder", "mmh3");
                     const response = await api.fetchApi("/upload/image", {method:"POST", body:data});
-                    if (!response.ok) throw new Error(`Upload failed (${response.status})`);
+                    if (!response.ok) throw new Error(String(response.status));
                     const uploaded = await response.json(), entries = read(), refs = task.value === "References to video";
+                    if (!entries) break;
                     let role = "reference";
                     if (!refs && kind === "image") {
                         role = !frameConnected("first_frame") && !entries.some(e => e.role === "first_frame") ? "first_frame"
@@ -307,22 +340,32 @@ app.registerExtension({
                     entries.push({kind, file:[uploaded.subfolder, uploaded.name].filter(Boolean).join("/"), role,
                         purpose: refs && kind === "image" && !entries.some(e => e.kind === "image" && e.role === "reference") ? "identity" : "unknown"});
                     commit(entries);
-                } catch (error) { summary.textContent = error.message || "Upload failed"; }
+                    uploadedCount++;
+                } catch (error) { failures.push({name: file.name, reason: error.message || "upload failed"}); }
             }
+            render(); // Drops the "Uploading…" line; a damaged list keeps its own warning.
+            if (read() && failures.length) summary.textContent = summary.title = uploadSummary(uploadedCount, failures);
         };
         add.addEventListener("click", () => input.click());
         // Snapshot the live FileList: clearing the input (or the end of the drop event)
         // empties it while the async upload loop is still waiting on the first file.
         input.addEventListener("change", () => { const files = [...(input.files ?? [])]; input.value = ""; void upload(files); });
-        for (const event of ["dragenter", "dragover"]) root.addEventListener(event, e => { e.preventDefault(); e.stopPropagation(); });
-        root.addEventListener("drop", e => {
+        // Outline the drop zone for files only; card drags show their own insertion mark.
+        const highlight = on => { root.style.borderColor = on ? "#7fd3ff" : "#4d5963"; };
+        for (const event of ["dragenter", "dragover"]) root.addEventListener(event, e => {
             e.preventDefault(); e.stopPropagation();
+            highlight([...(e.dataTransfer?.types ?? [])].includes("Files"));
+        });
+        root.addEventListener("dragleave", e => { if (!root.contains(e.relatedTarget)) highlight(false); });
+        root.addEventListener("drop", e => {
+            e.preventDefault(); e.stopPropagation(); highlight(false);
             // A card dropped past the last card moves to the end; files upload.
-            if (isCardDrag(e)) return move(dragIndex(e), read().length);
+            if (isCardDrag(e)) return move(dragIndex(e), read()?.length ?? 0);
             void upload([...(e.dataTransfer?.files ?? [])]);
         });
         node.addDOMWidget("mmh3_media_tray", "Media", root, {serialize:false, hideOnZoom:false, getMinHeight:() => 215, getMaxHeight:() => 215});
         for (const hook of ["onConfigure", "onConnectionsChange"]) chainMethod(node, hook, () => queueMicrotask(render));
+        chainMethod(node, "onRemoved", stopPlayback);
         onWidgetChange(task, () => queueMicrotask(render));
         render();
     },
