@@ -62,8 +62,11 @@ def _pcm_rms(audio, frames: int) -> float:
 
 
 def choose_cut_frames(latent: dict, *, mode: str = "end", seconds: float = 0.0, context_frames: int = 39,
-                      audio=None) -> tuple[int, dict | None]:
+                      audio=None, own_context_frames: int = 0) -> tuple[int, dict | None]:
     """Frames to keep and the cut report; ``(source_frames, None)`` keeps the whole clip.
+
+    ``own_context_frames`` is the context the source repeats from its own parent: a cut must
+    keep at least one frame after it, or Video Stitch could not place the source at all.
 
     ``time`` keeps the longest grid clip that ends by ``seconds``. ``auto`` searches the
     second half of the clip for the grid point with the quietest PCM and the least latent
@@ -74,7 +77,7 @@ def choose_cut_frames(latent: dict, *, mode: str = "end", seconds: float = 0.0, 
     info = validate_h3_av_latent(latent, strict_audio_length=True)
     if info.frames is None:
         raise MMH3ResourceError("Continue from a cut point requires a source on the H3 17k+5 grid")
-    source, context = info.frames, int(context_frames)
+    source, context, own = info.frames, int(context_frames), int(own_context_frames)
     if mode == "end":
         return source, None
     report = {"contract": CONTRACT, "mode": mode, "source_frames": source}
@@ -92,10 +95,10 @@ def choose_cut_frames(latent: dict, *, mode: str = "end", seconds: float = 0.0, 
     else:
         video = nested_parts(latent["samples"])[0]
         candidates = [h3_frame_count_from_video_t(t) for t in range(h3_video_t_from_frames(5), info.video_shape[2], 5)]
-        candidates = [f for f in candidates if f >= max(context, source / 2) and f < source]
+        candidates = [f for f in candidates if f >= max(context, source / 2) and own < f < source]
         if not candidates:
             raise MMH3ResourceError(f"This {source}-frame clip has no cut point after its first half that keeps "
-                                    f"{context} context frames; choose end or a time.")
+                                    f"{context} context frames and its own {own} repeated frames; choose end or a time.")
         motion = [float((video[:, :, h3_video_t_from_frames(f)] - video[:, :, h3_video_t_from_frames(f) - 1])
                         .to(dtype=torch.float32).abs().mean()) for f in candidates]
         loudness = [_pcm_rms(audio, f) for f in candidates] if audio is not None else [0.0] * len(candidates)
@@ -108,6 +111,9 @@ def choose_cut_frames(latent: dict, *, mode: str = "end", seconds: float = 0.0, 
     if frames < context:
         raise MMH3ResourceError(f"Continue from {frames / 24:.2f}s keeps {frames} frames, fewer than the "
                                 f"{context} context frames; choose a later time.")
+    if frames <= own:
+        raise MMH3ResourceError(f"Continue from {frames / 24:.2f}s keeps only the {own} frames this take repeats from "
+                                f"its parent; choose a time after {own / 24:.2f}s.")
     report.update(frames=frames, dropped_frames=source - frames, seconds=frames / 24)
     return frames, report
 
@@ -182,7 +188,10 @@ def cut_continuation_source(packet, *, mode: str = "end", seconds: float = 0.0, 
     latent = packet.ref(resource["id"]).materialize()
     pcm = packet.get_primary("audio")
     audio = packet.ref(pcm["id"]).materialize() if pcm is not None and mode == "auto" else None
-    frames, report = choose_cut_frames(latent, mode=mode, seconds=seconds, context_frames=context_frames, audio=audio)
+    from .context_ownership import context_claims
+    _, own, _, _, _, problem = context_claims(packet, validate_h3_av_latent(latent).frames or 0)
+    frames, report = choose_cut_frames(latent, mode=mode, seconds=seconds, context_frames=context_frames, audio=audio,
+                                       own_context_frames=0 if problem else own)
     if report is None:
         return packet, None
     return cut_packet_latent(packet, frames, report)

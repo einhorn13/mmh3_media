@@ -16,7 +16,7 @@ NODE_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("nodes_processing", ("MMH3ProcessingPlan",)),
     ("nodes_f01", (
         "MMH3H3Engine", "MMH3F01Generate", "MMH3F01Save", "MMH3F02Continue", "MMH3H3Edit",
-        "MMH3H3Control", "MMH3H3Redecode", "MMH3H3CacheSettings",
+        "MMH3H3Control", "MMH3H3Redecode", "MMH3H3CacheSettings", "MMH3H3LatentCheckpoint",
     )),
     ("nodes_workflow", (
         "MMH3KeyframePrepare",

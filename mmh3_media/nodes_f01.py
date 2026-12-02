@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from .errors import MMH3ResourceError
 from .node_support import CATEGORY, MMH3, _packet, folder_paths, io
@@ -170,6 +170,8 @@ def _decode_and_pack(graph, engine, *, packet, latent, audio, operation, mode=""
                      options=None, latent_origin="sampler_output", control_info=""):
     """Decode the sampled AV latent and record a result packet; returns (packet, video) links."""
     options = options or {}
+    latent = graph.node("MMH3H3LatentCheckpoint", packet=packet, av_latent=latent, audio=audio, operation=operation,
+                        latent_origin=latent_origin).out(0)
     separated = graph.node("MMH3H3AVSeparate", av_latent=latent)
     decoded = graph.node("MMH3H3DecodeVideo", samples=separated.out(0), vae=engine.decoder, audio=audio,
                          decode_mode=options.get("decode_mode", "vae"), trt_decoder=options.get("trt_decoder", "auto"),
@@ -408,7 +410,9 @@ class MMH3F01Save(io.ComfyNode):
                                      tooltip="Write the .mmh3 archive with the latent; Continue, Edit and Re-decode need it."),
                     io.DynamicCombo.Input("options", display_name="Encoding", options=[
                         io.DynamicCombo.Option("Auto", []), io.DynamicCombo.Option("Custom", [
-                            io.Combo.Input("format", options=["auto", "mp4", "mkv", "webm"], default="auto", tooltip="Container; auto picks MP4, or WebM for AV1."),
+                            io.Combo.Input("format", options=["auto", "mp4", "mkv", "webm", "mov (ProRes 422 HQ)"], default="auto",
+                                           tooltip="Container; auto picks MP4, or WebM for AV1. mov writes a ProRes 422 HQ 10-bit "
+                                                   "master with 24-bit PCM; codec must be auto."),
                             io.Combo.Input("codec", options=["auto", "h264", "av1"], default="auto", tooltip="Video codec; auto picks one the container supports."),
                         ]),
                     ], tooltip="Auto writes a widely playable file."),
@@ -417,40 +421,91 @@ class MMH3F01Save(io.ComfyNode):
                                    tooltip="Delivery loudness (ITU-R BS.1770): one static gain toward the target, capped at -1 dBTP. "
                                            "Applies only to the delivered video; the PCM kept in the .mmh3 archive stays original. "
                                            "off leaves the audio untouched."),
+                    io.Combo.Input("clean_head", options=["detect", "clean", "off"], default="detect", optional=True, advanced=True,
+                                   tooltip="Head blip in the first 0.6 s of the delivered audio: detect warns, clean fades it out "
+                                           "of a generated track, off skips. The archived PCM stays original."),
+                    io.Int.Input("crf", default=-1, min=-1, max=63, optional=True, advanced=True,
+                                 tooltip="Quality: lower is better and larger (h264 0-51, AV1 0-63); -1 keeps the encoder default."),
+                    io.Boolean.Input("subtitles", default=False, optional=True, advanced=True,
+                                     tooltip="Write .srt and .vtt beside the video from the prompt's quoted lines and time codes."),
                     io.String.Input("review_project", optional=True, force_input=True,
                                        tooltip="Project ID for registering a repaired draft in Project Manager.")],
             outputs=[MMH3.Output("packet"), io.String.Output("archive_path")],
             hidden=[io.Hidden.prompt, io.Hidden.extra_pnginfo], is_output_node=True)
 
     @classmethod
-    def execute(cls, packet, video=None, filename_prefix="MMH3/Generate", save_video=True, save_archive=True, options="Auto", review_project="", loudness="off"):
+    def execute(cls, packet, video=None, filename_prefix="MMH3/Generate", save_video=True, save_archive=True, options="Auto",
+                review_project="", loudness="off", clean_head="detect", crf=-1, subtitles=False):
         # Save here rather than expanding: the frontend keeps only the last UI
         # message per node, so an expansion would replace the video player.
         from .nodes_delivery import save_video_result
         from .nodes_packet import save_archive_result
+        from .recovery import FOLDER, discard_recovery
         options = options if isinstance(options, dict) else {"options": options}
         result, path, preview = _packet(packet), "", {}
+        output = folder_paths.get_output_directory()
         if save_video:
             if video is None:
                 resource = result.get_primary("video")
                 if resource is None:
                     raise MMH3ResourceError("This packet has no video to save. Connect a video, or turn off Save video to write only the archive.")
                 video = result.ref(resource["id"]).materialize()
-            _, result, shown = save_video_result(video, filename_prefix, options.get("format", "auto"), options.get("codec", "auto"),
-                                                 result, loudness=loudness, prompt=cls.hidden.prompt, extra_pnginfo=cls.hidden.extra_pnginfo)
+            try:
+                _, result, shown = save_video_result(
+                    video, filename_prefix, options.get("format", "auto"), options.get("codec", "auto"), result,
+                    loudness=loudness, clean_head=clean_head, crf=crf, subtitles=subtitles,
+                    prompt=cls.hidden.prompt, extra_pnginfo=cls.hidden.extra_pnginfo)
+            except MMH3ResourceError:
+                raise
+            except Exception as exc:
+                # A long clip decodes lazily while it is encoded: keep the sampled latent anyway.
+                if not save_archive or result.get_primary("latent") is None:
+                    raise MMH3ResourceError(f"Saving the video failed ({exc}). The sampled latent, if any, is in "
+                                            f"{Path(output, *FOLDER)}; open it in H3 Re-decode.") from exc
+                resource = result.get_primary("video")
+                if resource is not None:
+                    result = result.remove(resource_id=resource["id"])
+                _, path, _ = save_archive_result(result, filename_prefix)
+                discard_recovery(output, result)
+                if type(exc).__name__ == "InterruptProcessingException":
+                    raise  # Comfy reports a cancel as a cancel.
+                raise MMH3ResourceError(f"Saving the video failed ({exc}). The latent is saved: {path}; open it in "
+                                        "H3 Re-decode with streaming stream or the draft decoder.") from exc
             preview.update(shown.as_dict())
         if save_archive:
             result, path, card = save_archive_result(result, filename_prefix)
             preview.update(card)
+            discard_recovery(output, result)  # only the archive keeps the latent; a video alone does not
             if review_project:
                 from .project_manager import ProjectManager
-                manager = ProjectManager(folder_paths.get_input_directory(), folder_paths.get_output_directory())
+                manager = ProjectManager(folder_paths.get_input_directory(), output)
                 state = manager.state(review_project)
                 try:
                     manager.add_candidate(review_project, manager.selector(path), state["state"]["state_digest"])
                 except (ValueError, OSError, MMH3ResourceError) as exc:
                     raise MMH3ResourceError(f"Repair saved at {path}. Could not add the take to the project: {exc}") from exc
         return io.NodeOutput(result, str(path), ui=preview or None)
+
+
+class MMH3H3LatentCheckpoint(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id="MMH3H3LatentCheckpoint", display_name="H3 Latent Checkpoint", category=CATEGORY + "/Advanced",
+            description="Write the sampled latent to output/MMH3/_recovery before the decode; MMH3 Save Result removes it.",
+            inputs=[MMH3.Input("packet"), io.Latent.Input("av_latent"), io.Audio.Input("audio", optional=True),
+                    io.String.Input("operation", default="generate"), io.String.Input("latent_origin", default="sampler_output")],
+            outputs=[io.Latent.Output("av_latent")])
+
+    @classmethod
+    def execute(cls, packet, av_latent, operation="generate", latent_origin="sampler_output", audio=None):
+        from .recovery import write_recovery
+        try:
+            path = write_recovery(folder_paths.get_output_directory(), _packet(packet), av_latent, audio,
+                                  operation=operation, latent_origin=latent_origin)
+            LOGGER.info("H3: sampled latent kept at %s until the result is saved", path)
+        except Exception as exc:  # A rescue copy must never stop the run it protects.
+            LOGGER.warning("H3: could not write the recovery latent: %s", exc)
+        return io.NodeOutput(av_latent)
 
 
 _DECODED_ACTION = "Continue from video"
@@ -574,8 +629,14 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
             if plan.info["operation"] == "continuation":
                 # Cut after planning: the chain head is checked against the saved, uncut source.
                 from .latent_cut import cut_continuation_source
-                cut_packet, cut = cut_continuation_source(plan.packet, mode=options.get("continue_from", "end"),
-                                                          seconds=options.get("continue_from_seconds", 0.0),
+                cut_from = (options.get("continue_from", "end"), options.get("continue_from_seconds", 0.0))
+                if plan.info["action"] == "reroll":
+                    # A reroll keeps the target's cut; the widget would silently move the parent's seam.
+                    chain = plan.packet.manifest["extensions"]["mmh3_media"]["chain"]
+                    target = next(s for s in chain["segments"] if s["segment_id"] == plan.info["target_segment_id"])
+                    recorded = (target.get("segment_plan") or {}).get("latent_cut") or {}
+                    cut_from = (recorded.get("mode", "end"), recorded.get("requested_seconds", 0.0))
+                cut_packet, cut = cut_continuation_source(plan.packet, mode=cut_from[0], seconds=cut_from[1],
                                                           context_frames=plan.info["timing"]["context_frames"])
                 if cut:
                     info = {**plan.info, "latent_cut": cut}
@@ -671,10 +732,6 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                                        tooltip="cut trims or pads the delivered track with silence; stretch fits it without changing pitch."),
                         io.String.Input("audio_source", default="auto", advanced=True,
                                         tooltip="auto, audio:0, video:0 or a resource ID of the packet."),
-                        io.Combo.Input("audio_from", options=["Source A", "Source B"], default="Source A", advanced=True,
-                                       display_name="Audio from",
-                                       tooltip="Source B: keep the sound of another take of this shot (its H3 audio and PCM) and "
-                                               "regenerate the picture under it. Connect Source B, at least as long as A."),
                     ]),
                     io.DynamicCombo.Option("Bridge two clips", [
                         io.Int.Input("context_a", default=39, min=1, max=1000, tooltip=_CONTEXT_TOOLTIP + " Taken from the end of Source A."),
@@ -716,7 +773,8 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                     tooltip="Advanced exposes the video decoder and streaming."),
                 io.Mask.Input("video_mask", optional=True, tooltip="Area to regenerate with video policy mask."),
                 MMH3.Input("packet_b", display_name="Source B", optional=True,
-                           tooltip="Bridge two clips: the clip after the bridge. Video and audio: the take whose sound to keep."),
+                           tooltip="Bridge two clips: the clip after the bridge. Video and audio: another take of this shot, at "
+                                   "least as long as A, whose sound (H3 audio and PCM) to keep under a new picture."),
             ], outputs=[MMH3.Output("packet"), io.Video.Output("video")], enable_expand=True)
 
     @classmethod
@@ -743,11 +801,9 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                 source = manager.bind_repair_draft(source, json.loads(mode["project_binding"]), prompt, seed)
             else:
                 source = source.edit_metadata(prompt=prompt, seed=seed)
-        donor = selected == "Video and audio" and mode.get("audio_from", "Source A") == "Source B"
-        if packet_b is not None and selected != "Bridge two clips" and not donor:
-            LOGGER.warning("H3 Edit: Source B is used only by Bridge two clips and Audio from Source B")
-        if donor and packet_b is None:
-            raise MMH3ResourceError("Audio from Source B needs Source B: connect the take whose sound to keep.")
+        donor = selected == "Video and audio" and packet_b is not None
+        if packet_b is not None and selected not in ("Bridge two clips", "Video and audio"):
+            LOGGER.warning("H3 Edit: Source B is used only by Bridge two clips and Video and audio")
         if bridge:
             if selected == "Bridge two clips" and packet_b is None:
                 raise MMH3ResourceError("Bridge two clips needs Source B: connect the clip that plays after the bridge, "
@@ -825,7 +881,7 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
             delivered = graph.node("MMH3BridgeMiddle", video=video, bridge_info_json=prepared.out(2), packet=result,
                                    **({"source": source} if selected != "Bridge two clips" else {}))
             video, result = delivered.out(0), delivered.out(1)
-        label = ("Bridge" if selected == "Bridge two clips" else selected) if bridge else "Edit"
+        label = ("Bridge" if selected == "Bridge two clips" else selected) if bridge else "Edit · sound from Source B" if donor else "Edit"
         if bridge and timing_note:
             label += " · " + timing_note
         return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(_summary(engine_graph, label)))

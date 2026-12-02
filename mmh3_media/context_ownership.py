@@ -27,7 +27,7 @@ def _decoded_context(packet) -> Mapping[str, Any]:
     return _mapping(refs[-1].materialize()) if refs else {}
 
 
-def _claims(packet, frames: int) -> tuple[str, int, int, Any, Any, str]:
+def context_claims(packet, frames: int) -> tuple[str, int, int, Any, Any, str]:
     """Return (kind, left, right, left_source_test, right_source_test, problem) recorded by the packet."""
     extensions = _mapping(packet.manifest.get("extensions"))
     process = _mapping(_mapping(extensions.get("mmh3_media")).get("last_process"))
@@ -96,7 +96,7 @@ def context_stitch_windows(packets: Sequence[Any], frame_counts: Sequence[int],
     windows = []
     for index, (packet, frames) in enumerate(zip(packets, frame_counts)):
         frames = int(frames)
-        kind, left, right, left_source, right_source, note = _claims(packet, frames)
+        kind, left, right, left_source, right_source, note = context_claims(packet, frames)
         wraps = kind == "loop" and index + 1 == len(packets) and index > 0
         following = 0 if wraps else index + 1
         proven_left = bool(left and index and left_source(packets[index - 1]))
