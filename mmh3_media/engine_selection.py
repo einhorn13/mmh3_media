@@ -103,6 +103,7 @@ def _checkpoint_choice(family: str, files: Iterable[str], omniref: bool = False)
     """Auto checkpoint for ``family``, or ``(None, why nothing fits)`` naming every rejected file."""
     from .fasth3_omniref import omniref_checkpoint_names
     from .fasth3_v2 import is_fasth3_v2_checkpoint
+    from .sampling_presets import is_turboh3_checkpoint
     files = list(files)
     if omniref:
         checkpoints = omniref_checkpoint_names(files)
@@ -114,7 +115,8 @@ def _checkpoint_choice(family: str, files: Iterable[str], omniref: bool = False)
     for name in files:
         lower, base = name.lower(), _base(name)
         token = next((t for t in _UNSUPPORTED if t in lower), None)
-        if family in base and lower.endswith(".safetensors") and not token and not is_fasth3_v2_checkpoint(name):
+        selected_only = is_fasth3_v2_checkpoint(name) or is_turboh3_checkpoint(name)
+        if family in base and lower.endswith(".safetensors") and not token and not selected_only:
             candidates.append(name)
         elif not any(t in lower for t in ("minimax", "h3", "fl2va", "ref2va")):
             continue
@@ -124,6 +126,8 @@ def _checkpoint_choice(family: str, files: Iterable[str], omniref: bool = False)
             rejected.append((name, f"Auto skips {token} builds"))
         elif is_fasth3_v2_checkpoint(name):
             rejected.append((name, "FastH3 v2 is used only when selected in H3 Engine"))
+        elif is_turboh3_checkpoint(name):
+            rejected.append((name, "TurboH3 is used only when selected"))
         elif other in base:
             rejected.append((name, f"this is {_FAMILY_LABEL[other]}; {_FAMILY_NEED[family]}"))
         elif not lower.endswith(".safetensors"):
@@ -311,4 +315,5 @@ def warn_model_family(task: str, checkpoint: str):
 def model_family_note(task: str, checkpoint: str) -> str:
     """Text for the node summary when the selected checkpoint is not proven to fit the task."""
     report = validate_generation_model_family(task, checkpoint_name=checkpoint)
-    return " ".join(item.message for item in report.diagnostics if item.code in ("model_family_mismatch", "experimental_model_family_requires_opt_in"))
+    return " ".join(item.message for item in report.diagnostics
+                    if item.code in ("model_family_mismatch", "experimental_model_family_requires_opt_in", "turboh3_i2va_only"))

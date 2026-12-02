@@ -7,7 +7,8 @@ from pathlib import PurePosixPath
 
 from .errors import MMH3ResourceError
 from .node_support import CATEGORY, MMH3, _packet, folder_paths, io
-from .engine_selection import engine_config, parse_engine_config, select_asset, select_checkpoint, select_control_checkpoint, warn_model_family
+from .engine_selection import (engine_config, model_family_note, parse_engine_config, resolve_engine_assets, select_asset,
+                               select_control_checkpoint, warn_model_family)
 from .segment_plan import SEGMENT_ACTIONS
 from .validation_policy import ValidationPolicyFingerprint
 from .h3_fun_model_patch import available_h3_fun_checkpoints
@@ -18,13 +19,15 @@ LOGGER = logging.getLogger(__name__)
 def _selected_profile(profile, family, checkpoint, lora_files, lora_config=""):
     from .fasth3_omniref import FASTH3_OMNIREF_LABEL, is_omniref_checkpoint
     from .fasth3_v2 import FASTH3_V2_LABEL, is_fasth3_v2_checkpoint
-    from .sampling_presets import build_sampling_preset, TURBO_4_PROFILE
+    from .sampling_presets import build_sampling_preset, is_turboh3_checkpoint, TURBO_4_PROFILE, TURBOH3_LABEL
     selected = dict(profile) if isinstance(profile, dict) else {"profile": str(profile)}
     if selected.get("profile") == "Auto":
         if is_omniref_checkpoint(checkpoint):
             selected = {"profile": FASTH3_OMNIREF_LABEL}
         elif is_fasth3_v2_checkpoint(checkpoint):
             selected = {"profile": FASTH3_V2_LABEL}
+        elif is_turboh3_checkpoint(checkpoint):
+            selected = {"profile": TURBOH3_LABEL}
         else:
             from .sampling_presets import resolve_installed_lora
             from .turbo_loras import turbo_lora_mode
@@ -89,8 +92,9 @@ def _build_engine(graph, config, task, *, source_packet=None):
     requested = config.get("profile", "Auto")
     label = requested.get("profile") if isinstance(requested, dict) else requested
     omniref_profile = UI_PROFILE_NAMES.get(label, label) == FASTH3_OMNIREF_PROFILE
-    checkpoint = select_checkpoint(config.get("checkpoint", "Auto"), family,
-                                   folder_paths.get_filename_list("diffusion_models"), omniref=omniref_profile)
+    # One report for every missing Auto file; an explicit choice comes from config["checkpoint"].
+    assets = resolve_engine_assets(config, family, omniref=omniref_profile)
+    checkpoint = assets["checkpoint"]
     warn_model_family(task, checkpoint)
     profile = _selected_profile(requested, family, checkpoint, folder_paths.get_filename_list("loras"), config.get("loras", ""))
     fast = is_fasth3_v2_checkpoint(checkpoint)
@@ -100,11 +104,6 @@ def _build_engine(graph, config, task, *, source_packet=None):
         model = graph.node("MMH3FastH3V2Model", checkpoint=checkpoint)
     else:
         model = graph.node("UNETLoader", unet_name=checkpoint, weight_dtype="default")
-    assets = {
-        'checkpoint': checkpoint,
-        'clip_name': select_asset("text_encoders", config.get("clip_name", "Auto"), ("qwen", "minimax", "h3")),
-        'video_vae_name': select_asset("vae", config.get("video_vae_name", "Auto"), ("minimax", "h3", "video"), ("audio",)),
-        'audio_vae_name': select_asset("vae", config.get("audio_vae_name", "Auto"), ("minimax", "h3", "audio"))}
     if 'sol' in assets['video_vae_name'].lower():
         raise MMH3ResourceError('Sol VAE only decodes. In H3 Engine set Video VAE to an H3 VAE with an encoder '
                                 'and choose Sol under Decoder VAE.')
@@ -129,6 +128,7 @@ def _build_engine(graph, config, task, *, source_packet=None):
     optimized = graph.node("MMH3H3ModelOptimizations", **optimization_inputs)
     # base_model may still be patched (H3 Control); _sample applies the sigma shift last.
     return SimpleNamespace(family=family, checkpoint=checkpoint, profile=profile, fast=fast,
+                           model_note=model_family_note(task, checkpoint),
                            clip=sampling.out(8) if source_packet is not None else clip.out(0),
                            video_vae=video_vae.out(0), audio_vae=audio_vae.out(0),
                            sampling=sampling, optimized=optimized, base_model=optimized.out(0), decoder=decoder,
@@ -190,7 +190,18 @@ def _generation_settings(packet):
 def _summary(engine, label=""):
     name = PurePosixPath(engine.checkpoint.replace(chr(92), "/")).name
     profile = engine.profile["profile"] if isinstance(engine.profile, dict) else engine.profile
-    return " · ".join(part for part in (label, engine.family.upper(), name, profile) if part)
+    note = getattr(engine, "model_note", "")
+    return " · ".join(part for part in (label, engine.family.upper(), name, profile, note) if part)
+
+
+def _retimed(prompt, context_frames, frames, mode="new_part"):
+    """Prompt time codes moved past the repeated context, and the summary note; blank keeps the source prompt."""
+    from .prompt_timing import prompt_timing_summary, retime_prompt
+    prompt = prompt.strip()
+    if not prompt:
+        return "", ""
+    prompt, report = retime_prompt(prompt, context_frames=int(context_frames), frames=int(frames), mode=mode)
+    return prompt, prompt_timing_summary(report)
 
 
 def _apply_control(graph, engine, packet, packet_link, width, height, frames):
@@ -290,6 +301,10 @@ class MMH3F01Generate(_EngineInput, io.ComfyNode):
             description="Generate video and an editable MMH3 packet. Video Settings controls format; Engine (optional, Auto when empty) controls models and quality.",
             inputs=[MMH3.Input("packet"), io.String.Input("engine", force_input=True, optional=True, tooltip=_ENGINE_TOOLTIP),
                 io.DynamicCombo.Input("sound", display_name="Source audio", options=[
+                    io.DynamicCombo.Option("Auto", [
+                        io.Combo.Input("audio_fit", display_name="Audio fit", options=["cut", "stretch"], default="cut",
+                                       tooltip="When source_audio is connected: cut trims or pads the track with silence; stretch fits it to the clip without changing pitch."),
+                    ]),
                     io.DynamicCombo.Option("Generate", []),
                     io.DynamicCombo.Option("Keep source", [
                         io.Combo.Input("audio_fit", display_name="Audio fit", options=["cut", "stretch"], default="cut",
@@ -297,8 +312,9 @@ class MMH3F01Generate(_EngineInput, io.ComfyNode):
                         io.String.Input("audio_source", display_name="Audio source", default="auto", advanced=True,
                                         tooltip="auto, audio:0, video:0 or a resource ID of the packet."),
                     ]),
-                ], tooltip="Keep source generates the picture under the packet's soundtrack and keeps its PCM exactly."),
-                io.Audio.Input("source_audio", optional=True, tooltip="Optional soundtrack override when Keep source is selected."),
+                ], tooltip="Auto keeps a connected source_audio and generates sound otherwise. Keep source generates the picture "
+                           "under the connected or packet soundtrack and keeps its PCM exactly."),
+                io.Audio.Input("source_audio", optional=True, tooltip="Your soundtrack: kept exactly under Auto or Keep source; ignored by Generate."),
                 io.DynamicCombo.Input("options", display_name="Generation options", options=[
                     io.DynamicCombo.Option("Default", []),
                     io.DynamicCombo.Option("Advanced", _decode_inputs() + [
@@ -319,8 +335,9 @@ class MMH3F01Generate(_EngineInput, io.ComfyNode):
             ], outputs=[MMH3.Output("packet"), io.Video.Output("video")], enable_expand=True)
 
     @classmethod
-    def execute(cls, packet, engine=None, sound="Generate", source_audio=None, options="Default"):
+    def execute(cls, packet, engine=None, sound="Auto", source_audio=None, options="Default"):
         from comfy_execution.graph_utils import GraphBuilder
+        from .audio_preservation import checked_audio, has_source_soundtrack
         from .reference_sizing import normalize_reference_image_sizing
         from .video_reference_timeline import apply_video_reference_settings
         options = options if isinstance(options, dict) else {"options": options}
@@ -328,7 +345,17 @@ class MMH3F01Generate(_EngineInput, io.ComfyNode):
         packet = _packet(packet)
         task = packet.manifest.get("generation", {}).get("task", "t2va")
         sound = sound if isinstance(sound, dict) else {"sound": sound}
-        preserve = sound.get("sound") == "Keep source"
+        mode = sound.get("sound", "Auto")
+        preserve = mode == "Keep source" or (mode == "Auto" and source_audio is not None)
+        if mode == "Keep source" and source_audio is None and not has_source_soundtrack(packet):
+            raise MMH3ResourceError("Keep source needs a soundtrack: connect Load Audio to source_audio, add an audio or "
+                                    "video reference to the packet, or set Source audio to Auto or Generate.")
+        if preserve and source_audio is not None:
+            try:  # before any model loads: an empty Load Audio would otherwise fail after the text encoder
+                checked_audio(source_audio)
+            except MMH3ResourceError as error:
+                raise MMH3ResourceError(f"source_audio cannot be kept: {error}. Connect a track with sound, "
+                                        "or set Source audio to Generate.") from error
         size_mode, short_edge = normalize_reference_image_sizing(options.get("reference_size", "match"), options.get("reference_short_edge", 768))
         packet = packet.set_extension_value("minimax_h3", "reference_image_sizing", {"mode": size_mode, "short_edge": short_edge})
         video_timing, video_start = options.get("video_timing", "keep"), options.get("video_start_seconds", -1.0)
@@ -384,13 +411,19 @@ class MMH3F01Save(io.ComfyNode):
                             io.Combo.Input("format", options=["auto", "mp4", "mkv", "webm"], default="auto", tooltip="Container; auto picks MP4, or WebM for AV1."),
                             io.Combo.Input("codec", options=["auto", "h264", "av1"], default="auto", tooltip="Video codec; auto picks one the container supports."),
                         ]),
-                    ], tooltip="Auto writes a widely playable file."), io.String.Input("review_project", optional=True, force_input=True,
+                    ], tooltip="Auto writes a widely playable file."),
+                    io.Combo.Input("loudness", options=["off", "web_-14_lufs", "voice_-16_lufs", "ebu_-23_lufs"], default="off",
+                                   optional=True, advanced=True,
+                                   tooltip="Delivery loudness (ITU-R BS.1770): one static gain toward the target, capped at -1 dBTP. "
+                                           "Applies only to the delivered video; the PCM kept in the .mmh3 archive stays original. "
+                                           "off leaves the audio untouched."),
+                    io.String.Input("review_project", optional=True, force_input=True,
                                        tooltip="Project ID for registering a repaired draft in Project Manager.")],
             outputs=[MMH3.Output("packet"), io.String.Output("archive_path")],
             hidden=[io.Hidden.prompt, io.Hidden.extra_pnginfo], is_output_node=True)
 
     @classmethod
-    def execute(cls, packet, video=None, filename_prefix="MMH3/Generate", save_video=True, save_archive=True, options="Auto", review_project=""):
+    def execute(cls, packet, video=None, filename_prefix="MMH3/Generate", save_video=True, save_archive=True, options="Auto", review_project="", loudness="off"):
         # Save here rather than expanding: the frontend keeps only the last UI
         # message per node, so an expansion would replace the video player.
         from .nodes_delivery import save_video_result
@@ -404,7 +437,7 @@ class MMH3F01Save(io.ComfyNode):
                     raise MMH3ResourceError("This packet has no video to save. Connect a video, or turn off Save video to write only the archive.")
                 video = result.ref(resource["id"]).materialize()
             _, result, shown = save_video_result(video, filename_prefix, options.get("format", "auto"), options.get("codec", "auto"),
-                                                 result, prompt=cls.hidden.prompt, extra_pnginfo=cls.hidden.extra_pnginfo)
+                                                 result, loudness=loudness, prompt=cls.hidden.prompt, extra_pnginfo=cls.hidden.extra_pnginfo)
             preview.update(shown.as_dict())
         if save_archive:
             result, path, card = save_archive_result(result, filename_prefix)
@@ -513,19 +546,22 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
         clip, video_vae, audio_vae = engine_graph.clip, engine_graph.video_vae, engine_graph.audio_vae
         audio_mode = sound.get("sound", "Generate")
         if action == _DECODED_ACTION:
+            prefix = int(options.get("context_frames", 39))
+            timing = options.get("prompt_timing", "auto")
+            prompt, timing_note = _retimed(prompts, prefix, frames, "new_part" if timing == "auto" else timing)
             tail = graph.node("MMH3H3DecodedContinuation", packet=source, video_vae=video_vae, audio_vae=audio_vae,
-                              target_frames=frames, prefix_frames=int(options.get("context_frames", 39)),
+                              target_frames=frames, prefix_frames=prefix,
                               missing_audio_policy=options.get("missing_audio", "error"),
                               width=width, height=height, audio_feather_frames=0)
             condition = graph.node("MMH3H3AutoCondition", packet=tail.out(0), clip=clip, video_vae=video_vae, audio_vae=audio_vae,
-                                   prompt_override=prompts.strip(), seed_override=int(seed), width_override=width,
+                                   prompt_override=prompt, seed_override=int(seed), width_override=width,
                                    height_override=height, frames_override=frames)
             positive, seed_link, outputs = condition.out(0), condition.out(2), [condition.out(i) for i in (4, 5, 6)]
             controlled = (source, condition.out(3), frames)
             prepared = graph.node("MMH3H3AudioPreservationPrepare", packet=condition.out(3), latent=tail.out(1),
                                   audio_vae=audio_vae, preserve_audio=False,
                                   audio_fit="cut", audio_source="auto")
-            operation, summary = "decoded_continuation", "Continue from video"
+            operation, summary = "decoded_continuation", " · ".join(filter(None, ("Continue from video", timing_note)))
             if last_frame is not None or audio_mode != "Generate" or options.get("continue_from", "end") != "end":
                 LOGGER.warning("H3 Continue: end frame, audio modes and Continue from apply to latent continuations only")
         else:
@@ -603,6 +639,8 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
 _CONTEXT_TOOLTIP = "Protected context frames: 39, 90, 141, ... (exact H3 AV boundaries)."
 _GAP_TOOLTIP = "Generated frames; rounded up to the H3 frame grid."
 _MISSING_AUDIO_TOOLTIP = "A source without sound: error stops, silence uses silent context, generate lets H3 create it."
+_PROMPT_TIMING_TOOLTIP = ("Prompt time codes such as [0s-2s]: new_part counts from the first bridge frame, "
+                          "whole_window from the window start, Source A context included.")
 
 
 class MMH3H3Edit(_EngineInput, io.ComfyNode):
@@ -643,12 +681,16 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                         io.Int.Input("context_b", default=39, min=1, max=1000, tooltip=_CONTEXT_TOOLTIP + " Taken from the start of Source B."),
                         io.Int.Input("gap_frames", default=46, min=1, max=3600, tooltip=_GAP_TOOLTIP),
                         io.Combo.Input("missing_audio", options=["error", "silence", "generate"], default="error", tooltip=_MISSING_AUDIO_TOOLTIP),
+                        io.Combo.Input("prompt_timing", options=["new_part", "whole_window"], default="new_part", advanced=True,
+                                       tooltip=_PROMPT_TIMING_TOOLTIP),
                     ]),
                     io.DynamicCombo.Option("Loop", [
                         io.Int.Input("context_frames", default=39, min=39, max=1000, step=51,
                                      tooltip=_CONTEXT_TOOLTIP + " Taken from both the end and the start of the clip."),
                         io.Int.Input("gap_frames", default=46, min=1, max=3600, tooltip=_GAP_TOOLTIP + " The video is the clip plus this bridge."),
                         io.Combo.Input("missing_audio", options=["error", "silence", "generate"], default="error", tooltip=_MISSING_AUDIO_TOOLTIP),
+                        io.Combo.Input("prompt_timing", options=["new_part", "whole_window"], default="new_part", advanced=True,
+                                       tooltip=_PROMPT_TIMING_TOOLTIP),
                     ]),
                     io.DynamicCombo.Option("Prepend", [
                         io.Int.Input("context_frames", default=39, min=39, max=1000, step=51,
@@ -714,6 +756,9 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
             # Loop bridges the clip's end to its own head; Prepend uses no A context, only the clip's head.
             context_a, context_b = {"Loop": (context, context), "Prepend": (0, context)}.get(
                 selected, (mode.get("context_a", 39), mode.get("context_b", 39)))
+            # The window opens with Source A context; the grid may round it up to 16 frames longer.
+            prompt, timing_note = _retimed(prompt, context_a, context_a + mode.get("gap_frames", 46) + context_b,
+                                           mode.get("prompt_timing", "new_part"))
             prepared = graph.node("MMH3TwoClipAVBridge", packet_a=source, packet_b=_packet(packet_b) if packet_b is not None else source,
                                   video_vae=video_vae, audio_vae=audio_vae, context_a=context_a, context_b=context_b,
                                   gap_frames=mode.get("gap_frames", 46), missing_audio=mode.get("missing_audio", "error"),
@@ -781,6 +826,8 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                                    **({"source": source} if selected != "Bridge two clips" else {}))
             video, result = delivered.out(0), delivered.out(1)
         label = ("Bridge" if selected == "Bridge two clips" else selected) if bridge else "Edit"
+        if bridge and timing_note:
+            label += " · " + timing_note
         return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(_summary(engine_graph, label)))
 
 

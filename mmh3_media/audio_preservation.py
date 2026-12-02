@@ -6,6 +6,7 @@ import torch.nn.functional as F
 import logging
 
 from .errors import MMH3ResourceError
+from .h3 import pcm_boundary
 
 
 def checked_audio(audio):
@@ -75,7 +76,6 @@ def select_source_audio(packet, source="auto", audio=None):
         if result is not None:
             wave, rate = checked_audio(result)
             if start_frame:
-                from .stitch import pcm_boundary
                 start_sample = pcm_boundary(start_frame, rate)
                 report.update(source_start_frame=start_frame, source_start_sample=start_sample)
                 if start_sample >= wave.shape[-1]:
@@ -151,9 +151,9 @@ def fit_source_audio(audio, frames, fit="cut"):
     if type(frames) is not int or frames < 1 or fit not in {"cut", "stretch"}:
         raise MMH3ResourceError("Audio fit requires positive frames and cut or stretch")
     if audio is None:
-        return {"waveform": torch.zeros(1, 2, round(frames * 32000 / 24)), "sample_rate": 32000}
+        return {"waveform": torch.zeros(1, 2, pcm_boundary(frames)), "sample_rate": 32000}
     wave, rate = checked_audio(audio)
-    samples = round(frames * rate / 24)
+    samples = pcm_boundary(frames, rate)
     return fit_audio_samples(audio, samples, fit)
 
 
@@ -241,3 +241,14 @@ def protect_audio_target(latent, audio, audio_vae):
         video_mask = masks[0]
     return {**latent, "samples": make_nested_tensor([video, encoded]),
             "noise_mask": make_nested_tensor([video_mask, torch.zeros_like(encoded)])}
+
+
+def has_source_soundtrack(packet) -> bool:
+    """Whether Keep source has a track to choose from, without loading any media.
+
+    Only audio and video resources (disabled references excluded) can carry one;
+    a video without sound is still found later by ``select_source_audio``.
+    """
+    return any(r.get("kind") in {"audio", "video"}
+               and r.get("extensions", {}).get("minimax_h3", {}).get("reference", {}).get("enabled", True)
+               for r in packet.manifest["resources"])
