@@ -273,7 +273,11 @@ def _load_owned_tensors(path: Path) -> dict[str, torch.Tensor]:
 
 
 def deserialize_latent(path: Path, res: dict[str, Any]) -> dict:
-    tensors = _load_owned_tensors(path)
+    return latent_from_tensors(_load_owned_tensors(path), res)
+
+
+def latent_from_tensors(tensors: dict[str, torch.Tensor], res: dict[str, Any]) -> dict:
+    """Rebuild a LATENT dict from its safetensors entries using the resource's latent_layout."""
     storage = _serialization_descriptor(res)
     layout = storage.get("latent_layout")
     if not isinstance(layout, dict):
@@ -282,9 +286,8 @@ def deserialize_latent(path: Path, res: dict[str, Any]) -> dict:
     for field, spec in layout.items():
         if not isinstance(spec, dict) or not isinstance(spec.get("keys"), list):
             raise MMH3ResourceError(f"Invalid latent layout for field {field!r}")
-        keys = spec["keys"]
         try:
-            parts = [tensors[k] for k in keys]
+            parts = [tensors[k] for k in spec["keys"]]
         except KeyError as exc:
             raise MMH3ResourceError(f"Latent safetensors is missing field tensor {exc.args[0]!r}") from exc
         if spec.get("type") == "nested":

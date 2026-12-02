@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import json
 import logging
 import os
 import shutil
+import struct
+import sys
 import tempfile
 import threading
 import uuid
@@ -14,6 +17,9 @@ import zlib
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
+
+import numpy as np
+import torch
 
 from .core import MMH3Media
 from .errors import MMH3FormatError, MMH3IntegrityError, MMH3ResourceError
@@ -25,6 +31,7 @@ from .serializers import (
     serialize_payload,
     video_source_path,
     _has_h3_latent_contract,
+    latent_from_tensors,
     latent_stream_parts, can_stream_latent, write_latent_stream,
     image_stream_descriptor, write_image_stream,
 )
@@ -316,6 +323,264 @@ def materialize_resource_file(packet: MMH3Media, res: dict[str, Any]) -> Path:
             tmp.unlink(missing_ok=True)
 
 
+# Direct materialization: STORED members are read at their local-header offset straight into
+# the final buffers (safetensors -> torch.frombuffer, WAV -> PCM), skipping the extraction file,
+# the zipfile CRC pass and the tensor clone. Video and compressed members use the file path.
+_DIRECT_KINDS = frozenset({"latent", "mask", "audio", "image"})
+_READ_CHUNK = 8 * 1024 * 1024
+_MAX_SAFETENSORS_HEADER = 100 * 1024 * 1024
+_SAFETENSORS_DTYPES = {
+    name: getattr(torch, attr)
+    for name, attr in {
+        "F64": "float64", "F32": "float32", "F16": "float16", "BF16": "bfloat16",
+        "I64": "int64", "I32": "int32", "I16": "int16", "I8": "int8", "U8": "uint8", "BOOL": "bool",
+        "U16": "uint16", "U32": "uint32", "U64": "uint64",
+        "F8_E4M3": "float8_e4m3fn", "F8_E5M2": "float8_e5m2",
+    }.items()
+    if hasattr(torch, attr)
+}
+
+
+class _DirectFallback(Exception):
+    """The member is valid for the generic loader but not for the direct reader."""
+
+
+class _MemberReader:
+    """Sequential reader over one STORED ZIP member that checks exactly the bytes it consumes.
+
+    With ``sha`` the member is verified against the manifest digest; otherwise against the
+    ZIP CRC-32, as zipfile extraction did, so no verify mode is weaker than the file path.
+    """
+
+    def __init__(self, handle, info: zipfile.ZipInfo, sha):
+        self.handle = handle
+        self.info = info
+        self.remaining = info.file_size
+        self.sha = sha
+        self.crc = 0
+
+    def readinto(self, view: memoryview) -> int:
+        count = min(len(view), self.remaining)
+        done = 0
+        while done < count:
+            got = self.handle.readinto(view[done:count])
+            if not got:
+                raise MMH3IntegrityError("Corrupt ZIP member: archive ends inside member data")
+            done += got
+        if count:
+            if self.sha is not None:
+                self.sha.update(view[:count])
+            else:
+                self.crc = zlib.crc32(view[:count], self.crc)
+        self.remaining -= count
+        return count
+
+    def read(self, size: int) -> bytes:
+        buf = bytearray(min(size, self.remaining))
+        self.readinto(memoryview(buf))
+        return bytes(buf)
+
+    def skip(self, size: int) -> None:
+        size = min(size, self.remaining)
+        scratch = memoryview(bytearray(min(size, _READ_CHUNK) or 1))
+        while size:
+            size -= self.readinto(scratch[:min(size, len(scratch))])
+
+    def verify(self, res: dict[str, Any]) -> None:
+        """Consume the rest of the member and raise MMH3IntegrityError on a digest/CRC mismatch."""
+        self.skip(self.remaining)
+        if self.sha is not None:
+            expected, actual = _resource_expected_sha256(res), self.sha.hexdigest()
+            if actual != expected:
+                raise MMH3IntegrityError(
+                    f"Resource {res['id']} checksum mismatch on access: expected {expected}, got {actual}"
+                )
+        elif self.crc != self.info.CRC:
+            raise MMH3IntegrityError(f"Corrupt ZIP member {self.info.filename!r}: Bad CRC-32")
+
+
+def _open_stored_member(packet: MMH3Media, res: dict[str, Any]):
+    """Return (handle positioned at member data, ZipInfo) or None when the member is not plain STORED."""
+    origin = safe_member_path(packet.origins.get(res["id"], res["path"]))
+    try:
+        with zipfile.ZipFile(packet.source_archive, "r", allowZip64=True) as zf:
+            try:
+                info = zf.getinfo(origin)
+            except KeyError as e:
+                raise MMH3FormatError(f"Archive no longer contains resource member {origin!r}") from e
+    except zipfile.BadZipFile as exc:
+        raise MMH3IntegrityError(f"Corrupt ZIP member {origin!r}: {exc}") from exc
+    if info.compress_type != zipfile.ZIP_STORED or info.flag_bits & 0x1 or info.compress_size != info.file_size:
+        return None
+    expected_size = _resource_declared_size(res)
+    if expected_size is not None and info.file_size != expected_size:
+        raise MMH3IntegrityError(
+            f"Resource {res['id']} size mismatch on access: expected {expected_size}, got {info.file_size}"
+        )
+    handle = open(packet.source_archive, "rb", buffering=0)
+    try:
+        handle.seek(info.header_offset)
+        local = handle.read(30)
+        if len(local) != 30 or local[:4] != b"PK\x03\x04":
+            raise MMH3IntegrityError(f"Corrupt ZIP member {origin!r}: bad local file header")
+        name_len, extra_len = struct.unpack("<HH", local[26:30])
+        name = handle.read(name_len)
+        encoding = "utf-8" if info.flag_bits & 0x800 else "cp437"
+        if name.decode(encoding, errors="replace") != info.orig_filename:
+            raise MMH3IntegrityError(f"Corrupt ZIP member {origin!r}: local header name differs")
+        start = info.header_offset + 30 + name_len + extra_len
+        if start + info.file_size > os.fstat(handle.fileno()).st_size:
+            raise MMH3IntegrityError(f"Corrupt ZIP member {origin!r}: data extends past end of archive")
+        handle.seek(start)
+        return handle, info
+    except BaseException:
+        handle.close()
+        raise
+
+
+def _tensors_from_safetensors(buf: bytearray) -> dict[str, torch.Tensor]:
+    """Parse safetensors over ``buf``; returned tensors share (and keep alive) that owned buffer."""
+    try:
+        if len(buf) < 8:
+            raise _DirectFallback
+        (header_len,) = struct.unpack_from("<Q", buf, 0)
+        if header_len > min(_MAX_SAFETENSORS_HEADER, len(buf) - 8):
+            raise _DirectFallback
+        header = json.loads(bytes(memoryview(buf)[8:8 + header_len]))
+        if not isinstance(header, dict):
+            raise _DirectFallback
+        base = 8 + header_len
+        out: dict[str, torch.Tensor] = {}
+        for name, spec in header.items():
+            if name == "__metadata__":
+                continue
+            dtype = _SAFETENSORS_DTYPES.get(spec.get("dtype")) if isinstance(spec, dict) else None
+            shape, offsets = (spec.get("shape"), spec.get("data_offsets")) if dtype is not None else (None, None)
+            if not isinstance(shape, list) or not isinstance(offsets, list) or len(offsets) != 2:
+                raise _DirectFallback
+            begin, end = (int(v) for v in offsets)
+            itemsize = torch.empty((), dtype=dtype).element_size()
+            numel = 1
+            for dim in shape:
+                numel *= int(dim)
+            if not 0 <= begin <= end <= len(buf) - base or numel * itemsize != end - begin:
+                raise _DirectFallback
+            if numel == 0:
+                out[name] = torch.empty([int(d) for d in shape], dtype=dtype)
+            elif (base + begin) % itemsize:
+                raise _DirectFallback
+            else:
+                out[name] = torch.frombuffer(buf, dtype=dtype, count=numel, offset=base + begin).view(
+                    [int(d) for d in shape]
+                )
+        return out
+    except (_DirectFallback, ValueError, TypeError, AttributeError, OverflowError):
+        # Odd but possibly valid files (alignment, dtype) and malformed ones go through
+        # safetensors itself, which copies once and raises the library's usual errors.
+        from safetensors.torch import load as safetensors_load
+        return safetensors_load(bytes(buf))
+
+
+def _read_wav_member(reader: _MemberReader) -> dict:
+    """Stream the plugin's float32 WAV into file-backed PCM (same checks as serializers._read_float32_wav)."""
+    from .pcm_storage import PCM_BLOCK_SAMPLES, allocate_pcm
+
+    if reader.read(4) != b"RIFF":
+        raise MMH3ResourceError("Unsupported WAV: expected RIFF")
+    reader.read(4)
+    if reader.read(4) != b"WAVE":
+        raise MMH3ResourceError("Unsupported WAV: expected WAVE")
+    fmt = None
+    waveform = None
+    sample_rate = 0
+    while True:
+        chunk_id = reader.read(4)
+        if not chunk_id:
+            break
+        raw_size = reader.read(4)
+        if len(raw_size) != 4:
+            break
+        size = struct.unpack("<I", raw_size)[0]
+        if chunk_id == b"fmt ":
+            if size > 65536:
+                raise MMH3ResourceError("Invalid WAV fmt size")
+            if waveform is not None:
+                raise _DirectFallback  # fmt after data: the generic reader applies the last fmt
+            fmt = reader.read(size)
+        elif chunk_id == b"data":
+            if fmt is None or waveform is not None:
+                raise _DirectFallback
+            if len(fmt) < 16:
+                raise MMH3ResourceError("Invalid WAV: missing fmt/data chunk")
+            audio_format, channels, sample_rate, _, block_align, bits = struct.unpack("<HHIIHH", fmt[:16])
+            if audio_format != 3 or bits != 32 or not 1 <= channels <= 32 or sample_rate < 1 or block_align != channels * 4:
+                raise MMH3ResourceError(
+                    "This MMH3 audio loader expects the plugin's IEEE float32 WAV. "
+                    f"Got format={audio_format}, bits={bits}."
+                )
+            if size % block_align or size > reader.remaining:
+                raise MMH3ResourceError("Invalid WAV data length")
+            if size == 0:
+                waveform = torch.empty((1, channels, 0), dtype=torch.float32)
+            else:
+                waveform = allocate_pcm(channels, size // block_align)
+                block = bytearray(min(PCM_BLOCK_SAMPLES, waveform.shape[-1]) * block_align)
+                view = memoryview(block)
+                for position in range(0, waveform.shape[-1], PCM_BLOCK_SAMPLES):
+                    count = min(PCM_BLOCK_SAMPLES, waveform.shape[-1] - position)
+                    reader.readinto(view[:count * block_align])
+                    arr = np.frombuffer(block, dtype="<f4", count=count * channels).reshape(count, channels)
+                    waveform[0, :, position:position + count].copy_(torch.from_numpy(arr).transpose(0, 1))
+        else:
+            reader.skip(size)
+        if size & 1:
+            reader.skip(1)
+    if fmt is None or waveform is None or len(fmt) < 16:
+        raise MMH3ResourceError("Invalid WAV: missing fmt/data chunk")
+    return {"waveform": waveform, "sample_rate": int(sample_rate)}
+
+
+def _direct_resource_payload(packet: MMH3Media, res: dict[str, Any]) -> Any:
+    """Load a STORED latent/mask/audio/image member without an extraction file; raise _DirectFallback otherwise."""
+    kind = res["kind"]
+    if kind not in _DIRECT_KINDS or sys.byteorder != "little" or not packet.source_archive:
+        raise _DirectFallback
+    if kind == "audio" and res.get("serializer") != "mmh3.wav.float32.v1":
+        raise _DirectFallback  # the generic loader reports the unsupported serializer
+    opened = _open_stored_member(packet, res)
+    if opened is None:
+        raise _DirectFallback
+    handle, info = opened
+    # Same checks as the extraction path: on_access/full hash every access (the archive may
+    # have been replaced since a full load); manifest, or a resource without a digest, gets
+    # the ZIP CRC-32 that zipfile extraction verified.
+    sha = packet.verify_mode in ("on_access", "full") and _resource_expected_sha256(res) is not None
+    reader = _MemberReader(handle, info, hashlib.sha256() if sha else None)
+    with handle:
+        if kind == "audio":
+            try:
+                payload = _read_wav_member(reader)
+            except _DirectFallback:
+                raise
+            except Exception:
+                reader.verify(res)  # corruption beats a parse error
+                raise
+            reader.verify(res)
+            return payload
+        buf = bytearray(info.file_size)
+        reader.readinto(memoryview(buf))
+        reader.verify(res)
+    if kind == "image":
+        from .serializers import deserialize_image
+        return deserialize_image(io.BytesIO(buf))
+    tensors = _tensors_from_safetensors(buf)
+    if kind == "mask":
+        if "mask" not in tensors:
+            raise MMH3ResourceError("Mask safetensors is missing 'mask'")
+        return tensors["mask"]
+    return latent_from_tensors(tensors, res)
+
+
 def get_resource_payload(packet: MMH3Media, res: dict[str, Any]) -> Any:
     rid = res["id"]
     if rid in packet.payloads:
@@ -326,6 +591,10 @@ def get_resource_payload(packet: MMH3Media, res: dict[str, Any]) -> Any:
             from .h3 import validate_h3_av_latent
             validate_h3_av_latent(payload)
         return payload
+    try:
+        return _direct_resource_payload(packet, res)
+    except _DirectFallback:
+        pass
     path = materialize_resource_file(packet, res)
     if res["kind"] == "video":
         # VideoFromFile may retain and lazily reopen the path, so keep it for the process session.
