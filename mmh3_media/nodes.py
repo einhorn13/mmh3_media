@@ -12,6 +12,7 @@ LOGGER = logging.getLogger(__name__)
 # Literal data so offline tools/tests can read it with ``ast.literal_eval``.
 # Preserve node IDs even when a node is absent from the example workflows.
 NODE_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("nodes_motion_transfer", ("MMH3MotionTransfer", "MMH3MotionCanvas", "MMH3MotionDelivery")),
     ("nodes_processing", ("MMH3ProcessingPlan",)),
     ("nodes_f01", (
         "MMH3H3Engine", "MMH3F01Generate", "MMH3F01Save", "MMH3F02Continue", "MMH3H3Edit",

@@ -1,0 +1,426 @@
+{
+  "nodes": [
+    {
+      "pos": [
+        20,
+        20
+      ],
+      "size": [
+        300,
+        300
+      ],
+      "title": "Source shot",
+      "flags": {},
+      "mode": 0,
+      "order": 0,
+      "properties": {
+        "Node name for S&R": "LoadVideo"
+      },
+      "id": 1,
+      "type": "LoadVideo",
+      "inputs": [
+        {
+          "name": "file",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "file"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "widgets_values": [
+        ""
+      ]
+    },
+    {
+      "pos": [
+        20,
+        380
+      ],
+      "size": [
+        300,
+        380
+      ],
+      "title": "Character reference",
+      "flags": {},
+      "mode": 0,
+      "order": 1,
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "id": 2,
+      "type": "LoadImage",
+      "inputs": [
+        {
+          "name": "image",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "image"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            2
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        ""
+      ]
+    },
+    {
+      "pos": [
+        370,
+        380
+      ],
+      "size": [
+        335,
+        450
+      ],
+      "title": "H3 engine",
+      "flags": {},
+      "mode": 0,
+      "order": 2,
+      "properties": {
+        "Node name for S&R": "MMH3H3Engine"
+      },
+      "id": 3,
+      "type": "MMH3H3Engine",
+      "inputs": [
+        {
+          "name": "checkpoint",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "checkpoint"
+          }
+        },
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        },
+        {
+          "name": "video_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "video_vae_name"
+          }
+        },
+        {
+          "name": "audio_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio_vae_name"
+          }
+        },
+        {
+          "name": "profile",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "profile"
+          }
+        },
+        {
+          "name": "mode",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "mode"
+          }
+        },
+        {
+          "name": "lora_entries_json",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "lora_entries_json"
+          }
+        },
+        {
+          "name": "lora_catalog",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "lora_catalog"
+          }
+        },
+        {
+          "name": "speed",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "speed"
+          }
+        },
+        {
+          "name": "decoder_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "decoder_vae_name"
+          }
+        },
+        {
+          "name": "vae_compute_dtype",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_compute_dtype"
+          }
+        },
+        {
+          "name": "context_windows",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "context_windows"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "engine",
+          "type": "STRING",
+          "links": [
+            3
+          ]
+        }
+      ],
+      "widgets_values": [
+        "Auto",
+        "Auto",
+        "Auto",
+        "Auto",
+        "Auto",
+        "auto",
+        "[]",
+        "None",
+        "Off",
+        "Same as encoder",
+        "default",
+        "Off"
+      ]
+    },
+    {
+      "pos": [
+        750,
+        40
+      ],
+      "size": [
+        400,
+        300
+      ],
+      "title": "Transfer motion to character",
+      "flags": {},
+      "mode": 0,
+      "order": 3,
+      "properties": {
+        "Node name for S&R": "MMH3MotionTransfer"
+      },
+      "id": 4,
+      "type": "MMH3MotionTransfer",
+      "inputs": [
+        {
+          "name": "source",
+          "type": "VIDEO",
+          "link": 1
+        },
+        {
+          "name": "character",
+          "type": "IMAGE",
+          "link": 2
+        },
+        {
+          "name": "engine",
+          "type": "STRING",
+          "link": 3
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "width"
+          }
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "height"
+          }
+        },
+        {
+          "name": "guide_width",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "guide_width"
+          }
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "prompt"
+          }
+        },
+        {
+          "name": "seed",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "seed"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": [
+            4
+          ]
+        }
+      ],
+      "widgets_values": [
+        512,
+        512,
+        512,
+        "The left panel shows the source performance. In the right panel the character from <Picture 1> repeats the actor's movements at the same moments. Match the framing and camera motion.",
+        42,
+        "fixed"
+      ]
+    },
+    {
+      "pos": [
+        1200,
+        40
+      ],
+      "size": [
+        310,
+        430
+      ],
+      "title": "Right panel with source audio",
+      "flags": {},
+      "mode": 0,
+      "order": 4,
+      "properties": {
+        "Node name for S&R": "SaveVideo"
+      },
+      "id": 5,
+      "type": "SaveVideo",
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 4
+        },
+        {
+          "name": "filename_prefix",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "filename_prefix"
+          }
+        },
+        {
+          "name": "format",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "format"
+          }
+        },
+        {
+          "name": "format.codec",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "format.codec"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "MMH3/MotionTransfer",
+        "mp4",
+        "auto"
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      4,
+      0,
+      "VIDEO"
+    ],
+    [
+      2,
+      2,
+      0,
+      4,
+      1,
+      "IMAGE"
+    ],
+    [
+      3,
+      3,
+      0,
+      4,
+      2,
+      "STRING"
+    ],
+    [
+      4,
+      4,
+      0,
+      5,
+      0,
+      "VIDEO"
+    ]
+  ],
+  "last_node_id": 5,
+  "last_link_id": 4,
+  "version": 0.4,
+  "definitions": {
+    "subgraphs": []
+  }
+}

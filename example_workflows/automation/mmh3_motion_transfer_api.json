@@ -1,0 +1,65 @@
+{
+  "Source": {
+    "class_type": "LoadVideo",
+    "inputs": {
+      "file": ""
+    }
+  },
+  "Character": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    }
+  },
+  "Engine": {
+    "class_type": "MMH3H3Engine",
+    "inputs": {
+      "checkpoint": "Auto",
+      "clip_name": "Auto",
+      "video_vae_name": "Auto",
+      "audio_vae_name": "Auto",
+      "profile": "Auto",
+      "mode": "auto",
+      "lora_entries_json": "[]",
+      "lora_catalog": "None",
+      "speed": "Off",
+      "decoder_vae_name": "Same as encoder",
+      "vae_compute_dtype": "default",
+      "context_windows": "Off"
+    }
+  },
+  "Transfer": {
+    "class_type": "MMH3MotionTransfer",
+    "inputs": {
+      "width": 512,
+      "height": 512,
+      "guide_width": 512,
+      "prompt": "The left panel shows the source performance. In the right panel the character from <Picture 1> repeats the actor's movements at the same moments. Match the framing and camera motion.",
+      "seed": 42,
+      "source": [
+        "Source",
+        0
+      ],
+      "character": [
+        "Character",
+        0
+      ],
+      "engine": [
+        "Engine",
+        0
+      ]
+    }
+  },
+  "Save": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "filename_prefix": "MMH3/MotionTransfer",
+      "format": "mp4",
+      "format.codec": "auto",
+      "video": [
+        "Transfer",
+        0
+      ]
+    }
+  }
+}
