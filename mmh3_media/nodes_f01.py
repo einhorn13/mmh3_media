@@ -18,7 +18,7 @@ LOGGER = logging.getLogger(__name__)
 def _selected_profile(profile, family, checkpoint, lora_files, lora_config=""):
     from .fasth3_omniref import FASTH3_OMNIREF_LABEL, is_omniref_checkpoint
     from .fasth3_v2 import FASTH3_V2_LABEL, is_fasth3_v2_checkpoint
-    from .sampling_presets import build_sampling_preset, is_turboh3_checkpoint, TURBO_4_PROFILE, TURBOH3_LABEL
+    from .sampling_presets import AUTO_TURBO_ORDER, auto_preset_label, is_turboh3_checkpoint, TURBOH3_LABEL
     selected = dict(profile) if isinstance(profile, dict) else {"profile": str(profile)}
     if selected.get("profile") == "Auto":
         if is_omniref_checkpoint(checkpoint):
@@ -28,12 +28,12 @@ def _selected_profile(profile, family, checkpoint, lora_files, lora_config=""):
         elif is_turboh3_checkpoint(checkpoint):
             selected = {"profile": TURBOH3_LABEL}
         else:
-            from .sampling_presets import resolve_installed_lora
             from .turbo_loras import turbo_lora_mode
-            recipe = build_sampling_preset(profile=TURBO_4_PROFILE, task_family=family)
-            installed = resolve_installed_lora(recipe.lora_candidates, lora_files) is not None
             auto_adapter = turbo_lora_mode(lora_config) in {"auto", "extension"}
-            selected = {"profile": "Turbo - 4 steps" if auto_adapter and installed else "Standard - 20 steps"}
+            selected = {"profile": auto_preset_label(family, lora_files, turbo_allowed=auto_adapter)}
+            preferred = AUTO_TURBO_ORDER.get(family, ())[:1]
+            if auto_adapter and preferred and selected["profile"] != preferred[0]:
+                LOGGER.info("H3 Engine: Auto skips %s for %s; its LoRA is not installed", preferred[0], family.upper())
         LOGGER.info("H3 Engine: Auto sampling selected %s", selected["profile"])
     return selected
 
@@ -268,11 +268,11 @@ class MMH3H3Engine(io.ComfyNode):
         from .nodes_optimization import MMH3H3SamplingPreset, h3_optimization_inputs
         profile = MMH3H3SamplingPreset.define_schema().inputs[0]
         profile.options.insert(0, io.DynamicCombo.Option("Auto", []))
-        profile.tooltip = profile.tooltip or "Sampling preset. Auto uses Turbo when its LoRA is installed, otherwise Standard."
+        profile.tooltip = profile.tooltip or "Sampling preset. Auto uses Turbo when its LoRA is installed (Ref2VA: 8 steps, then 4), otherwise Standard."
         return io.Schema(node_id="MMH3H3Engine", display_name="H3 Engine", category=CATEGORY + "/Generate",
             essentials_category="MMH3", search_aliases=["H3 models", "H3 quality", "H3 sampling"],
             description="Choose models, sampling, LoRAs and optimizations. Optional: Generate, Continue and Edit use Auto when nothing is connected. "
-                        "Auto follows the task and uses the native preset for a selected FastH3 checkpoint. For a base checkpoint, Auto uses Turbo only if its matching LoRA is installed.",
+                        "Auto follows the task and uses the native preset for a selected FastH3 checkpoint. For a base checkpoint, Auto uses Turbo only if its matching LoRA is installed: Turbo - 8 steps for Ref2VA (Turbo - 4 steps without its LoRA), Turbo - 4 steps for FL2VA.",
             inputs=[
                 io.Combo.Input("checkpoint", options=["Auto"] + folder_paths.get_filename_list("diffusion_models"), default="Auto", tooltip="Auto follows the task; select any model explicitly to use it with any task."),
                 io.Combo.Input("clip_name", display_name="Text encoder", options=["Auto"] + folder_paths.get_filename_list("text_encoders"), default="Auto", advanced=True,

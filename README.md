@@ -23,7 +23,7 @@ Use a ComfyUI installation with MiniMax H3 support. This package targets ComfyUI
 2. In **MMH3 Create**, describe what happens in the shot and what you want to hear. The example already has a prompt if you want to try it as it is.
 3. Click **Run**. **H3 Generate** finds the models automatically and makes the clip. The save node writes the video and the `.mmh3` file in the ComfyUI output folder using the prefix `MMH3/QuickStart`.
 
-The workflow opens in App Mode with the prompt, task and seed; switch to the graph to add nodes. Add **H3 Engine** to choose models or speed, **H3 Video Settings** for size and length: connect the engine to the `engine` input of **H3 Generate** and insert the settings between **MMH3 Create** and **H3 Generate**. Without **H3 Engine**, Generate, Continue and Edit use Auto.
+The workflow opens in App Mode with the prompt, task and seed; switch to the graph to add nodes. Add **H3 Engine** to choose models or speed, **H3 Video Settings** for size and length: connect the engine to the `engine` input of **H3 Generate** and insert the settings between **MMH3 Create** and **H3 Generate**. Without **H3 Engine**, Generate, Continue and Edit use Auto. Auto sampling picks **Turbo - 8 steps** for Ref2VA (**Turbo - 4 steps** if only that LoRA is installed) and **Turbo - 4 steps** for FL2VA; without a matching turbo LoRA it uses **Standard - 20 steps**.
 
 The prompt editor of **MMH3 Create** checks the prompt structure against the MiniMax H3 prompt guide and lists hints; it never changes your text. **Insert H3 structure** adds the alignment line and empty fields of a mode.
 

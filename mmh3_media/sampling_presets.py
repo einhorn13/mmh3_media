@@ -407,6 +407,21 @@ def preset_file_status(label: str, task_family: str, installed) -> dict[str, Any
     return {"state": "ok", "files": files, "designed": designed, "message": ", ".join(files) + note}
 
 
+# Turbo presets H3 Engine Auto tries for a base checkpoint, best first; Standard follows them.
+AUTO_TURBO_ORDER = {"fl2va": ("Turbo - 4 steps",), "ref2va": ("Turbo - 8 steps", "Turbo - 4 steps")}
+
+
+def auto_preset_label(task_family: str, installed, *, turbo_allowed: bool = True) -> str:
+    """Preset H3 Engine Auto picks for a base checkpoint: the first turbo of ``AUTO_TURBO_ORDER``
+    whose LoRA is installed (when the turbo LoRA mode allows packaged adapters), else Standard."""
+    if turbo_allowed:
+        installed = list(installed)
+        for label in AUTO_TURBO_ORDER.get(task_family, AUTO_TURBO_ORDER["fl2va"]):
+            if preset_file_status(label, task_family, installed)["state"] == "ok":
+                return label
+    return "Standard - 20 steps"
+
+
 def preset_status_table(installed) -> dict[str, dict[str, dict[str, Any]]]:
     """``{label: {task_family: status}}`` for every preset, plus what H3 Engine Auto picks."""
     installed = list(installed)
@@ -414,13 +429,15 @@ def preset_status_table(installed) -> dict[str, dict[str, dict[str, Any]]]:
              for label in PRESET_UI_LABELS}
     table["Auto"] = {}
     for family in TASK_FAMILIES:
-        pick = "Turbo - 4 steps" if table["Turbo - 4 steps"][family]["state"] == "ok" else "Standard - 20 steps"
+        pick = auto_preset_label(family, installed)
         table["Auto"][family] = {"state": "ok", "files": table[pick][family]["files"], "designed": True,
                                  "message": f"Auto → {pick} (FastH3 V2 and OmniRef checkpoints use their matching presets)"}
     return table
 
 
 __all__ = [
+    "AUTO_TURBO_ORDER",
+    "auto_preset_label",
     "CUSTOM_PROFILE",
     "PRESET_UI_LABELS",
     "preset_file_status",

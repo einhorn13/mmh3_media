@@ -1,8 +1,8 @@
 """Informational advice for valid but known-weak H3 settings; it never changes a value.
 
 Only explicit choices are judged: the Auto preset and the shipped defaults never give advice.
-Auto picks Turbo - 4 steps for Ref2VA as the official R2V template does (speed first); the
-reference advice below is the fidelity side of that trade-off, shown only when a user chooses it.
+Auto picks Turbo - 8 steps for Ref2VA (Turbo - 4 steps when only that LoRA is installed); the
+reference advice below is the fidelity side of the 4-step trade-off, shown only when a user chooses it.
 Thresholds come from the MiniMax H3 guides (one table, so a new distilled model updates one place):
 https://docs.comfy.org/tutorials/video/minimax/minimax-h3 (audio needs 12+ steps, a 4-step turbo
 barely applies references, trained range 124-362 frames; 362 = 17*21+5 is on the 17k+5 grid) and
