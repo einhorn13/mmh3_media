@@ -181,6 +181,18 @@ def validate_generation_model_family(
             )
         )
 
+    from .sampling_presets import TURBOH3_LABEL, is_turboh3_checkpoint
+    if is_turboh3_checkpoint(checkpoint_name) and mode != "i2va":
+        # Its AdaLN table is baked for I2VA with video/audio shift 12/3 only.
+        diagnostics.append(
+            ModelFamilyDiagnostic(
+                "warning",
+                "turboh3_i2va_only",
+                f"TurboH3 checkpoint {checkpoint_name!r} is distilled for I2VA (first frame only) with "
+                f"{TURBOH3_LABEL!r}; mode {mode!r} is outside its training. Use a base checkpoint for this task.",
+            )
+        )
+
     return GenerationModelContract(
         mode,
         expected,

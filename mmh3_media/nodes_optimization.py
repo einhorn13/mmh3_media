@@ -392,6 +392,7 @@ class MMH3H3SamplingPreset(io.ComfyNode):
                         io.DynamicCombo.Option("Taomate - 6 steps (experimental)", []),
                         io.DynamicCombo.Option("Taomate Ref2VA - 8 steps (experimental)", []),
                         io.DynamicCombo.Option("Einhorn - 6 steps", []),
+                        io.DynamicCombo.Option("TurboH3 I2VA - 4 steps", []),
                         io.DynamicCombo.Option("VDN-H3 DMD - 8 steps (experimental)", []),
                         io.DynamicCombo.Option("VDN-H3 Stage-B - 50 steps (experimental)", []),
                         io.DynamicCombo.Option("FastH3 dense - 6 steps (experimental)", [
@@ -499,6 +500,11 @@ class MMH3H3SamplingPreset(io.ComfyNode):
         turbo_selection = parse_turbo_loras(turbo_loras_json)
         lora_mode = turbo_lora_mode(turbo_loras_json)
         from .fasth3_v2 import FASTH3_V2_PROFILE, FASTH3_V2_SOURCE, apply_fasth3_v2_recipe
+        from .sampling_presets import TURBOH3_PROFILE
+        if preset.profile == TURBOH3_PROFILE and (source_packet is not None or turbo_selection):
+            import logging
+            # Its AdaLN table is baked for 4 euler steps at shift 12/3; a Turbo LoRA would distill it twice.
+            logging.getLogger(__name__).warning("TurboH3 is a complete DMD checkpoint; added or inherited LoRAs may be incompatible")
         if source_packet is not None:
             if preset.profile in {FASTH3_PROFILE, FASTH3_V2_PROFILE, FASTH3_OMNIREF_PROFILE}:
                 import logging

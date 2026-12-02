@@ -20,6 +20,15 @@ TAOMATE_3_PROFILE = "Taomate - 3 steps (experimental)"
 TAOMATE_6_PROFILE = "Taomate - 6 steps (experimental)"
 TAOMATE_8_PROFILE = "Taomate Ref2VA - 8 steps (experimental)"
 EINHORN_6_PROFILE = "einhorn (6 steps)"
+# TurboH3-FL2VA-I2VA: a complete DMD transformer, not a LoRA.  Source schedule
+# (https://huggingface.co/TurboDiffusion/TurboH3-FL2VA-I2VA, adaln/adaln_i2va_s5_v12_a3.json):
+# i2va, steps=5 (4 updates), video_shift 12, audio_shift 3; its baked timesteps
+# (1 - sigma) are video .027/.077/.2 and audio .1/.25/.5 after t=0.  Comfy's
+# ``simple`` scheduler at 4 steps gives video sigmas 1, .973, .923, .8, 0 and, via
+# ModelSamplingAV's audio scale 12/3, audio 1, .9, .75, .5, 0 -- the same points.
+# Kijai's Comfy conversion states euler/simple, 4 steps, CFG 1.0.
+TURBOH3_PROFILE = "turboh3 i2va (4 steps)"
+TURBOH3_LABEL = "TurboH3 I2VA - 4 steps"
 TAOMATE_LORA = "taomate_3step_lora_avg_rank_19_bf16.safetensors"
 TAOMATE_RECIPES = {
     TAOMATE_3_PROFILE: (3, [1.0, 0.961165, 0.853333, 0.0], 1.0, ["fl2va"]),
@@ -41,9 +50,17 @@ SAMPLING_PROFILES = (
     VDN_STAGE_B_PROFILE,
     *TAOMATE_RECIPES,
     EINHORN_6_PROFILE,
+    TURBOH3_PROFILE,
     CUSTOM_PROFILE,
 )
 PROFILE_PRESETS: dict[str, dict[str, Any]] = {
+    # The AdaLN table is baked for this task and these shifts only: no LoRA, no other schedule.
+    TURBOH3_PROFILE: {
+        "steps": 4, "video_shift": 12.0, "audio_shift": 3.0,
+        "sampler": "euler", "scheduler": "simple",
+        "sigma_preset": "scheduler_generated", "runtime_validated": False,
+        "trajectory": "turboh3_i2va_dmd4", "supported_task_families": ["fl2va"],
+    },
     FASTH3_V2_PROFILE: {
         "steps": 8, "video_shift": 10.0, "audio_shift": 3.0,
         "sampler": "res_multistep", "scheduler": "simple",
@@ -242,8 +259,15 @@ UI_PROFILE_NAMES = {
     "VDN-H3 DMD - 8 steps (experimental)": "vdn-h3 dmd (8 steps)",
     "VDN-H3 Stage-B - 50 steps (experimental)": "vdn-h3 stage-b (50 steps)",
     "Einhorn - 6 steps": EINHORN_6_PROFILE,
+    TURBOH3_LABEL: TURBOH3_PROFILE,
     "Custom": "custom",
 }
+
+
+def is_turboh3_checkpoint(name) -> bool:
+    """Kijai's Comfy conversion of TurboH3-FL2VA-I2VA (``*turboh3*.safetensors`` in diffusion_models)."""
+    basename = str(name or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return "turboh3" in basename and basename.endswith(".safetensors")
 
 
 def preset_optimizations(label: str | None) -> dict[str, Any] | None:
@@ -340,7 +364,7 @@ def missing_lora_error(label: str, candidates, installed) -> MMH3ResourceError:
 # Preset labels in the order H3 Sampling lists them.
 PRESET_UI_LABELS = (
     "Turbo - 4 steps", "Standard - 20 steps", "Turbo - 8 steps", "FastH3 V2 - 8 steps", FASTH3_OMNIREF_LABEL,
-    TAOMATE_3_PROFILE, TAOMATE_6_PROFILE, TAOMATE_8_PROFILE, "Einhorn - 6 steps",
+    TAOMATE_3_PROFILE, TAOMATE_6_PROFILE, TAOMATE_8_PROFILE, "Einhorn - 6 steps", TURBOH3_LABEL,
     "VDN-H3 DMD - 8 steps (experimental)", "VDN-H3 Stage-B - 50 steps (experimental)",
     "FastH3 dense - 6 steps (experimental)", "Custom",
 )
@@ -364,6 +388,9 @@ def preset_file_status(label: str, task_family: str, installed) -> dict[str, Any
     if profile == FASTH3_OMNIREF_PROFILE:
         return {"state": "manual", "files": [], "designed": designed,
                 "message": "Select a complete FastH3 OmniRef checkpoint for Ref2VA"}
+    if profile == TURBOH3_PROFILE:
+        return {"state": "manual", "files": [], "designed": designed,
+                "message": "Select the complete TurboH3 FL2VA-I2VA checkpoint; first frame only (I2VA), no LoRA"}
     preset = build_sampling_preset(profile=profile, task_family=task_family, warn=False)
     note = "" if designed else f" (not designed for {task_family.upper()})"
     if not preset.recommended_lora:
@@ -409,6 +436,9 @@ __all__ = [
     "TURBO_4_PROFILE",
     "TURBO_8_PROFILE",
     "TURBO_RECIPES",
+    "TURBOH3_LABEL",
+    "TURBOH3_PROFILE",
+    "is_turboh3_checkpoint",
     "VDN_DMD_PROFILE",
     "VDN_STAGE_B_PROFILE",
     "build_sampling_preset",
