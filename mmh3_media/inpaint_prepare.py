@@ -277,7 +277,8 @@ def build_inpaint_generation_settings(prepared: PreparedInpaintInputs) -> dict:
     }
 
 
-def build_inpaint_packet(source_video_payload, prepared: PreparedInpaintInputs, *, prompt: str, seed: int):
+def build_inpaint_packet(source_video_payload, prepared: PreparedInpaintInputs, *, prompt: str, seed: int,
+                         temporal_policy: str = "strict", name: str = "F16 F10 masked video inpaint"):
     """Build the canonical MMH3/F16 state around already-conformed source media."""
     from .control_contract import build_control_configuration, set_control_configuration
     from .core import MMH3Media
@@ -296,7 +297,7 @@ def build_inpaint_packet(source_video_payload, prepared: PreparedInpaintInputs, 
         "frames": prepared.frames,
         "fps": TARGET_FPS,
     }
-    packet = MMH3Media.create(name="F16 F10 masked video inpaint", generation=generation)
+    packet = MMH3Media.create(name=name, generation=generation)
     video_descriptor = descriptor_from_media_metadata(
         "video",
         {
@@ -340,7 +341,7 @@ def build_inpaint_packet(source_video_payload, prepared: PreparedInpaintInputs, 
             strength=1.0,
             start_percent=0.0,
             end_percent=1.0,
-            temporal_policy="strict",
+            temporal_policy=temporal_policy,
             inpaint_source_resource_id=source_id,
             mask_resource_id=mask_id,
         ),

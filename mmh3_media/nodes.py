@@ -73,6 +73,7 @@ NODE_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("nodes_control", (
         "MMH3InpaintPrepare", "MMH3ControlVideo", "MMH3H3FunControl",
     )),
+    ("nodes_reframe", ("MMH3H3Reframe",)),
     ("nodes_chain", (
         "MMH3VideoStitch", "MMH3H3LatentStitch", "MMH3Unpack",
     )),
