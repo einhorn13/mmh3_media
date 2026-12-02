@@ -1,7 +1,8 @@
 """Bounded H3 final decode. Temporal state belongs to one complete video.
 
-Adapters follow ComfyUI TAEHV's serial MemBlock execution and H3VAE_TRT's
-7-token/5-stride temporal blend. Never restart TAE memory at a stitched seam.
+Adapters follow ComfyUI TAEHV's serial MemBlock execution, H3VAE_TRT's and the stock
+H3 video VAE's 7-token/5-stride temporal blend (``streaming_native``). Never restart TAE
+memory or drop the blend tail at a stitched seam.
 """
 from __future__ import annotations
 
@@ -16,10 +17,12 @@ import torch
 
 from .errors import MMH3ResourceError
 from .h3 import h3_frame_count_from_video_t, is_nested_tensor, nested_parts
+from .streaming_native import iter_native, native_kind
 from .video_color import configure_video_stream, rgb_to_yuv420, yuv420_frame, yuv420_to_rgb
 
 STREAM_MODES = ['off', 'auto', 'stream']
 AUTO_STREAM_FRAMES = 72
+NATIVE_KINDS = ('native', 'native_sol')
 
 
 def video_latent(samples):
@@ -48,14 +51,14 @@ def backend_kind(model):
                 'token_drop': 3, 'tile_size': 256}.items())
             and all(callable(getattr(model, k, None)) for k in ('tiled_decode', 'blend', '_finalize_pixels'))):
         return 'trt'
-    return None
+    return native_kind(model)
 
 
 def select_stream(mode, frames, supported):
     if mode not in STREAM_MODES:
         raise MMH3ResourceError(f'Unknown streaming mode {mode!r}')
     if mode == 'stream' and not supported:
-        raise MMH3ResourceError('Streaming requires a supported native TAEH3 or H3VAE_TRT decoder; use off for ordinary decode')
+        raise MMH3ResourceError('Streaming requires a supported TAEH3, H3VAE_TRT or stock H3 video VAE decoder; use off for ordinary decode')
     return mode == 'stream' or (mode == 'auto' and supported and frames > AUTO_STREAM_FRAMES)
 
 
@@ -132,7 +135,8 @@ def iter_decoder(vae, z, kind):
     import comfy.model_management as mm
     import comfy.model_prefetch
     model = vae.first_stage_model
-    shape = (1, 24, min(z.shape[2], 7), *z.shape[-2:])
+    # The stock VAE sizes its own estimate (one chunk; the whole clip for Sol), as in VAE.decode.
+    shape = tuple(z.shape) if kind in NATIVE_KINDS else (1, 24, min(z.shape[2], 7), *z.shape[-2:])
     with torch.inference_mode(), mm.cuda_device_context(vae.device):
         if kind == 'trt':
             if min(z.shape[-2:]) < 16:
@@ -156,7 +160,7 @@ def iter_decoder(vae, z, kind):
                     or engine.get_tensor_dtype('latent_tile') != trt.float16
                     or engine.get_tensor_dtype('pixel_tile') != trt.float16):
                 raise MMH3ResourceError('Unsupported TRT engine IO profile for streaming decode')
-        iterator = iter_trt if kind == 'trt' else iter_taeh3
+        iterator = {'trt': iter_trt, 'draft': iter_taeh3}.get(kind, iter_native)
         for image in iterator(model, z, device=vae.device, dtype=vae.vae_dtype):
             mm.throw_exception_if_processing_interrupted()
             yield image
@@ -317,5 +321,5 @@ class StreamingDecodedVideo:
                 frames.close()
             iterator.close()
         self.last_save_stats = {'encoded_frames': count, 'audio_samples': audio_pos,
-                                'max_temporal_latents': 7 if self.kind == 'trt' else 1,
+                                'max_temporal_latents': {'trt': 7, 'native': 7, 'native_sol': self.z.shape[2]}.get(self.kind, 1),
                                 'pixel_format': 'yuv420p', 'color': 'bt709_tv'}
