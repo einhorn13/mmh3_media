@@ -11,6 +11,7 @@ from .stitch import inspect_stitch_packets
 from .streaming_stitch import build_streaming_stitch, materialize_streaming_segment
 from .nodes_delivery import LOUDNESS_OPTIONS, LOUDNESS_TOOLTIP
 
+
 class MMH3VideoStitch(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -85,6 +86,7 @@ class MMH3VideoStitch(io.ComfyNode):
             raise MMH3ResourceError("F05 streaming assembly requires manifest dimensions")
         streams = [materialize_streaming_segment(packet, fact) for packet, fact in zip(packets, facts)]
         from dataclasses import replace
+        frame_counts = [stream.frame_count for stream in streams]
         context_windows = None
         if timeline_windows:
             # A segment continued from an earlier point (Continue from) also drops its parent's cut tail.
@@ -127,6 +129,12 @@ class MMH3VideoStitch(io.ComfyNode):
             report["timeline_policy"] = "remove_context_once_keep_absolute_pcm_clock"
         if context_windows and any(window["kind"] for window in context_windows):
             report["context_windows"] = context_windows
+        played = context_windows or [{"start_frame": w["trim_frames"], "end_frame": w["end_frame"] - w["raw_start_frame"]
+                                      - w.get("cut_frames", 0)} for w in timeline_windows]
+        from .subtitles import packet_prompt, stitch_subtitles
+        # Save Video writes the .srt/.vtt from this record: cues already sit on the assembled clock.
+        report["subtitles"] = stitch_subtitles([packet_prompt(p) for p in packets], frame_counts, played,
+                                               overlap_frames=int(overlap_frames))
         report["transition_length_mode"] = "none" if transition == "Cut" else ("auto" if transition_frames == 0 else "manual")
         report["rgb_buffer_bound_frames"] = 0 if video_mode == "cut" else 2 * int(overlap_frames)
         report["auto_seamless_note"] = (
@@ -191,6 +199,12 @@ class MMH3H3LatentStitch(io.ComfyNode):
         report["compatibility"] = compatibility.to_dict()
         report["decode_required"] = True
         report["decode_hint"] = "Connect latent to stock VAEDecode + VAEDecodeAudio, then CreateVideo."
+        from .subtitles import packet_prompt, stitch_subtitles
+        facts = compatibility.facts
+        report["subtitles"] = stitch_subtitles(
+            [packet_prompt(p) for p in packets], [int(f["frames"]) for f in facts],
+            [{"start_frame": int(f["video_handover_frames"]) if i else 0, "end_frame": int(f.get("kept_frames") or f["frames"])}
+             for i, f in enumerate(facts)])
         from .process_result import prepare_assembly_packet
         base, report["source_controls"] = prepare_assembly_packet(packets)
         packed = pack_h3_result(
@@ -205,7 +219,7 @@ class MMH3Unpack(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MMH3Unpack",
+            node_id="MMH3Unpack", is_deprecated=True,
             display_name="MMH3 Unpack",
             category=CATEGORY + "/Advanced",
             description="Explicit interoperability escape hatch. Materializes primary singleton resources; use typed Get nodes when only one heavy resource is needed.",

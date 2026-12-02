@@ -365,17 +365,24 @@ def _head_note(report):
 def save_subtitles(path, packet, video):
     """``.srt``/``.vtt`` beside ``path`` from the packet's generation prompt; a report.
 
-    The saved video is the whole generated window (a continuation keeps its repeated context),
-    and the prompt's codes are on that window's clock, so cues are placed from frame 0."""
-    from .subtitles import CONTRACT, write_prompt_subtitles
-    prompt = (packet.manifest.get("generation") or {}).get("prompt") if packet is not None else None
-    if not isinstance(prompt, str) or not prompt.strip():
-        return {"contract": CONTRACT, "source": "prompt", "cues": 0, "files": [],
-                "warnings": ["no prompt in the packet: connect the packet from Generate / Continue"]}
+    A Generate / Continue video is the whole generated window (a continuation keeps its repeated
+    context) and the prompt's codes are on that window's clock, so cues are placed from frame 0.
+    A stitched video uses the cues its assembly recorded on the assembled clock, as long as the
+    video still has the assembled length (the stitched packet's own prompt is one segment's)."""
+    from .subtitles import CONTRACT, assembly_record, packet_prompt, write_assembly_subtitles, write_prompt_subtitles
     try:
         frames = int(video.get_frame_count())
     except Exception:  # a VIDEO that cannot count frames: cues are not clipped to its end
         frames = None
+    record, problem = assembly_record(packet, frames) if packet is not None else (None, "")
+    if record is not None:
+        return write_assembly_subtitles(path, record)
+    if problem:
+        return {"contract": CONTRACT, "source": "assembly", "cues": 0, "files": [], "warnings": [problem]}
+    prompt = packet_prompt(packet) if packet is not None else None
+    if not isinstance(prompt, str) or not prompt.strip():
+        return {"contract": CONTRACT, "source": "prompt", "cues": 0, "files": [],
+                "warnings": ["no prompt in the packet: connect the packet from Generate / Continue"]}
     return write_prompt_subtitles(path, prompt, frames=frames)
 
 
@@ -585,7 +592,7 @@ class MMH3VideoUpscale(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MMH3VideoUpscale", display_name="MMH3 Video Upscale", category=CATEGORY + "/Refine",
+            node_id="MMH3VideoUpscale", is_deprecated=True, display_name="MMH3 Video Upscale", category=CATEGORY + "/Refine",
             description="Optional RTX VSR after decoding. Keeps the original video, audio and H3 latent; adds a separate delivery video to the packet.",
             inputs=[MMH3.Input("packet"),
                     io.DynamicCombo.Input("upscale", options=[

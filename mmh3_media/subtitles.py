@@ -5,11 +5,14 @@ Times come from the same time-code grammar ``prompt_timing`` rewrites: ``[Xs-Ys]
 holds the quoted lines between one code and the next. The parsed prompt is the one
 that reached the model, so its codes are already on the generated window's clock
 (continuations included); ``offset_frames`` moves that clock onto the delivered video.
+An assembly (Video/Latent Stitch) records its cues on the assembled clock with
+``stitch_subtitles``; Save Video writes those instead of re-reading one segment's prompt.
 Quotes outside any time code are not guessed and only counted. H3 is not bound to
 speak inside the window, so a cue can lead or lag the speech by about half a second.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from fractions import Fraction
 from pathlib import Path
@@ -137,4 +140,68 @@ def write_prompt_subtitles(video_path: str | Path, prompt: str | None, *, frames
     return report
 
 
-__all__ = ["CONTRACT", "place_cues", "prompt_cues", "srt_text", "vtt_text", "write_prompt_subtitles", "write_subtitles"]
+def packet_prompt(packet) -> str | None:
+    """The prompt that reached the model: its time codes are on that packet's window clock."""
+    return (getattr(packet, "manifest", {}).get("generation") or {}).get("prompt")
+
+
+def stitch_subtitles(prompts, frame_counts, windows, *, overlap_frames: int = 0) -> dict[str, Any]:
+    """Cues of an assembled video on its own clock, as a JSON record for the assembly report.
+
+    ``windows`` are the per-segment source ranges the assembly plays (``start_frame``/``end_frame``
+    as ``context_ownership.context_stitch_windows`` returns them: repeated context, a Continue from
+    cut and Prepend/Loop/Bridge copies already removed). Segment ``i`` starts on the output clock
+    where segment ``i-1`` ended minus ``overlap_frames``. A crossfade's frames belong to the side
+    that is not a copy: the outgoing segment, unless its window runs on into its re-render of the
+    next clip's head (Prepend/Bridge). A cue wholly outside the owned range is dropped, one
+    crossing its edge is clipped there. ``prompt_sha256`` ties the record to the stitched packet's
+    own prompt (the last segment's), so a later Edit/Continue of that packet does not reuse it.
+    """
+    overlap = int(overlap_frames)
+    cues, warnings, untimed, position, handed = [], [], 0, 0, False
+    for index, (prompt, frames, window) in enumerate(zip(prompts, frame_counts, windows)):
+        right = (window.get("context_frames") or (0, 0))[1]
+        hands = bool(overlap and window.get("applied") and right and window["end_frame"] > int(frames) - right)
+        start = int(window["start_frame"]) + (overlap if index and not handed else 0)
+        end = int(window["end_frame"]) - (overlap if hands else 0)
+        window_cues, report = prompt_cues(prompt, frames=int(frames))
+        cues += place_cues(window_cues, offset_frames=position, window_start_frame=start, window_end_frame=end)
+        untimed += report["untimed_quotes"]
+        warnings += [f"Segment {index + 1}: {text}" for text in report["warnings"]]
+        position, handed = position + max(0, end - start), hands
+    rows = [{"start_ms": round(c["start"] * 1000), "end_ms": round(c["end"] * 1000), "text": c["text"]}
+            for c in sorted(cues, key=lambda c: (c["start"], c["end"]))]
+    return {"contract": CONTRACT, "source": "assembly", "output_frames": position, "untimed_quotes": untimed,
+            "prompt_sha256": _sha(prompts[-1]) if prompts else None, "warnings": warnings,
+            "cues": [row for row in rows if row["end_ms"] > row["start_ms"]]}
+
+
+def _sha(prompt) -> str:
+    return hashlib.sha256(str(prompt or "").encode("utf-8")).hexdigest()
+
+
+def assembly_record(packet, frames: int | None) -> tuple[dict[str, Any] | None, str]:
+    """This packet's stitch cue record and, when it no longer fits the video, why not."""
+    extensions = (getattr(packet, "manifest", {}).get("extensions") or {}).get("mmh3_media") or {}
+    record = (extensions.get("assembly") or {}).get("subtitles")
+    if not (isinstance(record, dict) and record.get("contract") == CONTRACT
+            and record.get("prompt_sha256") == _sha(packet_prompt(packet))):
+        return None, ""  # no assembly, or the packet was regenerated since: its own prompt applies
+    if frames not in (None, record.get("output_frames")):
+        return None, (f"the video has {frames} frames, the assembly {record.get('output_frames')}: "
+                      "its cues no longer fit and no subtitles were written")
+    return record, ""
+
+
+def write_assembly_subtitles(video_path: str | Path, record: dict[str, Any]) -> dict[str, Any]:
+    """Sidecars from a ``stitch_subtitles`` record; the report counts cues instead of listing them."""
+    cues = [{"start": Fraction(c["start_ms"], 1000), "end": Fraction(c["end_ms"], 1000), "text": c["text"]}
+            for c in record.get("cues") or ()]
+    report = {key: value for key, value in record.items() if key != "cues"}
+    report["cues"] = len(cues)
+    report["files"] = [path.name for path in write_subtitles(video_path, cues)]
+    return report
+
+
+__all__ = ["CONTRACT", "assembly_record", "packet_prompt", "place_cues", "prompt_cues", "srt_text", "stitch_subtitles", "vtt_text",
+           "write_assembly_subtitles", "write_prompt_subtitles", "write_subtitles"]
