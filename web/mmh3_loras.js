@@ -1,21 +1,41 @@
 import { app } from "/scripts/app.js";
 
 const NODES = new Set(["MMH3H3TurboLoRAs", "MMH3H3Engine"]);
+const CONTROL = "box-sizing:border-box;min-height:32px;background:#252525;color:#f2f2f2;border:1px solid #777;border-radius:4px";
 let comboId = 0;
 
-function searchableLoRA(getNames, selected, label, commit) {
+// Moves one entry in place; false when the target is outside the list.
+function moveEntry(entries, index, delta) {
+    const target = index + delta;
+    if (!entries[index] || target < 0 || target >= entries.length) return false;
+    entries.splice(target, 0, entries.splice(index, 1)[0]);
+    return true;
+}
+
+function controlButton(text, title, onClick) {
+    const node = document.createElement("button");
+    node.type = "button";
+    node.textContent = text;
+    node.title = title;
+    node.setAttribute("aria-label", title);
+    node.style.cssText = `${CONTROL};padding:0;cursor:pointer`;
+    node.addEventListener("click", onClick);
+    return node;
+}
+
+function searchableLoRA(getNames, selected, label, commit, move) {
     const host = document.createElement("div");
     host.style.cssText = "min-width:0;display:flex;flex-direction:column;gap:4px";
     const input = document.createElement("input");
     input.type = "search";
     input.value = selected;
-    input.title = selected;
     input.placeholder = "Filter LoRAs…";
     input.setAttribute("aria-label", label);
     input.setAttribute("role", "combobox");
     input.setAttribute("aria-autocomplete", "list");
     input.setAttribute("aria-expanded", "false");
-    input.style.cssText = "width:100%;min-width:0;box-sizing:border-box;min-height:32px;background:#252525;color:#f2f2f2;border:1px solid #777;border-radius:4px;padding:6px 8px";
+    input.title = `${selected}\nAlt+↑/↓ moves this LoRA`;
+    input.style.cssText = `${CONTROL};width:100%;min-width:0;padding:6px 8px`;
     const list = document.createElement("div");
     list.id = `mmh3-lora-options-${++comboId}`;
     list.setAttribute("role", "listbox");
@@ -25,7 +45,9 @@ function searchableLoRA(getNames, selected, label, commit) {
     list.popover = "auto";
     list.style.cssText = "position:fixed;inset:auto;margin:0;box-sizing:border-box;overflow:auto;padding:6px;border:1px solid #777;border-radius:5px;background:#252525;color:#f2f2f2;font:13px/1.4 sans-serif;box-shadow:0 6px 20px #0008";
     input.setAttribute("aria-controls", list.id);
-    let matches = [], active = -1;
+    let matches = [], active = -1, quiet = false;
+    // Focus without opening the picker, after a keyboard reorder.
+    host.focusInput = () => { quiet = true; input.focus(); quiet = false; };
     const close = () => {
         list.hidePopover();
         input.setAttribute("aria-expanded", "false");
@@ -83,10 +105,14 @@ function searchableLoRA(getNames, selected, label, commit) {
         if (!list.matches(":popover-open")) list.showPopover();
         input.setAttribute("aria-expanded", "true");
     };
-    input.addEventListener("focus", () => { input.select(); filter(""); });
+    input.addEventListener("focus", () => { if (!quiet) { input.select(); filter(""); } });
     input.addEventListener("input", () => filter(input.value));
     input.addEventListener("keydown", event => {
-        if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+        if (event.altKey && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+            event.preventDefault();
+            event.stopPropagation();
+            move(event.key === "ArrowDown" ? 1 : -1);
+        } else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
             event.preventDefault();
             if (!list.matches(":popover-open")) filter(input.value === selected ? "" : input.value);
             if (matches.length) active = active < 0 ? (event.key === "ArrowDown" ? 0 : matches.length - 1)
@@ -137,13 +163,19 @@ app.registerExtension({
         const status = document.createElement("div");
         status.setAttribute("role", "status");
         Object.assign(status.style, { lineHeight: "1.4", opacity: "0.8", flexShrink: "0" });
-        const add = document.createElement("button");
-        add.type = "button";
-        add.textContent = "+ Add LoRA";
-        add.setAttribute("aria-label", "Add LoRA");
-        Object.assign(add.style, { padding: "7px", cursor: "pointer", flexShrink: "0", minHeight: "32px",
-            background: "#252525", color: "#f2f2f2", border: "1px solid #777", borderRadius: "4px" });
+        const add = controlButton("+ Add LoRA", "Add LoRA", () => edit(items => { items.push({ name: "None", strength: 1 }); }));
+        add.style.flexShrink = "0";
         root.append(rows, add, status);
+        let controls = [];
+        // Reorder, then keep focus on the LoRA that moved.
+        const move = (index, delta, key) => {
+            let moved = false;
+            edit(items => { moved = moveEntry(items, index, delta); });
+            const row = moved && controls[index + delta];
+            if (!row) return;
+            if (key === "file") row.file.focusInput();
+            else (row[key].disabled ? row[key === "up" ? "down" : "up"] : row[key]).focus();
+        };
         const read = () => {
             if (state.value) {
                 const entries = JSON.parse(state.value);
@@ -184,6 +216,7 @@ app.registerExtension({
                 if (w.element) w.element.hidden = true;
             }
             rows.replaceChildren();
+            controls = [];
             const compact = node.comfyClass === "MMH3H3Engine" && ["auto", "disabled"].includes(mode.value);
             rows.style.display = compact ? "none" : "grid";
             add.style.display = compact ? "none" : "block";
@@ -192,14 +225,15 @@ app.registerExtension({
             catch (error) { status.textContent = error.message; return; }
             entries.forEach((entry, index) => {
                 const row = document.createElement("div");
-                Object.assign(row.style, { display: "grid", gridTemplateColumns: "minmax(0, 1fr) 70px 28px", gap: "5px" });
+                Object.assign(row.style, { display: "grid", gridTemplateColumns: "minmax(0, 1fr) 64px 24px 24px 28px", gap: "4px" });
                 const file = searchableLoRA(() => {
                     // Read the current catalog even for rows created before Refresh.
                     let options = catalog?.options?.values ?? ["None"];
                     if (typeof options === "function") options = options();
                     return [...new Set([...options, entry.name])];
                 }, entry.name,
-                    `LoRA ${index + 1}`, name => edit(items => { items[index].name = name; }));
+                    `LoRA ${index + 1}`, name => edit(items => { items[index].name = name; }),
+                    delta => move(index, delta, "file"));
                 const strength = document.createElement("input");
                 strength.type = "number";
                 strength.min = "-10";
@@ -217,17 +251,22 @@ app.registerExtension({
                     }
                     items[index].strength = value;
                 }));
-                const remove = document.createElement("button");
-                remove.type = "button";
-                remove.textContent = "×";
-                remove.title = `Remove LoRA ${index + 1}`;
-                remove.setAttribute("aria-label", remove.title);
-                Object.assign(remove.style, { height: "32px", background: "#252525", color: "#f2f2f2",
-                    border: "1px solid #777", borderRadius: "4px", cursor: "pointer" });
-                remove.addEventListener("click", () => edit(items => { items.splice(index, 1); }));
-                row.append(file, strength, remove);
+                const up = controlButton("↑", `Move LoRA ${index + 1} up`, () => move(index, -1, "up"));
+                const down = controlButton("↓", `Move LoRA ${index + 1} down`, () => move(index, 1, "down"));
+                up.disabled = index === 0;
+                down.disabled = index === entries.length - 1;
+                for (const button of [up, down]) if (button.disabled) button.style.opacity = "0.4";
+                const remove = controlButton("×", `Remove LoRA ${index + 1}`, () => edit(items => { items.splice(index, 1); }));
+                row.append(file, strength, up, down, remove);
                 rows.append(row);
+                controls.push({ file, up, down });
             });
+            if (!entries.length) {
+                const empty = document.createElement("div");
+                empty.textContent = "No LoRAs — use + Add LoRA";
+                empty.style.opacity = "0.7";
+                rows.append(empty);
+            }
             const hint = mode.value === "auto" ? "Auto uses preset/source LoRAs. Select Custom or Extension to use this list."
                 : mode.value === "disabled" ? "Preset LoRAs disabled. This list is retained."
                 : mode.value === "extension" ? "Adds this ordered list to preset/source LoRAs."
@@ -275,7 +314,6 @@ app.registerExtension({
         for (const element of [rows, add, status]) observer.observe(element);
         const removed = node.onRemoved;
         node.onRemoved = function(...args) { observer.disconnect(); return removed?.apply(this, args); };
-        add.addEventListener("click", () => edit(items => { items.push({ name: "None", strength: 1 }); }));
         for (const w of [state, mode, ...(node.comfyClass === "MMH3H3Engine" ?
             ["checkpoint", "clip_name", "video_vae_name", "audio_vae_name", "profile", "speed"].map(widget).filter(Boolean) : [])]) {
             if (w._mmh3LoraCallback) continue;

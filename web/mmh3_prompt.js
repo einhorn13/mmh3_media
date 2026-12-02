@@ -30,6 +30,31 @@ function inputSignature(node) {
     return (node.inputs ?? []).map(input => `${input.name}:${input.link ?? ""}`).join("|");
 }
 
+function promptWidgets(node) {
+    if (!String(node?.comfyClass ?? "").startsWith("MMH3")) return [];
+    return (node.widgets ?? []).filter(widget => /prompt/i.test(widget.name ?? "") &&
+        (widget.type === "customtext" || promptTextarea(widget)));
+}
+
+function acceptsReferences(node) {
+    return Boolean(node?.mmh3PromptTags) || (node?.inputs ?? []).some(input => createReferenceSocket(input.name));
+}
+
+// Tags written without a connected reference, and connected references never named.
+function tagStatus(text, available) {
+    const used = new Set(String(text ?? "").match(/<(?:Picture|Video|Audio) \d+>/g));
+    const missing = [...used].filter(tag => !available.includes(tag));
+    const unused = available.filter(tag => !used.has(tag));
+    return [missing.length && `No reference for: ${missing.join(" ")}`,
+        unused.length && `Not mentioned: ${unused.join(" ")}`].filter(Boolean).join(" · ");
+}
+
+// Nodes without reference sockets may name tags inherited from their source, so they are not checked.
+function nodeTagStatus(node, prompts) {
+    if (!acceptsReferences(node)) return "";
+    return tagStatus(prompts.map(widget => widget.value ?? "").join("\n"), promptTags(node));
+}
+
 function promptTextarea(widget) {
     const element = widget?.inputEl ?? widget?.element;
     if (element?.tagName === "TEXTAREA") return element;
@@ -63,10 +88,10 @@ function insertText(textarea, start, end, text) {
 }
 
 // `<` opens a list of the node's reference tags; arrows, Enter/Tab and Esc drive it.
-function attachTagCompletion(textarea, getTags) {
+function attachTagCompletion(textarea, node) {
     if (!textarea || textarea.mmh3TagCompletion) return;
     textarea.mmh3TagCompletion = true;
-    let popup = null, matches = [], active = 0, query = null;
+    let popup = null, matches = [], active = 0, query = null, hint = false;
     const close = () => { popup?.remove(); popup = null; matches = []; };
     const choose = index => {
         const tag = matches[index];
@@ -89,7 +114,8 @@ function attachTagCompletion(textarea, getTags) {
                 "box-shadow:0 4px 14px rgba(0,0,0,.45);padding:3px";
             document.body.append(popup);
         }
-        popup.replaceChildren(...matches.map((tag, index) => {
+        if (hint) popup.textContent = "Connect a reference to use tags";
+        else popup.replaceChildren(...matches.map((tag, index) => {
             const row = document.createElement("div");
             row.setAttribute("role", "option");
             row.setAttribute("aria-selected", String(index === active));
@@ -104,9 +130,11 @@ function attachTagCompletion(textarea, getTags) {
     };
     const update = () => {
         query = findQuery();
-        matches = query ? getTags().filter(tag => tag.slice(1, -1).toLowerCase().startsWith(query.text)) : [];
-        if (!matches.length) return close();
-        active = Math.min(active, matches.length - 1);
+        const tags = query ? promptTags(node) : [];
+        matches = tags.filter(tag => tag.slice(1, -1).toLowerCase().startsWith(query.text));
+        hint = Boolean(query) && !tags.length && acceptsReferences(node);
+        if (!matches.length && !hint) return close();
+        active = Math.max(0, Math.min(active, matches.length - 1));
         render();
     };
     textarea.addEventListener("input", update);
@@ -115,9 +143,11 @@ function attachTagCompletion(textarea, getTags) {
     textarea.addEventListener("keydown", event => {
         if (!popup) return;
         const keys = {ArrowDown: 1, ArrowUp: -1};
-        if (event.key in keys) active = (active + keys[event.key] + matches.length) % matches.length;
+        // The hint popup has no options: only Esc acts, Enter/Tab/arrows keep their normal meaning.
+        if (event.key === "Escape") close();
+        else if (!matches.length) return;
+        else if (event.key in keys) active = (active + keys[event.key] + matches.length) % matches.length;
         else if (event.key === "Enter" || event.key === "Tab") choose(active);
-        else if (event.key === "Escape") close();
         else return;
         event.preventDefault();
         event.stopPropagation();
@@ -128,7 +158,7 @@ function attachTagCompletion(textarea, getTags) {
 let openEditor = null;
 
 // A large, resizable editor for long prompts; edits sync live into the widget.
-function openPromptEditor(node, widget) {
+function openPromptEditor(node, widget, prompts = [widget]) {
     openEditor?.close();
     const overlay = document.createElement("div");
     overlay.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:grid;place-items:center";
@@ -161,7 +191,10 @@ function openPromptEditor(node, widget) {
     const refresh = () => {
         count.textContent = `${editor.value.length} characters · ${editor.value.trim() ? editor.value.trim().split(/\s+/).length : 0} words`;
         const available = promptTags(node);
-        tags.textContent = available.length ? `Tags: ${available.join(" ")}` : "No reference tags connected";
+        const status = nodeTagStatus(node, prompts);
+        tags.textContent = [available.length ? `Tags: ${available.join(" ")}` : "No reference tags connected", status]
+            .filter(Boolean).join(" · ");
+        tags.style.color = status ? "#e0b050" : "";
     };
     const sync = () => {
         widget.value = editor.value;
@@ -182,7 +215,7 @@ function openPromptEditor(node, widget) {
     });
     close.addEventListener("click", dismiss);
     overlay.addEventListener("mousedown", event => { if (event.target === overlay) dismiss(); });
-    attachTagCompletion(editor, () => promptTags(node));
+    attachTagCompletion(editor, node);
     node.graph?.beforeChange?.();
     document.body.append(overlay);
     refresh();
@@ -191,27 +224,35 @@ function openPromptEditor(node, widget) {
     openEditor = {close: dismiss};
 }
 
-function enhancePrompt(node, widget, attempt = 0) {
+function enhancePrompt(node, widget, prompts, attempt = 0) {
     const textarea = promptTextarea(widget);
     if (!textarea) {
         // Some frontends create the DOM element after nodeCreated; the editor menu works regardless.
-        if (attempt < 3) setTimeout(() => enhancePrompt(node, widget, attempt + 1), 50);
+        if (attempt < 3) setTimeout(() => enhancePrompt(node, widget, prompts, attempt + 1), 50);
         return;
     }
     if (!textarea.title) textarea.title = EDITOR_HINT;
-    attachTagCompletion(textarea, () => promptTags(node));
+    attachTagCompletion(textarea, node);
+    // The tag warning is drawn on the canvas, which does not repaint while typing.
+    textarea.addEventListener("input", () => node.graph?.setDirtyCanvas(true, false));
     textarea.addEventListener("keydown", event => {
         if (event.key !== "F2") return;
         event.preventDefault();
         event.stopPropagation();
-        openPromptEditor(node, widget);
+        openPromptEditor(node, widget, prompts);
     });
 }
 
 app.registerExtension({
     name: "mmh3.media.create.prompt",
+    getNodeMenuItems(node) {
+        const prompts = promptWidgets(node);
+        return prompts.map(widget => ({
+            content: prompts.length > 1 ? `Open prompt editor (${widget.label || widget.name})` : "Open prompt editor",
+            callback: () => openPromptEditor(node, widget, prompts),
+        }));
+    },
     async nodeCreated(node) {
-        const isMMH3 = String(node.comfyClass ?? "").startsWith("MMH3");
         if (node.comfyClass === NODE_CLASS) {
             for (const hook of ["onConnectionsChange", "onConfigure", "onAdded", "onInputAdded", "onInputRemoved"]) {
                 chainMethod(node, hook, function() {
@@ -228,18 +269,19 @@ app.registerExtension({
             };
             labelReferenceInputs(node);
         }
-        if (!isMMH3) return;
-
-        const prompts = (node.widgets ?? []).filter(widget => /prompt/i.test(widget.name ?? "") &&
-            (widget.type === "customtext" || promptTextarea(widget)));
+        const prompts = promptWidgets(node);
         if (!prompts.length) return;
-        for (const widget of prompts) enhancePrompt(node, widget);
-        chainMethod(node, "getExtraMenuOptions", function(_canvas, options) {
-            if (!Array.isArray(options)) return;
-            options.unshift(...prompts.map(widget => ({
-                content: prompts.length > 1 ? `Open prompt editor (${widget.label || widget.name})` : "Open prompt editor",
-                callback: () => openPromptEditor(node, widget),
-            })), null);
+        for (const widget of prompts) enhancePrompt(node, widget, prompts);
+        // Drawn below the node: no extra widget, so node height and serialization stay as they are.
+        chainMethod(node, "onDrawForeground", function(ctx) {
+            const status = this.flags?.collapsed ? "" : nodeTagStatus(this, prompts);
+            if (!status) return;
+            ctx.save();
+            ctx.font = "12px sans-serif";
+            ctx.fillStyle = "#e0b050";
+            ctx.textAlign = "left";
+            ctx.fillText(`⚠ ${status}`, 4, this.size[1] + 16);
+            ctx.restore();
         });
         if (node.comfyClass !== NODE_CLASS) return;
 
