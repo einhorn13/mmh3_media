@@ -244,7 +244,7 @@ def build_stitch_upscale_expansion(packets, *, width, height, denoise, models, c
         report = graph.node('MMH3H3LatentUpscaleReport', geometry_report_json=prepare.out(8),
                             source_lora_report_json=loras.out(4), process_loras_json='[]',
                             tile_plan_json='', tile_run_report_json='', native_tile_adapter_json='',
-                            external_tile_report_json='', execution_profile_json='',
+                            execution_profile_json='',
                             refine_sampling_json=json.dumps(recipe.info), execution_settings_json=execution_settings)
         target = graph.node('MMH3H3LatentStitchUpscaleTarget', source_packet=prepare.out(0),
                             upscaled_video_latent=upscale.out(0), source_audio_latent=prepare.out(2),

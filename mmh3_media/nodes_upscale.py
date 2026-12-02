@@ -273,7 +273,6 @@ class MMH3H3LatentUpscaleReport(io.ComfyNode):
                 io.String.Input("tile_plan_json", default="", multiline=True, advanced=True),
                 io.String.Input("tile_run_report_json", default="", multiline=True, advanced=True),
                 io.String.Input("native_tile_adapter_json", default="", multiline=True, advanced=True),
-                io.String.Input("external_tile_report_json", default="", multiline=True, advanced=True),
                 io.String.Input("execution_profile_json", default="", multiline=True, advanced=True),
                 io.String.Input("refine_sampling_json", force_input=True),
                 io.String.Input("execution_settings_json", force_input=True,
@@ -296,7 +295,6 @@ class MMH3H3LatentUpscaleReport(io.ComfyNode):
         tile_plan_json: str,
         tile_run_report_json: str,
         native_tile_adapter_json: str,
-        external_tile_report_json: str,
         refine_sampling_json: str,
         execution_settings_json: str,
         execution_profile_json: str = "",
@@ -330,11 +328,6 @@ class MMH3H3LatentUpscaleReport(io.ComfyNode):
             if str(tile_run_report_json or "").strip()
             else None
         )
-        external_tile_report = (
-            _parse_object(external_tile_report_json, "external_tile_report_json")
-            if str(external_tile_report_json or "").strip()
-            else None
-        )
         native_tile_adapter = (
             _parse_object(native_tile_adapter_json, "native_tile_adapter_json")
             if str(native_tile_adapter_json or "").strip()
@@ -358,7 +351,6 @@ class MMH3H3LatentUpscaleReport(io.ComfyNode):
             tile_plan=tile_plan,
             tile_run_report=tile_run_report,
             native_tile_adapter_report=native_tile_adapter,
-            external_tile_report=external_tile_report,
         )
         info = report.to_dict()
         if preflight:

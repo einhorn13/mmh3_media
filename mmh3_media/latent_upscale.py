@@ -12,7 +12,6 @@ from .h3_contract import h3_latent_contract_from_resource
 from .h3 import H3LatentInfo, split_h3_av_latent, validate_h3_av_latent
 from .lora_provenance import normalize_generation_loras
 from .spatial_tiles import SpatialTilePlan, SpatialTileRunResult, validate_spatial_tile_plan_report, validate_spatial_tile_run_report
-from .tile_backend import TileBackendFinalizeResult, validate_external_tile_finalize_report
 from .util import deep_copy_json
 
 
@@ -87,10 +86,8 @@ class LatentUpscaleProcessReport:
         tile = self.info["tile_policy"]
         if not tile["enabled"]:
             tile_summary = "tiles=full-frame"
-        elif tile["mode"] == "spatial_tiles":
-            tile_summary = f"tiles={len(tile['plan']['tiles'])}"
         else:
-            tile_summary = "tiles=external-backend"
+            tile_summary = f"tiles={len(tile['plan']['tiles'])}"
         return (
             f"READY · F07 upscale/refine report · {target['width']}x{target['height']} · "
             f"source_loras={len(self.info['source_lora_reapply']['applied'])} · "
@@ -270,7 +267,6 @@ def build_latent_upscale_process_report(
     tile_plan: SpatialTilePlan | Mapping[str, Any] | None = None,
     tile_run_report: SpatialTileRunResult | Mapping[str, Any] | None = None,
     native_tile_adapter_report: Mapping[str, Any] | None = None,
-    external_tile_report: TileBackendFinalizeResult | Mapping[str, Any] | None = None,
 ) -> LatentUpscaleProcessReport:
     geometry = deep_copy_json(dict(geometry_report))
     if geometry.get("contract") != "mmh3_f07_latent_upscale_prepare_v1":
@@ -312,27 +308,7 @@ def build_latent_upscale_process_report(
             raise MMH3ResourceError("F05/F07 source-aware refine sampling requires mmh3_f05_upscale_refine_sampling_v1")
     if sigma_profile == "source_aware" and normalized_refine_sampling is None:
         raise MMH3ResourceError("F07 sigma_profile=source_aware requires refine_sampling provenance")
-    if external_tile_report is not None:
-        if tile_plan is not None or tile_run_report is not None or native_tile_adapter_report is not None:
-            raise MMH3ResourceError("F07 external tile finalize and shared tile-run contracts cannot be mixed")
-        raw_external_report = (
-            external_tile_report.report
-            if isinstance(external_tile_report, TileBackendFinalizeResult)
-            else external_tile_report
-        )
-        target = geometry["target"]
-        tile_policy = {
-            "enabled": True,
-            "mode": "external_decoded_backend",
-            "finalize": validate_external_tile_finalize_report(
-                raw_external_report,
-                target_width=target["width"],
-                target_height=target["height"],
-                frames=target["frames"],
-            ),
-            "peak_vram_reduction_claimed": False,
-        }
-    elif tile_plan is None:
+    if tile_plan is None:
         if tile_run_report is not None or native_tile_adapter_report is not None:
             raise MMH3ResourceError("F07 tile run report requires its owning spatial tile plan")
         tile_policy: dict[str, Any] = {
