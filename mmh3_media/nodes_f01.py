@@ -465,6 +465,9 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
                         io.Combo.Input("prompt_timing", options=["auto", "new_part", "whole_window"], default="auto",
                                        tooltip="Prompt time codes such as [0s-2s]: new_part counts from the first new frame, "
                                                "whole_window from the window start, context included. auto follows the source segment."),
+                        io.Combo.Input("keystone", options=["Off", "Chain root"], default="Off",
+                                       tooltip="Chain root holds identity and color to the first frame of the scene. "
+                                               "Best for static and medium shots. Latent Continue only."),
                     ] + _decode_inputs()),
                 ]),
                 MMH3.Input("chain_packet", optional=True, tooltip="Reroll only: latest accepted chain. Source must be the target's parent."),
@@ -529,9 +532,11 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
                           audio_vae=audio_vae, width_override=width, height_override=height, frames_override=generated)
             operation, summary = plan.info["operation"], plan.summary
             if operation == "continuation":
+                anchor = {"keystone": True} if options.get("keystone", "Off") == "Chain root" else {}
                 handover = graph.node("MMH3H3ContinuationHandover", packet=plan.packet, target_frames=generated,
                                       video_handover_frames=plan.info["timing"]["context_frames"],
-                                      audio_handover_frames=0, audio_feather_frames=0, target_width=width, target_height=height)
+                                      audio_handover_frames=0, audio_feather_frames=0, target_width=width, target_height=height,
+                                      **anchor)
                 condition = graph.node("MMH3H3ContinuationCondition", **common, task_family=engine_graph.family,
                                        handover_info_json=handover.out(3))
                 positive, seed_link, outputs = condition.out(0), condition.out(1), [condition.out(i) for i in (3, 4, 5)]

@@ -610,6 +610,14 @@
           }
         },
         {
+          "name": "options.keystone",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "options.keystone"
+          }
+        },
+        {
           "name": "options.decode_mode",
           "type": "COMBO",
           "link": null,
@@ -689,6 +697,7 @@
         -1.0,
         "error",
         "auto",
+        "Off",
         "vae",
         "auto",
         "auto"
@@ -882,7 +891,7 @@
       5,
       0,
       6,
-      16,
+      17,
       "STRING"
     ],
     [

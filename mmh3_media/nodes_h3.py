@@ -140,6 +140,8 @@ class MMH3H3ContinuationHandover(io.ComfyNode):
                              tooltip="Connect Video Settings width. Direct continuation must keep source resolution."),
                 io.Int.Input("target_height", default=0, min=0, optional=True, force_input=True,
                              tooltip="Connect Video Settings height. Direct continuation must keep source resolution."),
+                io.Boolean.Input("keystone", default=False, optional=True, advanced=True,
+                                 tooltip="Replace preserved slot 0 with the first latent frame of the active scene root."),
             ],
             outputs=[
                 MMH3.Output("packet"),
@@ -159,11 +161,17 @@ class MMH3H3ContinuationHandover(io.ComfyNode):
         audio_feather_frames: int,
         target_width: int = 0,
         target_height: int = 0,
+        keystone: bool = False,
     ) -> io.NodeOutput:
         packet = _packet(packet)
         resource = packet.get_primary("latent")
         if resource is None:
             raise MMH3ResourceError("Packet has no primary H3 latent for F02 continuation")
+        keystone_video = keystone_info = None
+        if keystone:
+            # Missing or stale anchors and another canvas fail with the action to take; never a silent fallback.
+            from .chain import chain_keystone
+            keystone_video, keystone_info = chain_keystone(packet)
         contract = h3_latent_contract_from_resource(resource)
         origin = str(contract.get("origin", "unknown"))
         if origin != "sampler_output":
@@ -180,6 +188,8 @@ class MMH3H3ContinuationHandover(io.ComfyNode):
             audio_feather_frames=int(audio_feather_frames),
             target_width=int(target_width),
             target_height=int(target_height),
+            keystone_video=keystone_video,
+            keystone_info=keystone_info,
         )
         process = packet.manifest.get("extensions", {}).get("mmh3_media", {}).get("last_process", {})
         process = process if isinstance(process, dict) else {}
