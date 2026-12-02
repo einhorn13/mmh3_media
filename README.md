@@ -21,9 +21,9 @@ Use a ComfyUI installation with MiniMax H3 support. This package targets ComfyUI
 
 1. Drag [mmh3_quick_start.json](example_workflows/mmh3_quick_start.json) from the installed package onto the ComfyUI canvas.
 2. In **MMH3 Create**, describe what happens in the shot and what you want to hear. The example already has a prompt if you want to try it as it is.
-3. Leave **H3 Engine** on **Auto** and click **Run**. **H3 Engine** is optional: without it, Generate, Continue and Edit also use Auto. **H3 Generate** makes the clip. The save node writes the video and the `.mmh3` file in the ComfyUI output folder using the prefix `MMH3/QuickStart`.
+3. Click **Run**. **H3 Generate** finds the models automatically and makes the clip. The save node writes the video and the `.mmh3` file in the ComfyUI output folder using the prefix `MMH3/QuickStart`.
 
-To choose the duration or resolution, insert **H3 Video Settings** between **MMH3 Create** and **H3 Generate**.
+The workflow opens in App Mode with the prompt, task and seed; switch to the graph to add nodes. Add **H3 Engine** to choose models or speed, **H3 Video Settings** for size and length: connect the engine to the `engine` input of **H3 Generate** and insert the settings between **MMH3 Create** and **H3 Generate**. Without **H3 Engine**, Generate, Continue and Edit use Auto.
 
 The prompt editor of **MMH3 Create** checks the prompt structure against the MiniMax H3 prompt guide and lists hints; it never changes your text. **Insert H3 structure** adds the alignment line and empty fields of a mode.
 

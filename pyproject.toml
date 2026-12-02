@@ -4,6 +4,12 @@ description = "MiniMax H3 video/audio nodes for ComfyUI: MMH3 media packets, con
 version = "0.3.0"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
+# Read by ComfyUI comfy_config/config_parser.py (supported_os / supported_accelerators).
+classifiers = [
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Environment :: GPU :: NVIDIA CUDA",
+]
 # Runtime dependencies (torch, torchaudio, numpy, Pillow, safetensors, aiohttp, av)
 # are supplied by the host ComfyUI installation; see requirements.txt.
 dependencies = []
@@ -16,6 +22,8 @@ Repository = "https://github.com/einhorn13/mmh3_media"
 PublisherId = "einhorn13"
 DisplayName = "MMH3 Media (MiniMax H3)"
 Icon = ""
+# The release this pack is developed and tested on (README, Install); older cores lack parts of H3 support.
+requires-comfyui = ">=0.46.0"
 includes = []
 
 [tool.pytest.ini_options]

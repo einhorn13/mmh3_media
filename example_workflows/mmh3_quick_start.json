@@ -1,5 +1,27 @@
 {
   "groups": [],
+  "extra": {
+    "linearMode": true,
+    "linearData": {
+      "inputs": [
+        [
+          1,
+          "prompt"
+        ],
+        [
+          1,
+          "seed"
+        ],
+        [
+          1,
+          "task"
+        ]
+      ],
+      "outputs": [
+        3
+      ]
+    }
+  },
   "nodes": [
     {
       "title": "MMH3 Create · Describe the shot",
@@ -99,146 +121,6 @@
       ]
     },
     {
-      "title": "H3 Engine · Models and quality",
-      "pos": [
-        55,
-        555
-      ],
-      "size": [
-        390,
-        320
-      ],
-      "flags": {},
-      "mode": 0,
-      "properties": {
-        "Node name for S&R": "MMH3H3Engine"
-      },
-      "order": 1,
-      "id": 2,
-      "type": "MMH3H3Engine",
-      "inputs": [
-        {
-          "name": "checkpoint",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "checkpoint"
-          }
-        },
-        {
-          "name": "clip_name",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "clip_name"
-          }
-        },
-        {
-          "name": "video_vae_name",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "video_vae_name"
-          }
-        },
-        {
-          "name": "audio_vae_name",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "audio_vae_name"
-          }
-        },
-        {
-          "name": "profile",
-          "type": "COMFY_DYNAMICCOMBO_V3",
-          "link": null,
-          "widget": {
-            "name": "profile"
-          }
-        },
-        {
-          "name": "mode",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "mode"
-          }
-        },
-        {
-          "name": "lora_entries_json",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "lora_entries_json"
-          }
-        },
-        {
-          "name": "lora_catalog",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "lora_catalog"
-          }
-        },
-        {
-          "name": "speed",
-          "type": "COMFY_DYNAMICCOMBO_V3",
-          "link": null,
-          "widget": {
-            "name": "speed"
-          }
-        },
-        {
-          "name": "decoder_vae_name",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "decoder_vae_name"
-          }
-        },
-        {
-          "name": "vae_compute_dtype",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "vae_compute_dtype"
-          }
-        },
-        {
-          "name": "context_windows",
-          "type": "COMFY_DYNAMICCOMBO_V3",
-          "link": null,
-          "widget": {
-            "name": "context_windows"
-          }
-        }
-      ],
-      "outputs": [
-        {
-          "name": "engine",
-          "type": "STRING",
-          "links": [
-            2
-          ]
-        }
-      ],
-      "widgets_values": [
-        "Auto",
-        "Auto",
-        "Auto",
-        "Auto",
-        "Auto",
-        "auto",
-        "[]",
-        "None",
-        "Off",
-        "Same as encoder",
-        "default",
-        "Off"
-      ]
-    },
-    {
       "title": "H3 Generate",
       "pos": [
         495,
@@ -253,8 +135,8 @@
       "properties": {
         "Node name for S&R": "MMH3F01Generate"
       },
-      "order": 2,
-      "id": 3,
+      "order": 1,
+      "id": 2,
       "type": "MMH3F01Generate",
       "inputs": [
         {
@@ -281,7 +163,7 @@
         {
           "name": "engine",
           "type": "STRING",
-          "link": 2
+          "link": null
         },
         {
           "name": "source_audio",
@@ -294,14 +176,14 @@
           "name": "packet",
           "type": "MMH3_MEDIA",
           "links": [
-            3
+            2
           ]
         },
         {
           "name": "video",
           "type": "VIDEO",
           "links": [
-            4
+            3
           ]
         }
       ],
@@ -325,14 +207,14 @@
       "properties": {
         "Node name for S&R": "MMH3F01Save"
       },
-      "order": 3,
-      "id": 4,
+      "order": 2,
+      "id": 3,
       "type": "MMH3F01Save",
       "inputs": [
         {
           "name": "packet",
           "type": "MMH3_MEDIA",
-          "link": 3
+          "link": 2
         },
         {
           "name": "filename_prefix",
@@ -369,7 +251,7 @@
         {
           "name": "video",
           "type": "VIDEO",
-          "link": 4
+          "link": 3
         },
         {
           "name": "loudness",
@@ -431,6 +313,39 @@
         -1,
         false
       ]
+    },
+    {
+      "title": "Next steps",
+      "pos": [
+        495,
+        340
+      ],
+      "size": [
+        325,
+        140
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MarkdownNote"
+      },
+      "order": 3,
+      "id": 4,
+      "type": "MarkdownNote",
+      "inputs": [
+        {
+          "name": "text",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "text"
+          }
+        }
+      ],
+      "outputs": [],
+      "widgets_values": [
+        "Add **H3 Engine** to choose models or speed, **H3 Video Settings** for size and length."
+      ]
     }
   ],
   "links": [
@@ -438,7 +353,7 @@
       1,
       1,
       0,
-      3,
+      2,
       0,
       "MMH3_MEDIA"
     ],
@@ -447,28 +362,20 @@
       2,
       0,
       3,
-      3,
-      "STRING"
-    ],
-    [
-      3,
-      3,
-      0,
-      4,
       0,
       "MMH3_MEDIA"
     ],
     [
-      4,
       3,
+      2,
       1,
-      4,
+      3,
       5,
       "VIDEO"
     ]
   ],
   "last_node_id": 4,
-  "last_link_id": 4,
+  "last_link_id": 3,
   "version": 0.4,
   "definitions": {
     "subgraphs": []
