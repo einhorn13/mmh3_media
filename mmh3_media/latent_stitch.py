@@ -13,6 +13,7 @@ from .core import MMH3Media
 from .errors import MMH3ResourceError
 from .h3 import h3_expected_audio_t, make_nested_tensor, nested_parts, validate_h3_av_latent
 from .h3_contract import h3_latent_contract_from_resource
+from .latent_cut import cut_h3_prefix, recorded_cut
 from .util import deep_copy_json
 
 
@@ -196,6 +197,18 @@ def inspect_h3_latent_stitch_packets(packets: Sequence[MMH3Media]) -> H3LatentSt
                         str(previous["latent_revision"]),
                     )
                     actual = (source_packet_id, source_latent_resource_id, source_latent_revision)
+                    cut = recorded_cut(continuation)
+                    if cut and (source_latent_resource_id, source_latent_revision) == (
+                            cut["source_latent_resource_id"], cut["latent_revision"]):
+                        # Continue from a cut: the source latent is the saved one, cut without resampling.
+                        actual = (source_packet_id, cut["source_latent_resource_id"], cut["source_latent_revision"])
+                        if previous["frames"] != cut["source_frames"]:
+                            reasons.append(f"Segment {index} continues from a cut of a {cut['source_frames']}-frame source; "
+                                           f"segment {index - 1} has {previous['frames']} frames.")
+                        elif cut["frames"] <= previous["video_handover_frames"]:
+                            reasons.append(f"Segment {index} cuts segment {index - 1} inside its own handover.")
+                        else:
+                            previous.update(kept_frames=cut["frames"], cut_frames=cut["dropped_frames"])
                     if actual != expected:
                         reasons.append(
                             f"Segment {index} source-lineage proof does not point to segment {index - 1}: "
@@ -209,7 +222,7 @@ def inspect_h3_latent_stitch_packets(packets: Sequence[MMH3Media]) -> H3LatentSt
                         )
                     source_frames = continuation.get("source_frames")
                     try:
-                        if int(source_frames) != int(previous["frames"]):
+                        if int(source_frames) != int(previous.get("kept_frames") or previous["frames"]):
                             reasons.append(
                                 f"Segment {index} source_frames={source_frames} does not match "
                                 f"segment {index - 1} frames={previous['frames']}."
@@ -258,9 +271,13 @@ def stitch_h3_continuation_latents(packets: Sequence[MMH3Media]) -> H3LatentStit
         descriptor = packet.get_primary("latent")
         assert descriptor is not None
         latent = get_resource_payload(packet, descriptor)
+        frames = int(fact["frames"])
+        if fact.get("kept_frames"):
+            # The next segment continued from an earlier point of this one; its frames replace the rest.
+            frames = int(fact["kept_frames"])
+            latent = cut_h3_prefix(latent, frames)
         info = validate_h3_av_latent(latent, strict_audio_length=True)
         video, audio = nested_parts(latent["samples"])
-        frames = int(fact["frames"])
         handover = int(fact["video_handover_frames"])
         audio_ticks_padded = 0
         audio_ticks_discarded = 0

@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from .errors import MMH3ResourceError
+from .latent_cut import recorded_cut
 from .stitch import pcm_boundary
 
 
@@ -51,13 +52,17 @@ def _claims(packet, frames: int) -> tuple[str, int, int, Any, Any, str]:
                                   or _mapping(other.get_primary("video")).get("id") == record.get("video_resource_id"))
         return mode, keep[0], frames - keep[1], source(sources[0]) if keep[0] else None, source(sources[1]), ""
     if process.get("operation") == "continuation":
-        latent = (info.get("source_latent_resource_id"), info.get("source_latent_revision"))
+        cut = recorded_cut(info)
+        # A source cut for this continuation is also proven by the latent it was cut from.
+        latents = {key for key in ((info.get("source_latent_resource_id"), info.get("source_latent_revision")),
+                                   (cut["source_latent_resource_id"], cut["source_latent_revision"]) if cut else None)
+                   if key and all(key)}
         target = info.get("target_frames")
         if target is not None and target != frames:
             return "continuation", 0, 0, None, None, "decoded video no longer matches the continuation target"
         return ("continuation", _positive(info.get("video_handover_frames")), 0,
                 lambda other: (other.manifest["id"] == info.get("source_packet_id")
-                               or (all(latent) and _resource_key(other.get_primary("latent")) == latent)), None, "")
+                               or _resource_key(other.get_primary("latent")) in latents), None, "")
     context = _decoded_context(packet)
     if context.get("contract") == "minimax_h3_decoded_continuation_v1":
         video_id = _mapping(context.get("source_resource_ids")).get("video")
@@ -69,6 +74,12 @@ def _claims(packet, frames: int) -> tuple[str, int, int, Any, Any, str]:
     return "", 0, 0, None, None, ""
 
 
+def _source_cut(packet) -> Mapping[str, Any] | None:
+    """The cut a continuation made to its source latent before extending it, if any."""
+    process = _mapping(_mapping(_mapping(packet.manifest.get("extensions")).get("mmh3_media")).get("last_process"))
+    return recorded_cut(process.get("info")) if process.get("operation") == "continuation" else None
+
+
 def context_stitch_windows(packets: Sequence[Any], frame_counts: Sequence[int],
                            overlap_frames: int = 0) -> list[dict[str, Any]]:
     """Per-segment source windows that count frames copied from an adjacent source once.
@@ -78,7 +89,8 @@ def context_stitch_windows(packets: Sequence[Any], frame_counts: Sequence[int],
     keeps ``overlap_frames`` of each removed context so the transition runs between two
     renderings of the same frames and the assembled timeline is not shortened. A Loop as the
     last segment wraps onto the first one: its copy of the clip head is dropped outright.
-    A Prepend keeps its own frames and drops its copy of the next clip's head.
+    A Prepend keeps its own frames and drops its copy of the next clip's head. A continuation
+    of a source cut at an earlier point (Continue from) also ends the previous window at the cut.
     """
     overlap = int(overlap_frames)
     windows = []
@@ -89,12 +101,18 @@ def context_stitch_windows(packets: Sequence[Any], frame_counts: Sequence[int],
         following = 0 if wraps else index + 1
         proven_left = bool(left and index and left_source(packets[index - 1]))
         proven_right = bool(right and following < len(packets) and right_source(packets[following]))
+        cut = _source_cut(packet) if left and index else None
+        kept = cut["frames"] if cut else int(frame_counts[index - 1]) if index else 0
         if (left or right) and not note:
             if left + right >= frames:
                 note = "context is longer than the clip"
             elif left and not proven_left:
                 note = "previous segment is not the recorded source"
-            elif left and left > int(frame_counts[index - 1]):
+            elif cut and int(frame_counts[index - 1]) != cut["source_frames"]:
+                note = "previous segment is not the length the continuation cut from"
+            elif cut and (windows[-1]["end_frame"] != cut["source_frames"] or kept <= windows[-1]["start_frame"]):
+                note = "the cut falls outside the previous segment's own frames"
+            elif left and left > kept:
                 note = "previous segment is shorter than the recorded context"
             elif right and not proven_right:
                 note = "next segment is not the recorded bridge target"
@@ -106,6 +124,9 @@ def context_stitch_windows(packets: Sequence[Any], frame_counts: Sequence[int],
             raise MMH3ResourceError(
                 f"Segment {index} shares {shared} context frames with its source; "
                 f"the transition ({overlap} frames) must be shorter")
+        if applied and cut:
+            # Frames after the cut are the source's other future; the continuation replaces them.
+            windows[-1].update(end_frame=kept, cut_frames=cut["dropped_frames"])
         start = left - overlap if applied and left else 0
         end = frames - right + (0 if wraps else overlap) if applied and right else frames
         windows.append({"index": index, "kind": kind or None, "applied": applied, "note": note or None,

@@ -468,6 +468,14 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
                         io.Combo.Input("keystone", options=["Off", "Chain root"], default="Off",
                                        tooltip="Chain root holds identity and color to the first frame of the scene. "
                                                "Best for static and medium shots. Latent Continue only."),
+                        io.Combo.Input("continue_from", options=["end", "auto", "time"], default="end", display_name="Continue from",
+                                       tooltip="Where the source ends for this continuation. auto cuts at the quietest, stillest "
+                                               "point of its second half; time cuts at the time below. The saved latent is cut "
+                                               "exactly, without resampling. Latent Continue only."),
+                        io.Float.Input("continue_from_seconds", default=0.0, min=0.0, max=86400.0, step=0.01,
+                                       display_name="Continue from time (s)",
+                                       tooltip="Continue from time: keep the source up to here, rounded down to the H3 grid "
+                                               "(0.71 s steps)."),
                     ] + _decode_inputs()),
                 ]),
                 MMH3.Input("chain_packet", optional=True, tooltip="Reroll only: latest accepted chain. Source must be the target's parent."),
@@ -518,8 +526,8 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
                                   audio_vae=audio_vae, preserve_audio=False,
                                   audio_fit="cut", audio_source="auto")
             operation, summary = "decoded_continuation", "Continue from video"
-            if last_frame is not None or audio_mode != "Generate":
-                LOGGER.warning("H3 Continue: end frame and audio modes apply to latent continuations only")
+            if last_frame is not None or audio_mode != "Generate" or options.get("continue_from", "end") != "end":
+                LOGGER.warning("H3 Continue: end frame, audio modes and Continue from apply to latent continuations only")
         else:
             from .segment_plan import prepare_segment
             plan = prepare_segment(source, action=action, prompts=prompts, seed=seed, frames=frames,
@@ -527,10 +535,23 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
                                    chain_packet=_packet(chain_packet) if chain_packet is not None else None,
                                    target_segment_id=target_segment_id, reanchor_image=reanchor_image,
                                    prompt_timing=None if options.get("prompt_timing", "auto") == "auto" else options["prompt_timing"])
+            if plan.info["operation"] == "continuation":
+                # Cut after planning: the chain head is checked against the saved, uncut source.
+                from .latent_cut import cut_continuation_source
+                cut_packet, cut = cut_continuation_source(plan.packet, mode=options.get("continue_from", "end"),
+                                                          seconds=options.get("continue_from_seconds", 0.0),
+                                                          context_frames=plan.info["timing"]["context_frames"])
+                if cut:
+                    info = {**plan.info, "latent_cut": cut}
+                    plan = type(plan)(cut_packet.set_extension_value("mmh3_media", "segment_plan", info), info)
+            elif options.get("continue_from", "end") != "end":
+                LOGGER.warning("H3 Continue: %s starts a fresh timeline; Continue from applies to continuations", action)
             generated = plan.info["timing"]["generated_frames"]
             common = dict(packet=plan.packet, prompt_override="", seed_override=-1, clip=clip, video_vae=video_vae,
                           audio_vae=audio_vae, width_override=width, height_override=height, frames_override=generated)
             operation, summary = plan.info["operation"], plan.summary
+            if plan.info.get("latent_cut"):
+                summary += f" · from {plan.info['latent_cut']['seconds']:.2f}s"
             if operation == "continuation":
                 anchor = {"keystone": True} if options.get("keystone", "Off") == "Chain root" else {}
                 handover = graph.node("MMH3H3ContinuationHandover", packet=plan.packet, target_frames=generated,

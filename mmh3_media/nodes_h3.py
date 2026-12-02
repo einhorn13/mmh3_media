@@ -213,6 +213,11 @@ class MMH3H3ContinuationHandover(io.ComfyNode):
             "source_process_mode": source_mode,
             "source_task_family": source_task_family,
         })
+        from .latent_cut import current_latent_cut
+        cut = current_latent_cut(resource)
+        if cut:
+            # Assembly drops the source's frames after the cut through this record.
+            info["latent_cut"] = cut
         return io.NodeOutput(
             packet,
             result.latent,

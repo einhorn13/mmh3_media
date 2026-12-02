@@ -106,7 +106,8 @@ def register_project_routes(routes, input_root, output_root):
             elif operation == "assembly_preview":
                 result = await call(assembly_preview, manager, project_id, expected)
             elif operation == "export":
-                result = await call(export_project, manager, project_id, expected, body.get("assembly_digest"))
+                result = await call(export_project, manager, project_id, expected, body.get("assembly_digest"),
+                    editor_package=body.get("editor_package") is True, subtitles=body.get("subtitles") is True)
             elif operation == "snapshot":
                 result = await call(manager.snapshot, project_id, expected)
             elif operation in {"trash", "restore"}:

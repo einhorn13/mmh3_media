@@ -228,8 +228,27 @@ def prepare_audio_continuation(packet, latent, audio_vae, handover, *, mode="Con
     return target, packet, f"{mode} · timeline {start/24:.3f}–{end/24:.3f} s · {(end-parent_end)/24:.3f} s new"
 
 
-def timeline_stitch_windows(packets):
-    """Use the recorded ownership seam; generic montages retain their old rules."""
+def _source_cut(packet, record, previous):
+    """The Continue from cut that links ``record`` to the uncut ``previous`` take, or None."""
+    from .latent_cut import recorded_cut
+    process = packet.manifest.get("extensions", {}).get("mmh3_media", {}).get("last_process") or {}
+    cut = recorded_cut(process.get("info")) if process.get("operation") == "continuation" else None
+    if (cut is None or record.get("parent_latent_binding") !=
+            {"resource_id": cut["source_latent_resource_id"], "revision": cut["latent_revision"]}
+            or previous.get("latent_binding") !=
+            {"resource_id": cut["source_latent_resource_id"], "revision": cut["source_latent_revision"]}
+            or previous["segment_end_frame"] - previous["segment_start_frame"] != cut["source_frames"]):
+        return None
+    return cut
+
+
+def timeline_stitch_windows(packets, *, tail_cuts=False):
+    """Use the recorded ownership seam; generic montages retain their old rules.
+
+    A segment continued from an earlier point of its parent (Continue from) ends the parent's
+    window at that point: ``cut_frames`` leave its tail and ``end_samples`` is where its PCM
+    stops. Callers that drop that tail pass ``tail_cuts=True``; others get an error.
+    """
     records = [timeline_from_packet(p) for p in packets]
     if not any(r and r.get("context_frames", 0) for r in records):
         return None
@@ -251,13 +270,25 @@ def timeline_stitch_windows(packets):
         if index:
             previous = records[index - 1]
             previous_audio = packets[index - 1].get_primary("audio")
+            cut = _source_cut(packet, record, previous)
+            parent_end = previous["segment_end_frame"] - (cut["dropped_frames"] if cut else 0)
             if (record["sequence_id"] != previous["sequence_id"]
                     or record.get("parent_packet_id") != packets[index - 1].manifest["id"]
-                    or record.get("parent_latent_binding") != previous["latent_binding"]
+                    or (not cut and record.get("parent_latent_binding") != previous["latent_binding"])
                     or record.get("parent_audio_binding") != {"resource_id": previous_audio["id"], "revision": previous_audio["content"]["revision"]}
-                    or record.get("parent_end_frame") != previous["segment_end_frame"]
-                    or start + record["context_frames"] != previous["segment_end_frame"]):
+                    or record.get("parent_end_frame") != parent_end
+                    or start + record["context_frames"] != parent_end):
                 raise MMH3ResourceError("Audio timeline segments are missing, reordered, or belong to different takes")
+            if cut:
+                if not tail_cuts:
+                    raise MMH3ResourceError(
+                        f"Segment {index} continues from {cut['frames'] / 24:.2f}s of segment {index - 1} (Continue from); "
+                        "this assembly cannot drop the rest of that segment yet. Continue from the end to assemble here.")
+                parent = windows[-1]
+                if parent_end <= parent["raw_start_frame"] + parent["trim_frames"]:
+                    raise MMH3ResourceError(f"Segment {index} cuts segment {index - 1} inside its own context")
+                parent.update(cut_frames=cut["dropped_frames"],
+                              end_samples=pcm_boundary(parent_end) - pcm_boundary(parent["raw_start_frame"]))
             trim = record["context_frames"]
         windows.append({"trim_frames": trim, "trim_samples": pcm_boundary(start + trim) - pcm_boundary(start),
                         "raw_start_frame": start, "end_frame": end})
