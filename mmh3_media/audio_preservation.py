@@ -41,29 +41,48 @@ def select_source_audio(packet, source="auto", audio=None):
     active_ids = {r["id"] for r in active}
     active = [r for r in slots.values() if r["id"] in active_ids]
 
+    def binding(resource):
+        return resource.get("extensions", {}).get("minimax_h3", {}).get("reference", {}).get("binding", {}).get("video_resource_id")
+
+    def follow_start_frame(resource):
+        """None unless the video (or the video an audio is paired to) follows the timeline."""
+        video = packet.get_by_id(binding(resource)) if resource["kind"] == "audio" and binding(resource) else resource
+        if video is None or video.get("kind") != "video" or video.get("role") != "reference":
+            return None
+        from .video_reference_timeline import video_reference_timing
+        timing = video_reference_timing(video)
+        return timing["source_start_frame"] if timing["mode"] == "follow_timeline" else None
+
     def read(resource):
         # A separate paired soundtrack is authoritative over an embedded one.
         if resource["kind"] == "video":
-            paired = [r for r in active if r["kind"] == "audio" and
-                      r.get("extensions", {}).get("minimax_h3", {}).get("reference", {}).get("binding", {}).get("video_resource_id") == resource["id"]]
+            paired = [r for r in active if r["kind"] == "audio" and binding(r) == resource["id"]]
             if len(paired) > 1:
                 ambiguous(paired)
             if paired:
                 return read(paired[0])
         payload = packet.ref(resource["id"]).materialize()
+        start_frame = follow_start_frame(resource)
         if resource["kind"] == "audio":
             result = payload
+        elif start_frame is not None:
+            from .video_reference_reader import read_video_soundtrack
+            result = read_video_soundtrack(payload)
         else:
-            from .video_reference_timeline import video_reference_timing
-            if resource.get("role") == "reference" and video_reference_timing(resource)["mode"] == "follow_timeline":
-                from .video_reference_reader import read_video_soundtrack
-                result = read_video_soundtrack(payload)
-            else:
-                result = getattr(payload.get_components(), "audio", None)
-        if result is not None:
-            checked_audio(result)
+            result = getattr(payload.get_components(), "audio", None)
         key = next((k for k, r in slots.items() if r["id"] == resource["id"]), resource["id"])
-        return result, {"source": key, "resource_id": resource["id"], "kind": resource["kind"]}
+        report = {"source": key, "resource_id": resource["id"], "kind": resource["kind"]}
+        if result is not None:
+            wave, rate = checked_audio(result)
+            if start_frame:
+                from .stitch import pcm_boundary
+                start_sample = pcm_boundary(start_frame, rate)
+                report.update(source_start_frame=start_frame, source_start_sample=start_sample)
+                if start_sample >= wave.shape[-1]:
+                    logging.getLogger(__name__).warning("Audio source %r ends before its Follow timeline start", key)
+                    return None, report
+                result = {**result, "waveform": wave[..., start_sample:]}
+        return result, report
 
     def ambiguous(candidates):
         choices = [next((k for k, r in slots.items() if r["id"] == c["id"]), c["id"]) for c in candidates]

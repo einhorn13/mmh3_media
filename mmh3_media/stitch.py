@@ -91,11 +91,12 @@ def resolve_stitch_transition(transition: str, transition_frames: int, frame_cou
     return "crossfade", "half_cosine", overlap
 
 
-def pcm_boundary(frame_index: int) -> int:
+def pcm_boundary(frame_index: int, sample_rate: int = AUDIO_SAMPLE_RATE) -> int:
+    """Absolute PCM sample at a 24 FPS frame boundary."""
     frame_index = int(frame_index)
     if frame_index < 0:
         raise MMH3ResourceError("PCM frame boundary cannot be negative")
-    return round(frame_index * AUDIO_SAMPLE_RATE / FPS)
+    return round(frame_index * int(sample_rate) / FPS)
 
 
 def _metadata_number(metadata: dict[str, Any], key: str, cast):
