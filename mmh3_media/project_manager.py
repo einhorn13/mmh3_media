@@ -13,6 +13,7 @@ from .archive import _durable_replace, load_archive, save_archive
 from .chain import validate_chain
 from .branching import build_project_branch
 from .errors import MMH3Error, MMH3ResourceError
+from .file_hash import hash_operation, operation_sha256
 from .project_actions import (
     _managed_directory, _require_digest, accept_project_segment, project_archive_lock,
     prepare_project_reopen, preview_chain_mutation, publish_project_segment, rebind_take, restorable_segments,
@@ -120,7 +121,7 @@ class ProjectManager:
         files (new inode), but a program that rewrites that file in place changes both names.
         """
         path = self.candidate(project_id, candidate_id)
-        if sha256_file(path)[0] != candidate_id:
+        if operation_sha256(path)[0] != candidate_id:  # a full pass unless this operation already hashed it
             raise MMH3ResourceError("This take's file changed on disk after it was added (for example, its saved "
                                     "file in output/ was overwritten in place). Reject it and add the take again.")
         return path
@@ -165,7 +166,7 @@ class ProjectManager:
     def add_candidate(self, project_id, selector, expected):
         source = self.resolve(selector)
         def edit(packet, records):
-            digest = sha256_file(source)[0]
+            digest = operation_sha256(source)[0]
             if any(item["id"] == digest for item in records) and self.candidate(project_id, digest).parent.name == "trash":
                 raise MMH3ResourceError("Restore this candidate from trash instead of importing it again")
             candidate = load_archive(source, verify="full")
@@ -177,7 +178,7 @@ class ProjectManager:
             if not destination.exists():
                 # Hard link to the saved take (copy across volumes); link_or_copy verifies the bytes.
                 link_or_copy(source, destination, digest)
-            elif sha256_file(destination)[0] != digest or sha256_file(source)[0] != digest:
+            elif operation_sha256(destination)[0] != digest or operation_sha256(source)[0] != digest:
                 raise MMH3ResourceError("Candidate changed while importing; add it again")
             if any(item["id"] == digest for item in records):
                 return
@@ -187,7 +188,9 @@ class ProjectManager:
                 "action": plan["action"], "prompt": plan.get("source_prompt", plan["prompt"]), "seed": plan["seed"],
                 "binding": take_binding(candidate),
                 **({"repair_id": plan["repair_id"]} if plan.get("repair_id") else {})})
-        return self._edit(project_id, expected, edit)
+        # One read of the take: every later use rehashes it fully (verified_candidate).
+        with hash_operation():
+            return self._edit(project_id, expected, edit)
 
     def _binding(self, project_id, item):
         if "binding" in item:
@@ -330,9 +333,10 @@ class ProjectManager:
         return value if isinstance(value, dict) else {}
 
     def accept(self, project_id, candidate_id, expected, operation_id):
-        candidate = self.verified_candidate(project_id, candidate_id)
-        publish_project_segment(self.current(project_id), candidate,
-            expected_state_digest=expected, expected_candidate_sha256=candidate_id, operation_id=operation_id)
+        with hash_operation():
+            candidate = self.verified_candidate(project_id, candidate_id)
+            publish_project_segment(self.current(project_id), candidate,
+                expected_state_digest=expected, expected_candidate_sha256=candidate_id, operation_id=operation_id)
         return self.state(project_id)
 
     def impact(self, project_id, candidate_id, expected):
@@ -379,12 +383,12 @@ class ProjectManager:
                 "target_segment_id": target_segment_id, "prompts": plan.info["prompts"], "seed": seed}
 
     def attach_segment(self, project_id, selector, expected):
-        with project_archive_lock(self.current(project_id)):
+        with project_archive_lock(self.current(project_id)), hash_operation():
             packet = load_project_archive(self.current(project_id), verify="manifest")
             _require_digest(build_project_review_state(packet).state_digest, expected)
             source = self._branch_source(project_id, source_file=selector)
             load_archive(source, verify="full")
-            digest = sha256_file(source)[0]
+            digest = operation_sha256(source)[0]
             directory = _managed_directory(self.directory(project_id), "segments")
             destination = directory / (digest + ".mmh3")
             if destination.resolve() != destination:
@@ -392,7 +396,7 @@ class ProjectManager:
             if not destination.exists():
                 link_or_copy(source, destination, digest)
             else:
-                _require_digest(sha256_file(destination)[0], digest, "Saved segment")
+                _require_digest(operation_sha256(destination)[0], digest, "Saved segment")
             refs = packet.manifest["extensions"]["mmh3_media"].get("project_segment_sources", [])
             packet = packet.set_extension_value("mmh3_media", "project_segment_sources", list(dict.fromkeys([*refs, digest])))
             save_project_index(self.current(project_id), packet)

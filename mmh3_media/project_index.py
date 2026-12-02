@@ -20,7 +20,8 @@ from pathlib import Path
 from .archive import _durable_replace, load_archive
 from .errors import MMH3ResourceError
 from .project_review import build_project_review_state
-from .util import deep_copy_json, sha256_file
+from .file_hash import operation_sha256
+from .util import deep_copy_json
 
 # Contention errnos: msvcrt reports EACCES/EDEADLOCK, flock EWOULDBLOCK/EAGAIN.
 _CONTENDED = {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getattr(errno, "EDEADLOCK", errno.EDEADLK), errno.EDEADLK}
@@ -99,7 +100,7 @@ def link_or_copy(source, destination, digest):
         finally:
             temporary.unlink(missing_ok=True)
         mode = "copy"
-    if sha256_file(destination)[0] != digest:
+    if operation_sha256(destination)[0] != digest:
         destination.unlink(missing_ok=True)
         raise MMH3ResourceError("Archive changed while importing; save it again")
     return mode

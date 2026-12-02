@@ -20,6 +20,7 @@ from .archive import _durable_replace, load_archive, save_archive
 from .chain import inspect_chain_reroll, restorable_continuations, restore_continuations, validate_chain
 from .core import MMH3Media
 from .errors import MMH3ResourceError
+from .file_hash import hash_operation, operation_sha256
 from .project_index import file_lock, link_or_copy
 from .project_review import ReviewCandidateBinding, build_project_review_state
 from .segment_plan import SegmentPlan, _ledger_digest, prepare_segment, review_segment
@@ -350,16 +351,17 @@ def publish_project_segment(
     if target == source or os.path.samefile(target, source):
         raise MMH3ResourceError("Candidate and authoritative archive must be separate files")
     root = project_history_directory(target)
-    with project_archive_lock(target):
-        current_sha, _ = sha256_file(target)
+    # Checks before the final one may reuse a digest from this operation; the final one reads every byte.
+    with project_archive_lock(target), hash_operation():
+        current_sha, _ = operation_sha256(target)
         from .project_index import load_project_archive
         current = load_project_archive(target, verify="full")
-        if sha256_file(target)[0] != current_sha:
+        if operation_sha256(target)[0] != current_sha:
             raise ProjectStateConflict("Authoritative archive changed while reading its state")
         report = validate_chain(current, require_head_state=True)
         if not report.ready:
             raise MMH3ResourceError("Invalid authoritative chain: " + "; ".join(report.reasons))
-        candidate_sha, _ = sha256_file(source)
+        candidate_sha, _ = operation_sha256(source)
         _require_digest(candidate_sha, expected_candidate_sha256, "Candidate artifact")
         request = {"expected_state_digest": expected_state_digest, "candidate_sha256": candidate_sha}
         namespace = current.manifest.get("extensions", {}).get("mmh3_media", {})
@@ -432,6 +434,7 @@ def publish_project_segment(
                 raise MMH3ResourceError("Prepared publication has invalid chain: " + "; ".join(report.reasons))
             if build_project_review_state(prepared).state_digest != build_project_review_state(accepted).state_digest:
                 raise MMH3ResourceError("Prepared publication changed semantic project state")
+            # A full pass: a same-size rewrite in place with mtime put back keeps the cached identity.
             if sha256_file(target)[0] != current_sha or sha256_file(source)[0] != candidate_sha:
                 raise ProjectStateConflict("An input archive changed during publication; refresh before retrying")
             _durable_replace(Path(prepared.source_archive), target)
