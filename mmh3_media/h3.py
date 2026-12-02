@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -83,6 +84,11 @@ def h3_frame_count_from_video_t(video_t: int) -> int | None:
 
 def h3_expected_audio_t(frames: int) -> int:
     return round((frames / FPS) * AUDIO_LATENT_FPS)
+
+
+def h3_frames_within(source_frames: int, source_fps: float) -> int:
+    """Whole 24 FPS frames whose span ends no later than the source's real end."""
+    return int(math.floor(int(source_frames) * FPS / float(source_fps) + 1e-6))
 
 
 # The H3 audio VAE right-pads to its hop, so it emits ceil(samples / hop) ticks.

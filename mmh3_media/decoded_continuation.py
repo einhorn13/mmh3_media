@@ -14,7 +14,7 @@ from .continuation import (
     is_exact_h3_av_handover_boundary,
 )
 from .errors import MMH3ResourceError
-from .h3 import make_nested_tensor, validate_h3_av_latent
+from .h3 import h3_frames_within, make_nested_tensor, validate_h3_av_latent
 from .h3_references import _resample_frames
 
 
@@ -35,6 +35,8 @@ class DecodedContinuationPlan:
     missing_audio_policy: str
     used_silence: bool
     round_trip_warning: str
+    # 24 FPS frames removed because they would end past the real source end.
+    trimmed_frames: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -44,6 +46,8 @@ class DecodedContinuationPlan:
             "source_frames": self.source_frames,
             "normalized_fps": FPS,
             "normalized_frames": self.normalized_frames,
+            "trimmed_frames": self.trimmed_frames,
+            "dropped_source_seconds": round(self.source_frames / self.source_fps - self.normalized_frames / FPS, 6),
             "prefix_frames": self.prefix_frames,
             "width": self.width,
             "height": self.height,
@@ -63,9 +67,10 @@ class DecodedContinuationPlan:
 
     def summary(self) -> str:
         audio = "silence" if self.used_silence else "source audio"
+        trimmed = f" · {self.trimmed_frames}f past source end trimmed" if self.trimmed_frames else ""
         return (
             f"READY · F03 decoded continuation · {self.prefix_frames}f prefix · "
-            f"{self.width}x{self.height} · {audio} · VAE round trip"
+            f"{self.width}x{self.height} · {audio}{trimmed} · VAE round trip"
         )
 
 
@@ -152,7 +157,9 @@ def prepare_decoded_prefix(
         source_fps = float(frame_rate)
     except (TypeError, ValueError) as exc:
         raise MMH3ResourceError(f"Decoded video has invalid frame rate {frame_rate!r}") from exc
-    normalized = _resample_frames(frames, source_fps, float(FPS))
+    resampled = _resample_frames(frames, source_fps, float(FPS))
+    # The synchronized tail must end at the real source end, not one rounded 24 FPS frame past it.
+    normalized = resampled[: h3_frames_within(int(frames.shape[0]), source_fps)]
     if normalized.shape[0] < prefix_frames:
         raise MMH3ResourceError(
             f"Decoded video has only {normalized.shape[0]} frames at {FPS} FPS; {prefix_frames} required"
@@ -212,6 +219,7 @@ def prepare_decoded_prefix(
         missing_audio_policy=missing_audio_policy,
         used_silence=used_silence,
         round_trip_warning=warning,
+        trimmed_frames=int(resampled.shape[0]) - int(normalized.shape[0]),
     )
     return PreparedDecodedPrefix(prefix, waveform, plan)
 
