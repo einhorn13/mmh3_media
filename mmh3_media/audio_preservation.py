@@ -197,7 +197,7 @@ def prepare_audio_packet(packet, frames, **options):
 
 def protect_audio_target(latent, audio, audio_vae):
     """Use a separate 32 kHz/stereo model copy; never mutate delivery PCM."""
-    from .h3 import validate_h3_av_latent, nested_parts, make_nested_tensor
+    from .h3 import H3_AUDIO_VAE_HOP, validate_h3_av_latent, nested_parts, make_nested_tensor
     from .audio_vae import preserve_h3_audio_onset
     info = validate_h3_av_latent(latent, strict_audio_length=True)
     video, target = nested_parts(latent["samples"])
@@ -208,7 +208,7 @@ def protect_audio_target(latent, audio, audio_vae):
         wave = resample(wave, rate, 32000)
     if wave.shape[1] == 1:
         wave = wave.repeat(1, 2, 1)
-    samples = target.shape[-1] * 800
+    samples = target.shape[-1] * H3_AUDIO_VAE_HOP
     wave = F.pad(wave[..., :samples], (0, max(0, samples - wave.shape[-1])))
     encoded = preserve_h3_audio_onset(audio_vae).encode(wave.movedim(1, -1))
     if not isinstance(encoded, torch.Tensor) or tuple(encoded.shape) != info.audio_shape or not torch.isfinite(encoded).all():

@@ -12,7 +12,7 @@ from .core import MMH3Media
 from .errors import MMH3ResourceError
 from .decoded_continuation import _default_audio_resampler, _normalize_canvas, _resample_frames, _stereo_waveform
 from .h3_contract import h3_latent_contract_from_resource
-from .h3 import H3LatentInfo, concat_h3_av_latent, split_h3_av_latent, validate_h3_av_latent
+from .h3 import H3LatentInfo, concat_h3_av_latent, fit_h3_audio_encode_input, split_h3_av_latent, validate_h3_av_latent
 from .lora_provenance import normalize_generation_loras
 from .spatial_tiles import SpatialTilePlan, SpatialTileRunResult, validate_masked_spatial_tile_run_report, validate_spatial_tile_plan_report, validate_spatial_tile_run_report
 from .tile_backend import TileBackendFinalizeResult, validate_external_tile_finalize_report
@@ -332,7 +332,7 @@ def prepare_decoded_packet_latent_upscale(
         raise MMH3ResourceError(f"F07 decoded upscale requires a 32 kHz audio VAE; got {audio_vae_rate}")
     video_latent = {"samples": video_vae.encode(normalized_frames)}
     from .audio_vae import preserve_h3_audio_onset
-    audio_latent = {"samples": preserve_h3_audio_onset(audio_vae).encode(waveform.movedim(1, -1))}
+    audio_latent = {"samples": preserve_h3_audio_onset(audio_vae).encode(fit_h3_audio_encode_input(waveform, h3_frames).movedim(1, -1))}
     joint = concat_h3_av_latent(video_latent, audio_latent)
     info = validate_h3_av_latent(joint, strict_audio_length=True)
     plan = plan_latent_upscale_geometry(

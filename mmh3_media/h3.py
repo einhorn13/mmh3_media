@@ -85,6 +85,22 @@ def h3_expected_audio_t(frames: int) -> int:
     return round((frames / FPS) * AUDIO_LATENT_FPS)
 
 
+# The H3 audio VAE right-pads to its hop, so it emits ceil(samples / hop) ticks.
+H3_AUDIO_VAE_HOP = AUDIO_SAMPLE_RATE // AUDIO_LATENT_FPS
+
+
+def h3_audio_encode_samples(frames: int) -> int:
+    """PCM length at 32 kHz that the audio VAE encodes to exactly h3_expected_audio_t(frames) ticks."""
+    return h3_expected_audio_t(frames) * H3_AUDIO_VAE_HOP
+
+
+def fit_h3_audio_encode_input(waveform: torch.Tensor, frames: int) -> torch.Tensor:
+    """Crop or zero-pad a 32 kHz [..., samples] VAE input; delivery PCM is untouched."""
+    samples = h3_audio_encode_samples(frames)
+    waveform = waveform[..., :samples]
+    return torch.nn.functional.pad(waveform, (0, samples - int(waveform.shape[-1])))
+
+
 def validate_h3_av_latent(latent: dict, *, strict_audio_length: bool = True) -> H3LatentInfo:
     if not isinstance(latent, dict) or "samples" not in latent:
         raise MMH3ResourceError("H3 AV latent must be a LATENT dict containing 'samples'")
