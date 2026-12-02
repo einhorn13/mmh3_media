@@ -31,9 +31,9 @@ To choose the duration or resolution, insert **H3 Video Settings** between **MMH
 | --- | --- |
 | Transfer a performance to another character | Open [Single-shot motion transfer](example_workflows/mmh3_motion_transfer.json). Load a source video and a character image. Describe both panels and the movement in **H3 Motion Transfer**. Set **width** and **height** for the output and **guide_width** for the source panel. A narrower guide uses less canvas space and retains the source proportions. The workflow saves only the generated right panel with the source soundtrack and frame rate. |
 | Continue a shot with the same subject | Open [Continue with references](example_workflows/mmh3_continue_references.json). Select the saved `.mmh3` in **Source**, choose an identity image and describe the next shot. Set **Review** to **Accept** when you want to continue from that take. |
-| Change the picture or sound | Connect **MMH3 Load** to **H3 Edit**, connect **H3 Engine**, then send the result to **MMH3 Save Result**. Choose whether to regenerate the picture or the sound. |
+| Change the picture or sound | Open [Edit](example_workflows/mmh3_edit.json) and select a saved clip. The default regenerates the picture and keeps the sound. |
 | Repair a few frames | In **Project Manager**, pin two takes and open the frame comparison. Choose **Repair this interval**, select the take and mark the first and last frames. Generate the repair, then review the new draft. |
-| Upscale a clip | Open [Latent upscale](example_workflows/mmh3_f07_latent_upscale.json) and select a saved clip. The native upscaler needs H3 latent upscale weights in `models/latent_upscale_models/`. |
+| Upscale a clip | Open [Upscale](example_workflows/mmh3_upscale.json) and select a saved clip. It needs H3 latent upscale weights in `models/latent_upscale_models/`. |
 | Join clips | Open [Stitch](example_workflows/mmh3_f05_stitch.json) to join clips with a cut or crossfade. |
 
 The [example workflows](example_workflows) also include pose guidance, inpainting and long videos. For batch jobs, use the [API templates](example_workflows/automation) with `python automation_runner.py --help`.

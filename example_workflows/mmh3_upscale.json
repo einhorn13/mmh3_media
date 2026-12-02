@@ -1,0 +1,606 @@
+{
+  "groups": [
+    {
+      "id": 1,
+      "title": "01 · SOURCE & ENGINE",
+      "bounding": [
+        35,
+        40,
+        440,
+        940
+      ],
+      "color": "#34546a",
+      "font_size": 22,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "02 · UPSCALE",
+      "bounding": [
+        505,
+        40,
+        450,
+        940
+      ],
+      "color": "#4b6067",
+      "font_size": 22,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "03 · SAVE",
+      "bounding": [
+        965,
+        40,
+        450,
+        640
+      ],
+      "color": "#665d50",
+      "font_size": 22,
+      "flags": {}
+    }
+  ],
+  "nodes": [
+    {
+      "title": "1 · Saved clip (.mmh3)",
+      "pos": [
+        60,
+        90
+      ],
+      "size": [
+        380,
+        490
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3Load"
+      },
+      "order": 0,
+      "id": 1,
+      "type": "MMH3Load",
+      "inputs": [
+        {
+          "name": "file",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "file"
+          }
+        },
+        {
+          "name": "verify",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "verify"
+          }
+        },
+        {
+          "name": "path_override",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "path_override"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "widgets_values": [
+        "(none)",
+        "on_access",
+        ""
+      ]
+    },
+    {
+      "title": "2 · Models and quality",
+      "pos": [
+        60,
+        640
+      ],
+      "size": [
+        390,
+        320
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3H3Engine"
+      },
+      "order": 1,
+      "id": 2,
+      "type": "MMH3H3Engine",
+      "inputs": [
+        {
+          "name": "checkpoint",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "checkpoint"
+          }
+        },
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        },
+        {
+          "name": "video_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "video_vae_name"
+          }
+        },
+        {
+          "name": "audio_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio_vae_name"
+          }
+        },
+        {
+          "name": "profile",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "profile"
+          }
+        },
+        {
+          "name": "mode",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "mode"
+          }
+        },
+        {
+          "name": "lora_entries_json",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "lora_entries_json"
+          }
+        },
+        {
+          "name": "lora_catalog",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "lora_catalog"
+          }
+        },
+        {
+          "name": "speed",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "speed"
+          }
+        },
+        {
+          "name": "decoder_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "decoder_vae_name"
+          }
+        },
+        {
+          "name": "vae_compute_dtype",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_compute_dtype"
+          }
+        },
+        {
+          "name": "context_windows",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "context_windows"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "engine",
+          "type": "STRING",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "widgets_values": [
+        "Auto",
+        "Auto",
+        "Auto",
+        "Auto",
+        "Auto",
+        "auto",
+        "[]",
+        "None",
+        "Off",
+        "Same as encoder",
+        "default",
+        "Off"
+      ]
+    },
+    {
+      "title": "3 · Upscale",
+      "pos": [
+        530,
+        90
+      ],
+      "size": [
+        400,
+        470
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3H3Refine"
+      },
+      "order": 2,
+      "id": 3,
+      "type": "MMH3H3Refine",
+      "inputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "link": 1
+        },
+        {
+          "name": "method",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "method"
+          }
+        },
+        {
+          "name": "scale",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "scale"
+          }
+        },
+        {
+          "name": "checkpoint",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "checkpoint"
+          }
+        },
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        },
+        {
+          "name": "video_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "video_vae_name"
+          }
+        },
+        {
+          "name": "audio_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio_vae_name"
+          }
+        },
+        {
+          "name": "denoise",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "denoise"
+          }
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "steps"
+          }
+        },
+        {
+          "name": "audio_policy",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio_policy"
+          }
+        },
+        {
+          "name": "tile_width",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "tile_width"
+          }
+        },
+        {
+          "name": "tile_height",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "tile_height"
+          }
+        },
+        {
+          "name": "overlap",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "overlap"
+          }
+        },
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": null
+        },
+        {
+          "name": "preserve_audio",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "preserve_audio"
+          }
+        },
+        {
+          "name": "audio_fit",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio_fit"
+          }
+        },
+        {
+          "name": "audio_source",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "audio_source"
+          }
+        },
+        {
+          "name": "engine",
+          "type": "STRING",
+          "link": 2
+        },
+        {
+          "name": "tone_match",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "tone_match"
+          }
+        },
+        {
+          "name": "processing_plan",
+          "type": "STRING",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": [
+            3
+          ]
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": [
+            4
+          ]
+        }
+      ],
+      "widgets_values": [
+        "full_frame",
+        1.5,
+        "Auto",
+        "Auto",
+        "Auto",
+        "Auto",
+        0.25,
+        0,
+        "source_pcm",
+        640,
+        384,
+        64,
+        true,
+        "cut",
+        "auto",
+        false
+      ]
+    },
+    {
+      "title": "4 · Save result",
+      "pos": [
+        990,
+        90
+      ],
+      "size": [
+        400,
+        560
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MMH3F01Save"
+      },
+      "order": 3,
+      "id": 4,
+      "type": "MMH3F01Save",
+      "inputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "link": 3
+        },
+        {
+          "name": "filename_prefix",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "filename_prefix"
+          }
+        },
+        {
+          "name": "save_video",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "save_video"
+          }
+        },
+        {
+          "name": "save_archive",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "save_archive"
+          }
+        },
+        {
+          "name": "options",
+          "type": "COMFY_DYNAMICCOMBO_V3",
+          "link": null,
+          "widget": {
+            "name": "options"
+          }
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 4
+        },
+        {
+          "name": "review_project",
+          "type": "STRING",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "packet",
+          "type": "MMH3_MEDIA",
+          "links": []
+        },
+        {
+          "name": "archive_path",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "MMH3/Upscale",
+        true,
+        true,
+        "Auto"
+      ]
+    },
+    {
+      "title": "Read first",
+      "pos": [
+        530,
+        620
+      ],
+      "size": [
+        400,
+        230
+      ],
+      "flags": {},
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MarkdownNote"
+      },
+      "order": 4,
+      "id": 5,
+      "type": "MarkdownNote",
+      "inputs": [
+        {
+          "name": "text",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "text"
+          }
+        }
+      ],
+      "outputs": [],
+      "widgets_values": [
+        "Both methods need H3 latent upscale weights in `models/latent_upscale_models/`.\n\n**full_frame** refines the whole frame at once; **tiles** refines large frames piece by piece with less VRAM. **scale** sets the size, **denoise** sets how much detail is redrawn. The source soundtrack is kept."
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      3,
+      0,
+      "MMH3_MEDIA"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      17,
+      "STRING"
+    ],
+    [
+      3,
+      3,
+      0,
+      4,
+      0,
+      "MMH3_MEDIA"
+    ],
+    [
+      4,
+      3,
+      1,
+      4,
+      5,
+      "VIDEO"
+    ]
+  ],
+  "last_node_id": 5,
+  "last_link_id": 4,
+  "version": 0.4,
+  "definitions": {
+    "subgraphs": []
+  }
+}
