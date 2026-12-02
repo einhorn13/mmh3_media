@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from .errors import MMH3ResourceError
-from .util import deep_copy_json
 
 H3_REFERENCE_CONTRACT_VERSION = 1
 H3_CONTEXT_CONTRACT_VERSION = 1
@@ -82,21 +81,6 @@ def make_control_resource_contract(*, usage: str, control_kind: str | None = Non
             raise MMH3ResourceError(f"Unsupported structural control kind metadata {kind!r}; expected one of {structural}")
         value["control_kind"] = kind
     return value
-
-
-def make_cache_contract(value: Mapping[str, Any]) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        raise MMH3ResourceError("H3 reference cache contract must be an object")
-    if not isinstance(value.get("key"), str) or not value["key"]:
-        raise MMH3ResourceError("H3 reference cache contract has no cache key")
-    source = value.get("source")
-    if (
-        not isinstance(source, Mapping)
-        or not isinstance(source.get("resource_id"), str)
-        or not source["resource_id"]
-    ):
-        raise MMH3ResourceError("H3 reference cache contract has invalid source binding")
-    return deep_copy_json(dict(value))
 
 
 def reference_contract(descriptor: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -194,20 +178,6 @@ def control_usage(descriptor: Mapping[str, Any]) -> str | None:
             f"got {descriptor.get('role')}/{descriptor.get('kind')}"
         )
     return str(usage)
-
-
-def cache_contract(descriptor: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    if descriptor.get("role") != "intermediate":
-        return None
-    value = _h3_extension(descriptor).get("cache")
-    if value is None:
-        return None
-    if descriptor.get("kind") != "latent":
-        raise MMH3ResourceError(f"H3 reference cache {descriptor.get('id')!r} must be intermediate/latent")
-    try:
-        return make_cache_contract(value)
-    except MMH3ResourceError as exc:
-        raise MMH3ResourceError(f"H3 reference cache {descriptor.get('id')!r}: {exc}") from exc
 
 
 def find_context_resource(packet, usage: str) -> dict[str, Any] | None:

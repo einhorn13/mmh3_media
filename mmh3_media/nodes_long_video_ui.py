@@ -142,7 +142,7 @@ class MMH3LongVideoStudio(io.ComfyNode):
                 plan_json = plan_audio_master_timeline(packet, scene_seconds, context_seconds, boundary_mode=boundary_mode)
                 settings_json = MMH3LongVideoAudioSyncSettings.execute(packet, plan_json, "lipsync", "[]", source_mode="image_reference", require_candidate_review=True)[0]
                 ledger = create_execution_ledger(json.loads(plan_json), operation="long_video_lipsync", effective_settings=json.loads(settings_json))
-                ledger["studio"] = {"default_scene_seconds": scene_seconds, "render": render}
+                ledger["studio"] = {"render": render}
                 if shots:
                     ledger, _ = apply_shot_list(ledger, shot_list)
                 studio.store(directory, ledger)

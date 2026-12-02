@@ -1,7 +1,7 @@
 """HTTP routes for browsing MMH3 archives in ComfyUI input/output.
 
-Every handler resolves a safe ``area::path`` selector, then runs archive I/O in a
-worker thread behind a small semaphore so the event loop never blocks on ZIP reads.
+Every handler resolves a safe ``area::path`` selector (or ``(latest)``) and runs
+archive I/O in a worker thread behind a small semaphore so the event loop never blocks on ZIP reads.
 """
 from __future__ import annotations
 
@@ -36,8 +36,10 @@ async def _off_loop(fn, *args):
         return await asyncio.to_thread(fn, *args)
 
 
-def _selected_path(request):
-    return resolve_load_path(str(request.query.get("file") or ""), "")
+async def _on_selected(request, fn, *args):
+    """Run ``fn(path, *args)`` off the loop; resolving ``(latest)`` reads the disk too."""
+    selector = str(request.query.get("file") or "")
+    return await _off_loop(lambda: fn(resolve_load_path(selector, ""), *args))
 
 
 def _required(request, name):
@@ -70,7 +72,7 @@ async def batch_files(_request):
 async def file_info(request):
     """Return a bounded manifest-only card for one safe input/output selector value."""
     try:
-        return web.json_response(await _off_loop(build_archive_card, _selected_path(request)))
+        return web.json_response(await _on_selected(request, build_archive_card))
     except DATA_ERRORS as exc:
         return web.json_response({"error": str(exc)}, status=400)
     except OSError:
@@ -80,9 +82,8 @@ async def file_info(request):
 async def file_preview(request):
     """Serve cached images or CPU source thumbnails off the server's event loop."""
     try:
-        body, media_type, _resource_id = await _off_loop(
-            read_archive_preview, _selected_path(request),
-            request.query.get("representation_id"), request.query.get("resource_id"),
+        body, media_type, _resource_id = await _on_selected(
+            request, read_archive_preview, request.query.get("representation_id"), request.query.get("resource_id"),
         )
         return _binary(body, media_type)
     except DATA_ERRORS as exc:
@@ -95,7 +96,7 @@ async def file_resource_info(request):
     """Return descriptor-first preview info for one archived resource, without payload I/O."""
     try:
         resource_id = _required(request, "resource_id")
-        return web.json_response(await _off_loop(archive_resource_info, _selected_path(request), resource_id))
+        return web.json_response(await _on_selected(request, archive_resource_info, resource_id))
     except DATA_ERRORS as exc:
         return web.json_response({"error": str(exc)}, status=400)
     except OSError:
@@ -106,7 +107,7 @@ async def file_representation(request):
     """Serve one explicitly selected fresh cached representation; never execute the graph."""
     try:
         representation_id = _required(request, "representation_id")
-        body, media_type = await _off_loop(archive_representation, _selected_path(request), representation_id)
+        body, media_type = await _on_selected(request, archive_representation, representation_id)
         return _binary(body, media_type)
     except DATA_ERRORS as exc:
         return web.json_response({"error": str(exc)}, status=404)

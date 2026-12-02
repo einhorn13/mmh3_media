@@ -98,35 +98,39 @@ def state(output_root, project_id):
 def _reflow(ledger, entry, durations):
     """Replan only never-rendered suffixes, preserving accepted ownership and proofs.
 
-    ``durations`` gives the delivered seconds of ``entry`` and the scenes after it;
-    later scenes keep their length, then the default scene length fills the rest.
+    ``durations`` gives the delivered seconds of ``entry`` and the scenes after it.
+    Later scenes with an explicit length (edited or from a shot list) keep it. An
+    audio_aware plan replans the other later scenes onto its stored cues; a fixed
+    plan keeps every later length and fills the rest with the plan's scene length.
     """
-    from .automation import _build_h3_audio_try_chunk
+    from .automation import plan_h3_audio_timeline_chunks
     from .automation_execution import create_execution_ledger, _canonical_hash, _validate_ledger
     from .automation_lipsync import _job_settings, _settings_with_hash
     index = ledger["jobs"].index(entry)
     suffix = ledger["jobs"][index:]
     if any(e["state"] != "pending" or e["attempts"] or e.get("candidates") for e in suffix):
         raise MMH3ResourceError("Duration changes require a never-rendered pending suffix; prompts/references can create a new take revision")
-    plan = copy.deepcopy(ledger["plan"])
-    start = entry["job"]["write_start_frame"]
-    samples = plan["settings"]["master_audio_samples"]
-    chunks = list(plan["chunks"][:index])
-    offset = 0
-    while start < plan["total_frames"]:
-        if offset < len(durations):
-            seconds = durations[offset]
-        elif offset < len(suffix):
-            job = suffix[offset]["job"]
-            seconds = (job["write_end_frame"] - job["write_start_frame"]) / 24
-        else:
-            seconds = ledger["studio"].get("default_scene_seconds", 8.0)
-        chunk = _build_h3_audio_try_chunk(source_id=plan["source_id"], index=len(chunks), total_frames=plan["total_frames"],
-            total_audio_samples=samples, audio_sample_rate=32000, write_start_frame=start, shot_duration_seconds=seconds,
-            context_seconds=plan["settings"].get("context_seconds", 0.5), min_generation_frames=124, max_generation_frames=362)
-        chunks.append(chunk)
-        start, offset = chunk["write_end_frame"], offset + 1
-    plan["chunks"] = chunks
+    old = ledger["plan"]
+    cues = old["settings"].get("audio_cues")
+    scene = old["settings"]["generation_duration_seconds"]
+    explicit = list(durations)
+    for e in suffix[len(explicit):]:
+        owned = (e["job"]["write_end_frame"] - e["job"]["write_start_frame"]) / 24
+        explicit.append(owned if cues is None or "requested_shot_duration_seconds" in e["job"] else None)
+    if cues is None:  # Fixed: the tail after the old scenes gets scenes of the plan's length.
+        explicit += [scene] * (math.ceil(old["total_frames"] / max(1.0, scene * 24 - 1)) + 1)
+    search = old["settings"].get("cue_search_seconds", 1.5)
+    plan = plan_h3_audio_timeline_chunks(
+        source_id=old["source_id"], total_audio_samples=old["settings"]["master_audio_samples"],
+        generation_duration_seconds=scene, context_seconds=old["settings"]["context_seconds"],
+        boundary_mode="fixed" if cues is None else "audio_aware", audio_cues=[{"frame": f, "score": s} for f, s in cues or ()],
+        cue_search_seconds=search, prefix=old["chunks"][:index], scene_seconds=explicit,
+    ).to_dict()
+    chunks = plan["chunks"]
+    last, was = (c[-1]["write_end_frame"] - c[-1]["write_start_frame"] for c in (chunks, old["chunks"]))
+    if cues is not None and "requested_shot_duration_seconds" not in chunks[-1] and last < min(search * 24, was):
+        raise MMH3ResourceError(f"This length leaves a {last / 24:.2f} s final scene; end the edited scenes at least "
+                                f"{search:g} s before the audio ends, or at its end")
     settings = copy.deepcopy(ledger["effective_settings"])
     settings["jobs"] = [_job_settings(settings, j) for j in chunks]
     settings = _settings_with_hash(settings)

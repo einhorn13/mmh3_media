@@ -20,6 +20,7 @@ AREAS = ("input", "output")
 NONE_OPTION = "(none)"
 LATEST_OPTION = "(latest)"
 PROJECTS_DIRECTORY = "mmh3_projects"
+LATEST_SCAN_LIMIT = 20
 MMH3_SUFFIXES = frozenset({".mmh3"})
 BATCH_MEDIA_SUFFIXES = frozenset({".mmh3", ".mp4", ".mov", ".mkv", ".webm", ".avi"})
 
@@ -119,34 +120,42 @@ def archive_options() -> list[str]:
 
 
 def latest_archive() -> Path:
-    """The most recently written ``.mmh3`` in the ComfyUI output directory.
+    """The most recently written clip ``.mmh3`` in the ComfyUI output directory.
 
-    Project Manager archives (``output/mmh3_projects``) are skipped: they change on
-    every review action, not when a clip is made. The listing is cached; only the
-    listed archives are stat-ed, and only when ``(latest)`` is resolved.
+    A clip has a primary latent or video in its manifest; source packets (Studio
+    ``scene_sources``, ``source.mmh3``) do not. Project Manager archives
+    (``output/mmh3_projects``) are skipped: they change on every review action, not
+    when a clip is made. The listing is cached; only the listed archives are
+    stat-ed, and at most ``LATEST_SCAN_LIMIT`` newest manifests are read (memoized
+    by mtime), only when ``(latest)`` is resolved.
     """
+    from .archive import load_archive_manifest
+    from .errors import DATA_ERRORS
     root = comfy_roots()["output"]
     root_resolved = root.resolve()
-    newest, newest_mtime = None, -1
+    stamped = []
     for relative in list_relative_files(root, MMH3_SUFFIXES):
         if relative.split("/", 1)[0] == PROJECTS_DIRECTORY:
             continue
-        path = root / relative
         try:
-            mtime = path.stat().st_mtime_ns
+            stamped.append(((root / relative).stat().st_mtime_ns, relative))
         except OSError:
             continue
-        if mtime > newest_mtime:
-            newest, newest_mtime = path, mtime
-    if newest is None:
-        raise MMH3ResourceError("(latest) found no .mmh3 archive in the ComfyUI output folder. Run Quick start "
-                                "first, or choose a file in MMH3 Load.")
-    resolved = newest.resolve()
-    try:
-        resolved.relative_to(root_resolved)
-    except ValueError as e:
-        raise MMH3ResourceError("(latest) archive escapes the ComfyUI output directory") from e
-    return resolved
+    for _, relative in sorted(stamped, reverse=True)[:LATEST_SCAN_LIMIT]:
+        resolved = (root / relative).resolve()
+        if not resolved.is_relative_to(root_resolved):
+            continue  # A link out of the output folder is never (latest).
+        try:
+            primary = load_archive_manifest(resolved).manifest.get("primary") or {}
+        except (*DATA_ERRORS, OSError):
+            continue
+        if "latent" in primary or "video" in primary:
+            return resolved
+    if len(stamped) > LATEST_SCAN_LIMIT:
+        raise MMH3ResourceError(f"(latest) checked the {LATEST_SCAN_LIMIT} newest .mmh3 archives in the ComfyUI output "
+                                "folder: none is a readable clip (with an H3 latent or video). Choose a file in MMH3 Load.")
+    raise MMH3ResourceError("(latest) found no clip .mmh3 (with an H3 latent or video) in the ComfyUI output folder. "
+                            "Run Quick start first, or choose a file in MMH3 Load.")
 
 
 def batch_media_options() -> list[str]:

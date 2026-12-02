@@ -336,6 +336,7 @@ def _build_h3_audio_try_chunk(
     generation window. H3 context and the 17n+5 constraint are absorbed into a
     larger read window automatically.
     """
+    from .h3 import pcm_boundary  # Lazy: the ledger runner imports this module without torch.
     rate = int(audio_sample_rate)
     frame_rate = Fraction(24, 1)
     start = int(write_start_frame)
@@ -377,10 +378,9 @@ def _build_h3_audio_try_chunk(
         max(minimum, required_generation), minimum=minimum, maximum=maximum
     )
     read_end = read_start + generation_frames
-    audio_read_start = _audio_boundary(read_start, frame_rate, rate)
-    audio_read_end = _audio_boundary(read_end, frame_rate, rate)
-    audio_write_start = _audio_boundary(start, frame_rate, rate)
-    audio_write_end = min(int(total_audio_samples), _audio_boundary(write_end, frame_rate, rate))
+    audio_read_start, audio_read_end = pcm_boundary(read_start, rate), pcm_boundary(read_end, rate)
+    audio_write_start = pcm_boundary(start, rate)
+    audio_write_end = min(int(total_audio_samples), pcm_boundary(write_end, rate))
     material = {
         "source_id": str(source_id),
         "index": int(index),
@@ -545,8 +545,15 @@ def plan_h3_audio_timeline_chunks(
     boundary_mode: str = "fixed",
     audio_cues: Sequence[Any] = (),
     cue_search_seconds: float = 1.5,
+    prefix: Sequence[Mapping[str, Any]] = (),
+    scene_seconds: Sequence[float] = (),
 ) -> ChunkPlan:
     """Plan an audio-master H3 timeline with legal generation windows.
+
+    ``prefix`` keeps already planned chunks; planning resumes at their end. The
+    next ``len(scene_seconds)`` shots own exactly those durations (each in its own
+    legal window; ``None`` leaves that shot to the planner); later shots follow the
+    planner again, on cues when audio_aware.
 
     ``audio_aware`` ends a shot early on the best cue (pause/beat frame from
     ``audio_cues.analyze_audio_cues``) within ``cue_search_seconds`` before the
@@ -578,19 +585,29 @@ def plan_h3_audio_timeline_chunks(
         raise MMH3ResourceError("H3 audio timeline context must be shorter than half a generation window")
     if boundary_mode not in H3_AUDIO_BOUNDARY_MODES:
         raise MMH3ResourceError("H3 audio timeline boundary_mode must be fixed or audio_aware")
+    from .h3 import pcm_boundary
     if boundary_mode == "audio_aware":
         from .audio_cues import H3_CUE_GRID_FRAMES, choose_cue_boundary, normalize_cues
     cues = normalize_cues(audio_cues) if boundary_mode == "audio_aware" else ()
     cue_search = _frames(cue_search_seconds, Fraction(frame_rate, 1))
-    cue_boundaries: list[int] = []
 
     # Ceil so video never ends before the master audio. At most one video frame of
     # tail exceeds the exact audio duration; final audio remains the immutable master.
     total_frames = (samples * frame_rate + rate - 1) // rate
-    chunks: list[dict[str, Any]] = []
-    write_start = 0
-    index = 0
+    chunks = [dict(chunk) for chunk in prefix]
+    write_start = int(chunks[-1]["write_end_frame"]) if chunks else 0
+    index = len(chunks)
     while write_start < total_frames:
+        if index - len(prefix) < len(scene_seconds) and scene_seconds[index - len(prefix)] is not None:
+            chunk = _build_h3_audio_try_chunk(
+                source_id=str(source_id), index=index, total_frames=total_frames, total_audio_samples=samples,
+                audio_sample_rate=rate, write_start_frame=write_start,
+                shot_duration_seconds=float(scene_seconds[index - len(prefix)]), context_seconds=float(context_seconds),
+                min_generation_frames=int(min_generation_frames), max_generation_frames=int(max_generation_frames),
+            )
+            chunks.append(chunk)
+            write_start, index = int(chunk["write_end_frame"]), index + 1
+            continue
         if index == 0:
             read_start = 0
             write_capacity = generation_frames - context_frames
@@ -621,7 +638,6 @@ def plan_h3_audio_timeline_chunks(
                     write_end = floor
             if chosen is not None:
                 write_end = chosen
-                cue_boundaries.append(chosen)
         read_end = read_start + generation_frames
         material = {
             "source_id": str(source_id),
@@ -631,10 +647,9 @@ def plan_h3_audio_timeline_chunks(
             "fps": [frame_rate, 1],
             "kind": "h3_audio_timeline",
         }
-        audio_read_start = _audio_boundary(read_start, Fraction(frame_rate, 1), rate)
-        audio_read_end = _audio_boundary(read_end, Fraction(frame_rate, 1), rate)
-        audio_write_start = _audio_boundary(write_start, Fraction(frame_rate, 1), rate)
-        audio_write_end = min(samples, _audio_boundary(write_end, Fraction(frame_rate, 1), rate))
+        audio_read_start, audio_read_end = pcm_boundary(read_start, rate), pcm_boundary(read_end, rate)
+        audio_write_start = pcm_boundary(write_start, rate)
+        audio_write_end = min(samples, pcm_boundary(write_end, rate))
         chunks.append({
             "job_id": _job_id(material),
             "index": index,
@@ -668,10 +683,13 @@ def plan_h3_audio_timeline_chunks(
         "video_tail_seconds": total_frames / frame_rate - samples / rate,
     }
     if boundary_mode == "audio_aware":
+        cue_frames = {frame for frame, _ in cues}
         settings.update({
             "boundary_mode": boundary_mode,
             "cue_search_seconds": float(cue_search_seconds),
             "audio_cue_count": len(cues),
-            "audio_cue_boundaries": cue_boundaries,
+            # Stored so a duration edit can replan later shots onto the same cues.
+            "audio_cues": [[frame, score] for frame, score in cues],
+            "audio_cue_boundaries": [c["write_end_frame"] for c in chunks[:-1] if c["write_end_frame"] in cue_frames],
         })
     return ChunkPlan(str(source_id), int(total_frames), Fraction(frame_rate, 1), rate, tuple(chunks), None, settings)
