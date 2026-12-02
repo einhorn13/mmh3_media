@@ -89,8 +89,10 @@ class MMH3VideoStitch(io.ComfyNode):
         else:
             from .context_ownership import context_stitch_windows
             context_windows = context_stitch_windows(packets, [stream.frame_count for stream in streams], overlap_frames)
+            # The removed context is the incoming side's own pre-roll for the cut-seam audio fade.
             streams = [replace(stream, frame_count=window["end_frame"] - window["start_frame"], start_frame=window["start_frame"],
-                               waveform=stream.waveform[..., window["sample_start"]:window["sample_end"]])
+                               waveform=stream.waveform[..., window["sample_start"]:window["sample_end"]],
+                               preroll=stream.waveform[..., :window["sample_start"]] if window["sample_start"] else None)
                        for stream, window in zip(streams, context_windows)]
         color_mode = {"Auto": "auto", "Off": "off", "Always": "always"}[color_match]
         result = build_streaming_stitch(
@@ -100,7 +102,10 @@ class MMH3VideoStitch(io.ComfyNode):
             color_match_mode=color_mode, color_match_strength=float(color_match_strength),
             color_match_decay_frames=int(color_match_decay_frames))
         video = result.video
+        from .nodes_delivery import node_progress
+        video.on_frame = node_progress()
         report = result.plan.to_dict()
+        report["audio_mix"] = {"mode": audio_mode, "seam_smoothing": result.seam_smoothing}
         report["compatibility"] = compatibility.to_dict()
         report["assembly_mode"] = "streaming_decoded"
         if timeline_windows:

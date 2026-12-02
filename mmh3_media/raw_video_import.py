@@ -19,11 +19,11 @@ from .core import MMH3Media
 from .errors import MMH3Error, MMH3ResourceError
 from .stitch import inspect_stitch_packet
 from .resource_model import descriptor_from_media_metadata
+from .video_color import COLOR_TAGS, PIXEL_FORMAT, configure_video_stream, encoder_frame
 
 
 RAW_IMPORT_CONTRACT = "mmh3_raw_video_import_report_v1"
 RAW_IMPORT_SETTINGS_CONTRACT = "mmh3_raw_video_conform_v1"
-PIXEL_FORMAT = "yuv420p"
 AUDIO_SAMPLE_BYTES = 4  # ComfyUI AUDIO is float32 PCM in this repository.
 AUDIO_PCM_WORKING_SET_MULTIPLIER = 3  # decode chunks + contiguous conform/save transient copies
 
@@ -72,6 +72,7 @@ class ConformSettings:
             "canvas": [self.width, self.height],
             "fps": self.fps,
             "pixel_format": self.pixel_format,
+            "color": dict(COLOR_TAGS),
             "audio_sample_rate": self.audio_sample_rate,
             "audio_channels": self.audio_channels,
             "fps_policy": "preserve_all_decoded_frames_retime",
@@ -237,11 +238,12 @@ def make_file_backed_video(path: str | Path):
 
 
 def _contain_frame(frame: Any, *, width: int, height: int, fit: dict[str, int], av_module: Any):
+    # to_image() decodes with the source's own matrix tag; encoder_frame writes BT.709.
     image = frame.to_image().convert("RGB")
     scaled = image.resize((fit["scaled_width"], fit["scaled_height"]), Image.Resampling.LANCZOS)
     canvas = Image.new("RGB", (width, height), (0, 0, 0))
     canvas.paste(scaled, (fit["pad_left"], fit["pad_top"]))
-    return av_module.VideoFrame.from_image(canvas)
+    return encoder_frame(np.asarray(canvas), width, height, av_module)
 
 
 def _decode_audio_full(
@@ -368,9 +370,9 @@ def import_raw_video(
                 raise MMH3ResourceError("Raw input contains no video stream")
             input_stream = input_container.streams.video[0]
             output_stream = output_container.add_stream("libx264", rate=settings.fps)
-            output_stream.width = settings.width
-            output_stream.height = settings.height
-            output_stream.pix_fmt = settings.pixel_format
+            if settings.pixel_format != PIXEL_FORMAT:
+                raise MMH3ResourceError(f"Raw import encodes {PIXEL_FORMAT} BT.709 only; got {settings.pixel_format}")
+            configure_video_stream(output_stream, settings.width, settings.height)
             for frame in input_container.decode(input_stream):
                 conformed = _contain_frame(frame, width=settings.width, height=settings.height, fit=fit, av_module=av_module)
                 conformed.pts = frame_count

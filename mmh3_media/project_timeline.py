@@ -178,7 +178,7 @@ def export_project(manager, project_id, expected, expected_assembly):
             if size == 0:
                 raise MMH3ResourceError("Video encoder produced an empty file")
             _require_digest(assembly_preview(manager, project_id, expected)["assembly_digest"], expected_assembly, "Assembly inputs")
-            (staged / "export.json").write_text(json.dumps({"preview": preview, "video_sha256": digest}, ensure_ascii=False, indent=2), encoding="utf-8")
+            (staged / "export.json").write_text(json.dumps({"preview": preview, "video_sha256": digest, "audio_mix": result.report["audio_mix"]}, ensure_ascii=False, indent=2), encoding="utf-8")
             os.rename(staged, destination)
         return {"export_id": expected_assembly, "filename": str((destination / "final.mp4").relative_to(manager.roots["output"])),
                 "duration_seconds": preview["duration_seconds"]}

@@ -16,6 +16,7 @@ import torch
 
 from .errors import MMH3ResourceError
 from .h3 import h3_frame_count_from_video_t, is_nested_tensor, nested_parts
+from .video_color import configure_video_stream, rgb_to_yuv420, yuv420_frame, yuv420_to_rgb
 
 STREAM_MODES = ['off', 'auto', 'stream']
 AUTO_STREAM_FRAMES = 72
@@ -75,7 +76,7 @@ def iter_taeh3(model, z, *, device, dtype):
                 raw_index += 1
                 if keep:
                     rgb = torch.nn.functional.pixel_shuffle(xt, model.patch_size).clamp_(0, 1)
-                    yield rgb[0].movedim(0, -1).float().cpu()
+                    yield rgb[0].movedim(0, -1)  # stays on the device; see iter_yuv420
                     del rgb
             else:
                 block = model.decoder[i]
@@ -118,13 +119,13 @@ def iter_trt(model, z, *, device, dtype):
             overlap = pixels[:, :, 23:28].clone()
         chunk = model._finalize_pixels(chunk)
         for t in range(min(chunk.shape[2], expected - emitted)):
-            yield chunk[0, :, t].movedim(0, -1).float().cpu()
+            yield chunk[0, :, t].movedim(0, -1)
             emitted += 1
         del pixels, chunk
     if emitted < expected and overlap is not None:
         tail = model._finalize_pixels(overlap)
         for t in range(min(tail.shape[2], expected - emitted)):
-            yield tail[0, :, t].movedim(0, -1).float().cpu()
+            yield tail[0, :, t].movedim(0, -1)
 
 
 def iter_decoder(vae, z, kind):
@@ -161,6 +162,57 @@ def iter_decoder(vae, z, kind):
             yield image
 
 
+def _stage_yuv420(image, slots, slot):
+    """Quantize like the former CPU path, convert to BT.709 yuv420p on the frame's device."""
+    with torch.inference_mode():
+        image = image.float()  # the former path also checked and quantized after .float()
+        # min/max propagate NaN and expose +-inf: same verdict as isfinite().all(), ~20x cheaper.
+        low, high = torch.aminmax(image)
+        finite = torch.isfinite(low) & torch.isfinite(high)
+        # trunc(clamp(x*255)) == former clamp(x,0,1)*255 -> uint8, kept in float for the matrix.
+        yuv = rgb_to_yuv420(image.mul(255).clamp_(0, 255).trunc_())
+        if yuv.device.type != 'cuda':
+            return yuv, finite, None
+        if len(slots) <= slot:
+            slots.append((torch.empty(yuv.shape, dtype=torch.uint8, pin_memory=True),
+                          torch.empty((), dtype=torch.bool, pin_memory=True)))
+        host, host_finite = slots[slot]
+        host.copy_(yuv, non_blocking=True)
+        host_finite.copy_(finite, non_blocking=True)
+        event = torch.cuda.Event()
+        event.record(torch.cuda.current_stream(yuv.device))  # staging runs outside cuda_device_context
+        return host, host_finite, event
+
+
+def iter_yuv420(images, *, width, height, frames):
+    """Yield host uint8 yuv420p ``[H*3/2,W]`` arrays: 1.5 B/px leave the device instead of 12.
+
+    CUDA frames go through two pinned buffers with one frame of look-ahead: frame i+1 is
+    queued on the GPU before the CPU waits for frame i, so decode overlaps encode. A
+    yielded array is valid until the next one is requested.
+    """
+    slots, pending, count = [], None, 0
+    for image in images:
+        if count >= frames or tuple(image.shape) != (height, width, 3):
+            raise MMH3ResourceError('Streaming decoder returned unexpected frame count or dimensions')
+        staged = _stage_yuv420(image, slots, count % 2)
+        del image
+        count += 1
+        if pending is not None:
+            yield _finish_yuv420(*pending)
+        pending = staged
+    if pending is not None:
+        yield _finish_yuv420(*pending)
+
+
+def _finish_yuv420(yuv, finite, event):
+    if event is not None:
+        event.synchronize()
+    if not bool(finite):
+        raise MMH3ResourceError('Streaming decoder returned non-finite pixels')
+    return yuv.cpu().numpy()
+
+
 class StreamingDecodedVideo:
     """VIDEO that decodes into the encoder, never into a full IMAGE batch."""
     _mmh3_skip_components_metadata = True
@@ -170,6 +222,7 @@ class StreamingDecodedVideo:
         self.audio = audio
         self.mmh3_decode = dict(report)
         self._temporary = None
+        self.on_frame = None
         self.last_save_stats = {}
         if audio is not None:
             waveform = audio['waveform']
@@ -198,7 +251,9 @@ class StreamingDecodedVideo:
         return str(Path(self._temporary.name) / 'video.mp4')
 
     def save_to(self, path, format='auto', codec='auto', metadata=None,
-                bit_depth=None, crf=None, color_space=None):
+                bit_depth=None, crf=None, color_space=None, on_frame=None):
+        """Encode BT.709 yuv420p while decoding. ``on_frame(done, total, preview)`` (or the
+        ``on_frame`` attribute) runs after every encoded frame; ``preview()`` returns RGB24."""
         import av
         if bit_depth not in (None, 8, 'auto') or color_space not in (None, 'sRGB'):
             raise MMH3ResourceError('Streaming H3 delivery supports 8-bit sRGB')
@@ -215,6 +270,7 @@ class StreamingDecodedVideo:
         # Match CreateVideo's untrimmed PCM contract, including its quantized tail.
         audio_len = self.audio['waveform'].shape[-1] if self.audio is not None else 0
         iterator = iter_decoder(self.vae, self.z, self.kind)
+        frames = None
         try:
             options = {}
             if container == 'mp4':
@@ -223,8 +279,7 @@ class StreamingDecodedVideo:
                 for key, value in (metadata or {}).items():
                     output.metadata[key] = value if isinstance(value, str) else json.dumps(value)
                 video = output.add_stream(encoder, rate=Fraction(24))
-                video.width, video.height = self.get_dimensions()
-                video.pix_fmt = 'yuv420p'
+                configure_video_stream(video, *self.get_dimensions())
                 if crf is not None:
                     video.options = {'crf': str(crf)}
                 audio = output.add_stream('libopus' if container == 'webm' else 'aac', rate=32000, layout='stereo') if audio_len else None
@@ -239,18 +294,18 @@ class StreamingDecodedVideo:
                         for packet in audio.encode(frame): output.mux(packet)
                         audio_pos = end
 
-                for image in iterator:
-                    if count >= self.frames or tuple(image.shape) != (video.height, video.width, 3):
-                        raise MMH3ResourceError('Streaming decoder returned unexpected frame count or dimensions')
-                    if not torch.isfinite(image).all():
-                        raise MMH3ResourceError('Streaming decoder returned non-finite pixels')
-                    rgb = image.clamp(0, 1).mul(255).to(torch.uint8).numpy()
-                    frame = av.VideoFrame.from_ndarray(rgb, format='rgb24')
+                progress = self.on_frame if on_frame is None else on_frame
+                width, height = self.get_dimensions()
+                frames = iter_yuv420(iterator, width=width, height=height, frames=self.frames)
+                for yuv in frames:
+                    frame = yuv420_frame(yuv, av)
                     frame.pts, frame.time_base = count, Fraction(1, 24)
                     for packet in video.encode(frame): output.mux(packet)
                     count += 1
                     write_audio(count * 32000 // 24)
-                    del image, rgb, frame
+                    if progress is not None:
+                        progress(count, self.frames, lambda yuv=yuv: yuv420_to_rgb(yuv))
+                    del yuv, frame
                 if count != self.frames:
                     raise MMH3ResourceError(f'Streaming decoded {count} frames; expected {self.frames}')
                 for packet in video.encode(None): output.mux(packet)
@@ -258,6 +313,9 @@ class StreamingDecodedVideo:
                 if audio is not None:
                     for packet in audio.encode(None): output.mux(packet)
         finally:
+            if frames is not None:
+                frames.close()
             iterator.close()
         self.last_save_stats = {'encoded_frames': count, 'audio_samples': audio_pos,
-                                'max_temporal_latents': 7 if self.kind == 'trt' else 1}
+                                'max_temporal_latents': 7 if self.kind == 'trt' else 1,
+                                'pixel_format': 'yuv420p', 'color': 'bt709_tv'}

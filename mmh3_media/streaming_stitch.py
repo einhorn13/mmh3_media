@@ -5,7 +5,7 @@ import json
 import math
 import os
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from itertools import chain
 from pathlib import Path
@@ -15,10 +15,12 @@ import numpy as np
 import torch
 
 from .archive import get_resource_payload
+from .audio_finish import SEAM_CROSSFADE_MS, seam_samples, smooth_pcm_seam
 from .constants import AUDIO_SAMPLE_RATE, FPS
 from .core import MMH3Media
 from .errors import MMH3ResourceError
 from .stitch import StitchPlan, _normalize_audio_length, pcm_boundary
+from .video_color import configure_video_stream, encoder_frame, frame_to_rgb, is_bt709_yuv420
 from .pcm_storage import allocate_pcm, copy_pcm, pcm_blocks, PCM_BLOCK_SAMPLES
 
 
@@ -31,6 +33,9 @@ class StreamingSegment:
     video_resource_id: str
     audio_resource_id: str
     start_frame: int = 0
+    # PCM before the owned start (continuation/bridge context); a cut seam fades into it.
+    preroll: torch.Tensor | None = None
+    protected_audio: bool = False
 
 
 @dataclass(frozen=True)
@@ -38,6 +43,24 @@ class StreamingStitchResult:
     video: "StreamingStitchedVideo"
     audio: dict[str, Any]
     plan: StitchPlan
+    seam_smoothing: dict[str, Any] = field(default_factory=dict)
+
+
+def resolve_seam_crossfade_ms(value: Any = None) -> float:
+    """Cut-seam audio crossfade: explicit value, then MMH3_SEAM_CROSSFADE_MS (as in F18 assembly); 0 disables."""
+    raw = os.environ.get("MMH3_SEAM_CROSSFADE_MS", SEAM_CROSSFADE_MS) if value is None else value
+    try:
+        ms = float(raw)
+    except (TypeError, ValueError):
+        ms = math.nan
+    if not 0.0 <= ms <= 100.0:
+        raise MMH3ResourceError(f"seam_crossfade_ms must be between 0 and 100; got {raw!r}")
+    return ms
+
+
+def _protected_audio(packet: MMH3Media, descriptor: dict[str, Any] | None) -> bool:
+    saved = packet.manifest.get("extensions", {}).get("minimax_h3", {}).get("audio_preservation") or {}
+    return bool(saved.get("enabled")) and descriptor is not None and descriptor.get("id") == saved.get("output_resource_id")
 
 
 def _half_cosine(length: int) -> np.ndarray:
@@ -143,13 +166,35 @@ def _color_transform(
     }
 
 
+def _color_lut(gain: np.ndarray, bias: np.ndarray, alpha: float) -> np.ndarray:
+    # The per-pixel float32 formula depends only on (value, channel): evaluating it once
+    # for all 256 codes gives a [256,3] table that is bit-identical to the full-frame math.
+    data = np.arange(256, dtype=np.float32)[:, None]
+    corrected = data * gain.reshape(1, 3) + bias.reshape(1, 3)
+    mixed = data * (1.0 - alpha) + corrected * alpha
+    return np.ascontiguousarray(np.rint(mixed).clip(0, 255).astype(np.uint8).T)
+
+
 def _apply_color_transform(frame: np.ndarray, gain: np.ndarray, bias: np.ndarray, alpha: float) -> np.ndarray:
     if alpha <= 0.0:
         return frame
-    data = frame.astype(np.float32)
-    corrected = data * gain.reshape(1, 1, 3) + bias.reshape(1, 1, 3)
-    mixed = data * (1.0 - alpha) + corrected * alpha
-    return np.rint(mixed).clip(0, 255).astype(np.uint8)
+    if frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[-1] != 3:
+        raise MMH3ResourceError(f"Color match requires uint8 RGB24 frames; got {frame.dtype} {frame.shape}")
+    lut = _color_lut(gain, bias, alpha)
+    out = np.empty_like(frame)
+    for channel in range(3):
+        np.take(lut[channel], frame[..., channel], out=out[..., channel])
+    return out
+
+
+def _blend(left: np.ndarray, right: np.ndarray, weight: np.float32) -> np.ndarray:
+    """``rint(left*(1-w) + right*w)`` in float32, bit-identical to NumPy, on torch threads."""
+    if left.shape != right.shape:
+        raise MMH3ResourceError(f"Streaming seam canvas mismatch: {left.shape} vs {right.shape}")
+    weight = np.float32(weight)
+    mixed = torch.from_numpy(left).to(torch.float32).mul_(float(np.float32(1.0) - weight))
+    mixed.add_(torch.from_numpy(right).to(torch.float32).mul_(float(weight)))
+    return mixed.round_().clamp_(0, 255).to(torch.uint8).numpy()
 
 
 def _auto_seam_decision(left: Sequence[np.ndarray], right: Sequence[np.ndarray]) -> dict[str, Any]:
@@ -220,7 +265,10 @@ def iter_stitched_rgb_frames(
     color_match_decay_frames: int = 24,
     seam_strategy: str = "manual",
     stats: dict[str, Any] | None = None,
-) -> Iterator[np.ndarray]:
+) -> Iterator[Any]:
+    """Stitch RGB24 frames. Items that are not ndarrays (decoded av.VideoFrame) are
+    converted with ``frame_to_rgb`` only where a seam, probe or color match needs pixels;
+    every other item is yielded unchanged so the encoder can take it without RGB."""
     if len(frame_iterators) != len(frame_counts) or len(frame_iterators) < 2:
         raise MMH3ResourceError("Streaming stitch requires matching iterators/counts for at least two segments")
     stats = stats if stats is not None else {}
@@ -280,8 +328,9 @@ def iter_stitched_rgb_frames(
             stats.get("max_buffered_frames", 0), len(previous_tail) + len(head)
         )
         ramp = _half_cosine(overlap_frames)
-        left_probe = list(previous_tail)
-        right_probe = list(head)
+        left_items = list(previous_tail)
+        left_probe = [frame_to_rgb(frame) for frame in left_items]
+        right_probe = [frame_to_rgb(frame) for frame in head]
         decision = {
             "method": "crossfade",
             "split": max(1, overlap_frames // 2),
@@ -337,15 +386,18 @@ def iter_stitched_rgb_frames(
             corrected_index += 1
             return alpha
 
+        head_alphas = [correction_alpha() for _ in right_probe]
         corrected_head = [
-            _apply_color_transform(frame, gain, bias, correction_alpha()) for frame in right_probe
+            _apply_color_transform(frame, gain, bias, alpha) for frame, alpha in zip(right_probe, head_alphas)
         ]
 
-        def corrected_right_body() -> Iterator[np.ndarray]:
+        def corrected_right_body() -> Iterator[Any]:
             for frame in iterator:
-                yield _apply_color_transform(frame, gain, bias, correction_alpha())
+                alpha = correction_alpha()
+                # alpha 0 is the identity: keep the source item (no RGB round trip).
+                yield frame if alpha <= 0.0 else _apply_color_transform(frame_to_rgb(frame), gain, bias, alpha)
 
-        def seam_frames() -> Iterator[np.ndarray]:
+        def seam_frames() -> Iterator[Any]:
             if decision["method"] == "ownership_cut":
                 split = int(decision["split"])
                 for offset, (left, right) in enumerate(zip(left_probe, corrected_head)):
@@ -353,22 +405,13 @@ def iter_stitched_rgb_frames(
                         raise MMH3ResourceError(
                             f"Streaming seam canvas mismatch: {left.shape} vs {right.shape}"
                         )
-                    yield left if offset < split else right
-                previous_tail.clear()
+                    if offset < split:
+                        yield left_items[offset]
+                    else:
+                        yield head[offset] if head_alphas[offset] <= 0.0 else right
                 return
-            offset = 0
-            while previous_tail:
-                left = previous_tail.popleft()
-                right = corrected_head[offset]
-                if left.shape != right.shape:
-                    raise MMH3ResourceError(
-                        f"Streaming seam canvas mismatch: {left.shape} vs {right.shape}"
-                    )
-                yield np.rint(
-                    left.astype(np.float32) * (1.0 - ramp[offset])
-                    + right.astype(np.float32) * ramp[offset]
-                ).clip(0, 255).astype(np.uint8)
-                offset += 1
+            for offset, (left, right) in enumerate(zip(left_probe, corrected_head)):
+                yield _blend(left, right, ramp[offset])
 
         # Retain the tail of the assembled output, not merely the unblended body of
         # the current source. This also covers neighboring overlaps that intersect
@@ -412,6 +455,7 @@ def materialize_streaming_segment(packet: MMH3Media, fact: dict[str, Any]) -> St
         packet.manifest["id"],
         video_descriptor["id"],
         audio_descriptor["id"],
+        protected_audio=_protected_audio(packet, audio_descriptor),
     )
 
 
@@ -421,7 +465,10 @@ def _streaming_audio_plan(
     video_mode: str,
     audio_mode: str,
     overlap_frames: int,
+    seam_max: int = 0,
+    seams: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], StitchPlan]:
+    seams = seams if seams is not None else []
     if (video_mode, audio_mode) not in {("cut", "cut"), ("crossfade", "half_cosine")}:
         raise MMH3ResourceError("Streaming F05 requires synchronized cut+cut or crossfade+half_cosine")
     if video_mode == "cut" and overlap_frames != 0:
@@ -471,6 +518,16 @@ def _streaming_audio_plan(
         )
         if video_mode == "cut":
             copy_pcm(output_audio, sample_start, normalized)
+            if seam_max:
+                previous = segments[index - 1]
+                if segment.protected_audio or previous.protected_audio:
+                    seams.append({"boundary": sample_start, "mode": "skipped", "reason": "protected"})
+                elif segment.preroll is None or segment.preroll.shape[-2] != output_audio.shape[-2]:
+                    seams.append({"boundary": sample_start, "mode": "skipped", "reason": "no_preroll"})
+                else:
+                    # Only the outgoing side's last milliseconds change; the boundary stays exact.
+                    seams.append(smooth_pcm_seam(output_audio, sample_start, segment.preroll, max_samples=seam_max,
+                                                 floor=segment_map[-1]["output_sample_start"]))
         else:
             overlap_samples = pcm_boundary(total_frames) - sample_start
             for position, block in pcm_blocks(normalized, end=overlap_samples):
@@ -522,14 +579,20 @@ def build_streaming_stitch(
     color_match_mode: str = "off",
     color_match_strength: float = 1.0,
     color_match_decay_frames: int = 24,
+    seam_crossfade_ms: float | None = None,
 ) -> StreamingStitchResult:
     if len(segments) < 2:
         raise MMH3ResourceError("Streaming F05 requires at least two segments")
+    seam_ms = resolve_seam_crossfade_ms(seam_crossfade_ms)
+    seam_max = seam_samples(AUDIO_SAMPLE_RATE, seam_ms)
+    seams: list[dict[str, Any]] = []
     audio, plan = _streaming_audio_plan(
         segments,
         video_mode=video_mode,
         audio_mode=audio_mode,
         overlap_frames=int(overlap_frames),
+        seam_max=seam_max,
+        seams=seams,
     )
     plan = StitchPlan(
         plan.video_mode, plan.audio_mode, plan.overlap_frames, plan.output_frames,
@@ -545,7 +608,10 @@ def build_streaming_stitch(
         plan,
         source_starts=tuple(segment.start_frame for segment in segments),
     )
-    return StreamingStitchResult(video, audio, plan)
+    # Crossfade seams already blend PCM over the overlap; only cut seams are smoothed.
+    smoothing = {"crossfade_ms": seam_ms, "max_samples": seam_max, "seams": seams,
+                 "applied": sum(seam.get("mode") == "crossfade" for seam in seams)}
+    return StreamingStitchResult(video, audio, plan, smoothing)
 
 
 class StreamingStitchedVideo:
@@ -566,6 +632,7 @@ class StreamingStitchedVideo:
         self.audio = audio
         self.plan = plan
         self.source_starts = source_starts or tuple(0 for _ in sources)
+        self.on_frame = None
         self.last_save_stats: dict[str, int] = {}
 
     def get_dimensions(self) -> tuple[int, int]:
@@ -587,7 +654,8 @@ class StreamingStitchedVideo:
         return "sRGB"
 
     @staticmethod
-    def _source_frames(source: Any) -> Iterator[np.ndarray]:
+    def _source_frames(source: Any) -> Iterator[Any]:
+        """Decoded frames: tagged BT.709 yuv420p stays an av.VideoFrame, anything else is RGB24."""
         try:
             import av
         except ImportError as exc:  # pragma: no cover - supplied by ComfyUI
@@ -601,15 +669,17 @@ class StreamingStitchedVideo:
             if not container.streams.video:
                 raise MMH3ResourceError("Streaming source contains no video stream")
             stream = container.streams.video[0]
+            stream.thread_type = "AUTO"
             for frame in container.decode(stream):
-                yield frame.to_ndarray(format="rgb24")
+                yield frame if is_bt709_yuv420(frame) else frame.to_ndarray(format="rgb24")
 
-    def _iter_frames(self, stats: dict[str, int]) -> Iterator[np.ndarray]:
+    def _iter_frames(self, stats: dict[str, int]) -> Iterator[Any]:
         from itertools import islice
         def frames(index):
             stream = self._source_frames(self.sources[index])
             start = self.source_starts[index]
-            return islice(stream, start, start + self.frame_counts[index]) if start else stream
+            # Always bounded: an owned window can end before the source does (start 0 included).
+            return islice(stream, start, start + self.frame_counts[index])
         if len(self.sources) == 1:
             count = 0
             for frame in frames(0):
@@ -633,7 +703,7 @@ class StreamingStitchedVideo:
         )
 
     def get_components(self):
-        frames = list(self._iter_frames({}))
+        frames = [frame_to_rgb(frame) for frame in self._iter_frames({})]
         images = torch.from_numpy(np.stack(frames)).to(dtype=torch.float32).div_(255.0)
         from comfy_api.latest import Types  # type: ignore
 
@@ -660,7 +730,10 @@ class StreamingStitchedVideo:
         bit_depth=None,
         crf=None,
         color_space=None,
+        on_frame=None,
     ):
+        """Encode BT.709 yuv420p; ``on_frame(done, total, preview)`` (or the ``on_frame``
+        attribute) runs after every encoded frame and ``preview()`` returns RGB24."""
         try:
             import av
         except ImportError as exc:  # pragma: no cover - supplied by ComfyUI
@@ -684,15 +757,16 @@ class StreamingStitchedVideo:
         width, height = self.dimensions
         if width % 2 or height % 2:
             raise MMH3ResourceError(f"Streaming H.264 output requires even dimensions; got {width}x{height}")
-        stats: dict[str, Any] = {"max_buffered_frames": 0, "encoded_frames": 0, "max_buffered_audio_samples": 0}
+        progress = self.on_frame if on_frame is None else on_frame
+        total = self.plan.output_frames
+        stats: dict[str, Any] = {"max_buffered_frames": 0, "encoded_frames": 0, "max_buffered_audio_samples": 0,
+                                 "yuv_passthrough_frames": 0, "color": "bt709_tv"}
         with av.open(path, **open_kwargs) as output:
             if metadata:
                 for key, value in metadata.items():
                     output.metadata[key] = value if isinstance(value, str) else json.dumps(value)
             video_stream = output.add_stream(codec_value, rate=Fraction(FPS))
-            video_stream.width = width
-            video_stream.height = height
-            video_stream.pix_fmt = "yuv420p"
+            configure_video_stream(video_stream, width, height)
             if crf is not None:
                 video_stream.options = {"crf": str(crf)}
             audio_stream = None
@@ -726,13 +800,16 @@ class StreamingStitchedVideo:
                     stats["max_buffered_audio_samples"] = max(stats["max_buffered_audio_samples"], stop - audio_position)
                     audio_position = stop
             for index, image in enumerate(self._iter_frames(stats)):
-                frame = av.VideoFrame.from_ndarray(image, format="rgb24")
+                frame = encoder_frame(image, width, height, av)
+                stats["yuv_passthrough_frames"] += frame is image
                 frame.pts = index
                 frame.time_base = Fraction(1, FPS)
                 for packet in video_stream.encode(frame):
                     output.mux(packet)
                 stats["encoded_frames"] += 1
                 write_audio(pcm_boundary(index + 1))
+                if progress is not None:
+                    progress(index + 1, total, lambda image=image: frame_to_rgb(image))
             for packet in video_stream.encode(None):
                 output.mux(packet)
 

@@ -7,6 +7,26 @@ from .video_output import save_output_video
 from .video_output import DECODE_MODES, trt_decoder_options, DecodedVideo
 
 
+def node_progress(every=24):
+    """``on_frame(done, total, preview)`` for streaming videos: a ComfyUI progress bar with an
+    RGB preview every ``every`` frames. The bar is created on the first frame, so it belongs
+    to whichever node runs the encode (Save Video), not to the node that built the video."""
+    bar = None
+
+    def on_frame(done, total, preview):
+        nonlocal bar
+        from comfy.utils import ProgressBar
+        if bar is None or done == 1:
+            bar = ProgressBar(total)
+        image = None
+        if every and (done % every == 0 or done == total):
+            from PIL import Image
+            from comfy.cli_args import args
+            image = ("JPEG", Image.fromarray(preview()), args.preview_size)
+        bar.update_absolute(done, total, image)
+    return on_frame
+
+
 class MMH3SaveVideo(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -148,6 +168,7 @@ class MMH3H3DecodeVideo(io.ComfyNode):
         if active:
             report['temporal_method'] = 'persistent_memblocks' if kind == 'draft' else '7_token_overlap_blend'
             video = StreamingDecodedVideo(vae, z, frames, kind, audio, report)
+            video.on_frame = node_progress()
         else:
             from comfy_extras.nodes_video import CreateVideo
             images = nodes.NODE_CLASS_MAPPINGS['VAEDecode']().decode(vae, samples)[0]
