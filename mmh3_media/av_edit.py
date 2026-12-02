@@ -31,6 +31,63 @@ def video_frame_groups(frames):
     return groups
 
 
+# Carries the transplant record from Edit to the policy report (process info); never saved with a latent.
+AUDIO_TRANSPLANT_KEY = "mmh3_audio_transplant"
+
+
+def transplant_audio_stream(target, donor, *, provenance=None):
+    """Target's video stream with the donor's audio stream, on the target's frame grid.
+
+    A longer donor gives its first frames; a shorter one cannot cover the picture.
+    """
+    from .latent_cut import cut_h3_prefix
+    target_info = validate_h3_av_latent(target, strict_audio_length=True)
+    donor_info = validate_h3_av_latent(donor, strict_audio_length=True)
+    if target_info.frames is None or donor_info.frames is None:
+        raise MMH3ResourceError("Audio from Source B requires both latents on the H3 17k+5 grid")
+    if target_info.batch != donor_info.batch:
+        raise MMH3ResourceError(f"Source A and B batch sizes differ: {target_info.batch} and {donor_info.batch}")
+    if donor_info.frames < target_info.frames:
+        raise MMH3ResourceError(f"Source B has {donor_info.frames} frames, fewer than the {target_info.frames} of "
+                                "Source A; its sound cannot cover the picture. Use a take at least as long.")
+    if donor_info.frames > target_info.frames:
+        donor = cut_h3_prefix(donor, target_info.frames)
+    video = nested_parts(target["samples"])[0]
+    audio = nested_parts(donor["samples"])[1].to(device=video.device)
+    out = {key: value for key, value in target.items() if key not in ("samples", "noise_mask", AUDIO_TRANSPLANT_KEY)}
+    out["samples"] = make_nested_tensor([video, audio])
+    if target.get("noise_mask") is not None:
+        # The target's audio protection described its own sound, not the donor's.
+        out["noise_mask"] = make_nested_tensor([nested_parts(target["noise_mask"])[0], torch.ones_like(audio)])
+    validate_h3_av_latent(out, strict_audio_length=True)
+    out[AUDIO_TRANSPLANT_KEY] = {"contract": "mmh3_audio_transplant_v1", "frames": target_info.frames,
+                                 "donor_frames": donor_info.frames, **dict(provenance or {})}
+    return out
+
+
+def transplant_packet_audio(packet, latent, donor_packet):
+    """Put Source B's sound into Source A: returns (packet with B's PCM, joint latent, PCM resource id)."""
+    from .media_metadata import describe_media_payload
+    from .resource_model import descriptor_from_media_metadata
+    donor_latent = donor_packet.get_primary("latent")
+    if donor_latent is None:
+        raise MMH3ResourceError("Source B has no H3 latent, so its sound cannot be kept in the joint latent. "
+                                "Load its .mmh3 saved with Save archive on.")
+    donor_pcm = donor_packet.get_primary("audio")
+    if donor_pcm is None:
+        raise MMH3ResourceError("Source B has no soundtrack to keep. Load the .mmh3 its Save wrote with the sound, "
+                                "or set Audio from to Source A.")
+    pcm = donor_packet.ref(donor_pcm["id"]).materialize()
+    origin = {"donor_packet_id": donor_packet.manifest["id"],
+              "donor_audio_resource_id": donor_pcm["id"], "donor_audio_revision": donor_pcm["content"]["revision"]}
+    packet, rid = packet.put_with_id(pcm, kind="audio", role="auxiliary", name="Source B soundtrack", provenance=origin,
+                                     descriptor=descriptor_from_media_metadata("audio", describe_media_payload(pcm, "audio")))
+    joint = transplant_audio_stream(latent, donor_packet.ref(donor_latent["id"]).materialize(), provenance={
+        **origin, "donor_latent_resource_id": donor_latent["id"],
+        "donor_latent_revision": donor_latent["content"]["revision"], "delivery_audio_resource_id": rid})
+    return packet, joint, rid
+
+
 def apply_av_edit_policy(latent, *, video_policy="mask", audio_policy="preserve",
                          video_mask=None, audio_intervals=()):
     info = validate_h3_av_latent(latent, strict_audio_length=True)
@@ -40,6 +97,8 @@ def apply_av_edit_policy(latent, *, video_policy="mask", audio_policy="preserve"
         raise MMH3ResourceError("video_policy must be preserve, all or mask")
     if audio_policy not in {"preserve", "all", "intervals", "follow_video"}:
         raise MMH3ResourceError("Invalid audio_policy")
+    transplant = latent.get(AUDIO_TRANSPLANT_KEY)
+    latent = {key: value for key, value in latent.items() if key != AUDIO_TRANSPLANT_KEY}
     video, audio = nested_parts(latent["samples"])
     vm = torch.full_like(video, float(video_policy == "all"))
     activity = torch.full((info.frames,), float(video_policy == "all"), device=video.device)
@@ -85,6 +144,8 @@ def apply_av_edit_policy(latent, *, video_policy="mask", audio_policy="preserve"
               "audio_policy": audio_policy, "audio_intervals": list(audio_intervals),
               "frames": info.frames, "semantics": "0=preserve,1=regenerate",
               "audio_preservation": "latent only; use original PCM for lossless delivery"}
+    if transplant:
+        report["audio_transplant"] = transplant
     return {**latent, "noise_mask": make_nested_tensor([vm, am])}, report
 
 

@@ -633,6 +633,10 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                                        tooltip="cut trims or pads the delivered track with silence; stretch fits it without changing pitch."),
                         io.String.Input("audio_source", default="auto", advanced=True,
                                         tooltip="auto, audio:0, video:0 or a resource ID of the packet."),
+                        io.Combo.Input("audio_from", options=["Source A", "Source B"], default="Source A", advanced=True,
+                                       display_name="Audio from",
+                                       tooltip="Source B: keep the sound of another take of this shot (its H3 audio and PCM) and "
+                                               "regenerate the picture under it. Connect Source B, at least as long as A."),
                     ]),
                     io.DynamicCombo.Option("Bridge two clips", [
                         io.Int.Input("context_a", default=39, min=1, max=1000, tooltip=_CONTEXT_TOOLTIP + " Taken from the end of Source A."),
@@ -669,7 +673,8 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                     io.DynamicCombo.Option("Default", []), io.DynamicCombo.Option("Advanced", _decode_inputs())],
                     tooltip="Advanced exposes the video decoder and streaming."),
                 io.Mask.Input("video_mask", optional=True, tooltip="Area to regenerate with video policy mask."),
-                MMH3.Input("packet_b", display_name="Source B", optional=True, tooltip="Bridge two clips: the clip after the bridge."),
+                MMH3.Input("packet_b", display_name="Source B", optional=True,
+                           tooltip="Bridge two clips: the clip after the bridge. Video and audio: the take whose sound to keep."),
             ], outputs=[MMH3.Output("packet"), io.Video.Output("video")], enable_expand=True)
 
     @classmethod
@@ -696,8 +701,11 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                 source = manager.bind_repair_draft(source, json.loads(mode["project_binding"]), prompt, seed)
             else:
                 source = source.edit_metadata(prompt=prompt, seed=seed)
-        if packet_b is not None and selected != "Bridge two clips":
-            LOGGER.warning("H3 Edit: Source B is used only by Bridge two clips")
+        donor = selected == "Video and audio" and mode.get("audio_from", "Source A") == "Source B"
+        if packet_b is not None and selected != "Bridge two clips" and not donor:
+            LOGGER.warning("H3 Edit: Source B is used only by Bridge two clips and Audio from Source B")
+        if donor and packet_b is None:
+            raise MMH3ResourceError("Audio from Source B needs Source B: connect the take whose sound to keep.")
         if bridge:
             if selected == "Bridge two clips" and packet_b is None:
                 raise MMH3ResourceError("Bridge two clips needs Source B: connect the clip that plays after the bridge, "
@@ -717,6 +725,13 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                 raise MMH3ResourceError("This packet has no H3 latent. Load an .mmh3 saved with Save archive on, "
                                         "or use Loop or Prepend, which work from the decoded video.")
             latent = resource.materialize()
+            donor_audio = ""
+            if donor:
+                from .av_edit import transplant_packet_audio
+                # Keep source audio off turns audio_policy preserve into all (MMH3AVEditPolicy).
+                if not mode.get("preserve_audio", True) and mode.get("audio_policy", "preserve") in ("preserve", "all"):
+                    LOGGER.warning("H3 Edit: audio is regenerated, so Source B's sound is replaced; turn Keep source audio on")
+                source, latent, donor_audio = transplant_packet_audio(source, latent, _packet(packet_b))
             policy = dict(packet=source, latent=latent, video_policy=mode.get("video_policy", "all"),
                           audio_policy=mode.get("audio_policy", "preserve"), audio_intervals_json=mode.get("audio_intervals_json", "[]"),
                           preserve_audio=mode.get("preserve_audio", True))
@@ -746,7 +761,8 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
             soundtrack = (source.get_primary("audio") or source.get_primary("video")) if repair else None
             delivered = graph.node("MMH3AVEditAudio", packet=prepared.out(0), decoded_audio=audio,
                                    delivery_policy="repair_interval" if repair else mode.get("delivery_policy", "original_when_preserved"),
-                                   audio_fit=mode.get("audio_fit", "cut"), audio_source=soundtrack["id"] if soundtrack else mode.get("audio_source", "auto"))
+                                   audio_fit=mode.get("audio_fit", "cut"),
+                                   audio_source=soundtrack["id"] if soundtrack else donor_audio or mode.get("audio_source", "auto"))
             audio, result_packet = delivered.out(0), delivered.out(1)
         operation = operations.get(selected, "independent_av_edit")
         origin = "derived"
