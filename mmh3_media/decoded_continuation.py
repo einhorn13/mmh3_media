@@ -14,7 +14,7 @@ from .continuation import (
     is_exact_h3_av_handover_boundary,
 )
 from .errors import MMH3ResourceError
-from .h3 import h3_frames_within, make_nested_tensor, validate_h3_av_latent
+from .h3 import h3_frames_within, make_nested_tensor, pcm_boundary, validate_h3_av_latent
 from .h3_references import _resample_frames
 
 
@@ -173,7 +173,7 @@ def prepare_decoded_prefix(
     embedded_audio = getattr(components, "audio", None)
     selected_audio = audio if audio is not None else embedded_audio
     audio_source = "packet_audio" if audio is not None else ("embedded_audio" if embedded_audio is not None else "silence")
-    required_samples = prefix_frames * AUDIO_SAMPLE_RATE // FPS
+    required_samples = pcm_boundary(prefix_frames)
     source_audio_rate: int | None = None
     used_silence = False
     if selected_audio is None:
@@ -188,7 +188,7 @@ def prepare_decoded_prefix(
         if source_audio_rate != AUDIO_SAMPLE_RATE:
             resampler = audio_resampler or _default_audio_resampler
             waveform = resampler(waveform, source_audio_rate, AUDIO_SAMPLE_RATE)
-        video_end_sample = round(int(normalized.shape[0]) * AUDIO_SAMPLE_RATE / FPS)
+        video_end_sample = pcm_boundary(int(normalized.shape[0]))
         available_end = min(video_end_sample, int(waveform.shape[-1]))
         start = video_end_sample - required_samples
         if available_end < video_end_sample:

@@ -20,6 +20,14 @@ from .constants import (
 from .errors import MMH3ResourceError
 
 
+def pcm_boundary(frame_index: int, sample_rate: int = AUDIO_SAMPLE_RATE) -> int:
+    """Absolute PCM sample at a 24 FPS frame boundary."""
+    frame_index = int(frame_index)
+    if frame_index < 0:
+        raise MMH3ResourceError("PCM frame boundary cannot be negative")
+    return round(frame_index * int(sample_rate) / FPS)
+
+
 @dataclass(frozen=True)
 class H3LatentInfo:
     video_shape: tuple[int, ...]

@@ -9,7 +9,7 @@ from .decoded_continuation import _stereo_waveform
 from .continuation import h3_video_t_from_frames, is_exact_h3_av_handover_boundary
 from .av_edit import video_frame_groups
 from .errors import MMH3ResourceError
-from .h3 import fit_h3_audio_encode_input, make_nested_tensor, nested_parts, validate_h3_av_latent
+from .h3 import fit_h3_audio_encode_input, make_nested_tensor, nested_parts, pcm_boundary, validate_h3_av_latent
 
 
 def prepare_av_bridge(clip_a, clip_b, *, context_a=39, context_b=39, gap_frames=46,
@@ -58,7 +58,7 @@ def prepare_av_bridge(clip_a, clip_b, *, context_a=39, context_b=39, gap_frames=
         if absent and missing_audio == "error":
             raise MMH3ResourceError(f"Clip {label} has no audio; choose silence or generate explicitly")
         if absent:
-            waveform = pixels.new_zeros((1, 2, round(count * AUDIO_SAMPLE_RATE / FPS)))
+            waveform = pixels.new_zeros((1, 2, pcm_boundary(count)))
         else:
             raw_wave = source_audio.get("waveform") if isinstance(source_audio, dict) else None
             if isinstance(raw_wave, torch.Tensor) and raw_wave.ndim == 3 and raw_wave.shape[1] > 2:
@@ -66,7 +66,7 @@ def prepare_av_bridge(clip_a, clip_b, *, context_a=39, context_b=39, gap_frames=
             waveform, rate = _stereo_waveform(source_audio)
             if rate != AUDIO_SAMPLE_RATE:
                 raise MMH3ResourceError(f"Clip {label} audio must be 32000 Hz; resample explicitly")
-            left, right = round(start * rate / FPS), round((start + count) * rate / FPS)
+            left, right = pcm_boundary(start, rate), pcm_boundary(start + count, rate)
             if waveform.shape[-1] < right:
                 raise MMH3ResourceError(f"Clip {label} audio does not cover its synchronized context")
             waveform = waveform[..., left:right]
@@ -75,7 +75,7 @@ def prepare_av_bridge(clip_a, clip_b, *, context_a=39, context_b=39, gap_frames=
         sources.append({"clip": label, "source_frames": len(pixels), "context": [start, start + count]})
     target = frames["B"].new_zeros((total, *canvas))
     target[-context_b:] = frames["B"]
-    waveform = waves["B"].new_zeros((1, 2, round(total * AUDIO_SAMPLE_RATE / FPS)))
+    waveform = waves["B"].new_zeros((1, 2, pcm_boundary(total)))
     waveform[..., -waves["B"].shape[-1]:] = waves["B"]
     if context_a:
         target[:context_a] = frames["A"].to(target)
@@ -87,8 +87,8 @@ def prepare_av_bridge(clip_a, clip_b, *, context_a=39, context_b=39, gap_frames=
               "requested_gap_frames": gap_frames, "gap_frames": gap,
               "missing_audio": missing_audio, "absent_audio": missing, "sources": sources,
               "assembly": {"order": order, "bridge_keep_frames": [context_a, total - context_b],
-                           "bridge_audio_keep_samples": [round(context_a * AUDIO_SAMPLE_RATE / FPS),
-                                                         round((total - context_b) * AUDIO_SAMPLE_RATE / FPS)],
+                           "bridge_audio_keep_samples": [pcm_boundary(context_a),
+                                                         pcm_boundary(total - context_b)],
                            "keep_full_source_clips": True},
               "latent_origin": "vae_encoded", "round_trip": True}
     return target, waveform, report
@@ -133,7 +133,7 @@ def trim_bridge_components(components, report):
     audio = components.audio
     if audio is not None:
         rate = audio["sample_rate"]
-        start, end = round(left * rate / FPS), round(right * rate / FPS)
+        start, end = pcm_boundary(left, rate), pcm_boundary(right, rate)
         if audio["waveform"].shape[-1] < end:
             raise MMH3ResourceError("Decoded bridge audio is too short for its trim range")
         audio = {**audio, "waveform": audio["waveform"][..., start:end]}
@@ -146,7 +146,7 @@ def deliver_bridge(components, report, source=None):
 
     Source frames and PCM (cut to the clip's 24 FPS span) are copied unchanged and the joins are hard
     cuts. The generated PCM fills the absolute clock of the joined timeline, so the total length is
-    round(frames * rate / 24) and the source sits at most 2/3 sample off its exact frame boundary.
+    pcm_boundary(frames, rate) and the source sits at most 2/3 sample off its exact frame boundary.
     """
     mode = report.get("mode", "bridge")
     middle, audio, frame_rate = trim_bridge_components(components, report)
@@ -163,8 +163,8 @@ def deliver_bridge(components, report, source=None):
     if audio is None:
         return images, None, frame_rate
     rate, decoded = audio["sample_rate"], components.audio["waveform"]
-    clip, total = round(len(pixels) * rate / FPS), round(len(images) * rate / FPS)
-    start = round(report["assembly"]["bridge_keep_frames"][0] * rate / FPS)
+    clip, total = pcm_boundary(len(pixels), rate), pcm_boundary(len(images), rate)
+    start = pcm_boundary(report["assembly"]["bridge_keep_frames"][0], rate)
     generated = decoded[..., start:start + total - clip]
     if generated.shape[-1] != total - clip:
         raise MMH3ResourceError("Decoded bridge audio is too short for its trim range")

@@ -73,7 +73,7 @@ def build_refine_sigmas(recipe, calculate):
 
 def select_upscale_audio(packet, decoded_audio, policy, frames):
     import torch
-    from .h3 import AUDIO_LATENT_FPS, h3_expected_audio_t
+    from .h3 import AUDIO_LATENT_FPS, h3_expected_audio_t, pcm_boundary
     if policy not in {"source_pcm", "decoded_latent"}:
         raise MMH3ResourceError("Unknown upscale audio policy")
     audio = decoded_audio
@@ -89,7 +89,7 @@ def select_upscale_audio(packet, decoded_audio, policy, frames):
     waveform, rate = audio["waveform"], audio.get("sample_rate")
     if type(rate) is not int or rate <= 0 or waveform.ndim != 3 or waveform.shape[0] != 1:
         raise MMH3ResourceError("Invalid upscale audio waveform or sample rate")
-    timeline_samples = round(frames * rate / 24)
+    timeline_samples = pcm_boundary(frames, rate)
     # H3 audio is quantized to a 40 Hz latent timeline.  Decoding that stream
     # retains the final latent hop, so e.g. 73 video frames produce T40=122 and
     # 97,600 PCM samples at 32 kHz rather than the unquantized 97,333 samples.

@@ -5,6 +5,7 @@ from pathlib import Path
 import torch
 
 from .errors import MMH3ResourceError
+from .h3 import pcm_boundary
 from .serializers import video_source_path
 
 
@@ -89,7 +90,7 @@ def slice_reference_audio(audio, start, end):
         return None
     from .audio_preservation import checked_audio
     wave, rate = checked_audio(audio)
-    left, right = round(start * rate / 24), round(end * rate / 24)
+    left, right = pcm_boundary(start, rate), pcm_boundary(end, rate)
     result = wave[..., left:min(right, wave.shape[-1])]
     if result.shape[-1] < right - left:
         result = torch.nn.functional.pad(result, (0, right - left - result.shape[-1]))

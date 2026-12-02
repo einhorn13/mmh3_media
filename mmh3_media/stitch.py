@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from .constants import AUDIO_SAMPLE_RATE, FPS
 from .core import MMH3Media
 from .errors import MMH3ResourceError
+from .h3 import pcm_boundary  # the frame->sample grid lives in h3; re-exported here
 from .resource_model import resource_facts
 
 
@@ -89,14 +90,6 @@ def resolve_stitch_transition(transition: str, transition_frames: int, frame_cou
     if overlap < 1 or overlap >= shortest:
         raise MMH3ResourceError("Crossfade needs at least two frames per segment and a transition shorter than every segment")
     return "crossfade", "half_cosine", overlap
-
-
-def pcm_boundary(frame_index: int, sample_rate: int = AUDIO_SAMPLE_RATE) -> int:
-    """Absolute PCM sample at a 24 FPS frame boundary."""
-    frame_index = int(frame_index)
-    if frame_index < 0:
-        raise MMH3ResourceError("PCM frame boundary cannot be negative")
-    return round(frame_index * int(sample_rate) / FPS)
 
 
 def _metadata_number(metadata: dict[str, Any], key: str, cast):
