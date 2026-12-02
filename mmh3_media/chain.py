@@ -5,7 +5,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, Mapping
 
 import torch
 
@@ -13,7 +13,11 @@ from .core import MMH3Media
 from .errors import MMH3ResourceError
 from .util import deep_copy_json, json_dumps_canonical, utc_now_iso
 from .h3_resource_semantics import find_context_resource
-from .chain_drift import latent_video_stats, scene_drift, scene_root
+from .chain_drift import (
+    SUGGESTED_AUDIO_DRIFT_THRESHOLD, audio_drift_warning, latent_audio_stats, latent_video_stats,
+    pcm_active_ticks, scene_drift, scene_root,
+)
+from .constants import AUDIO_LATENT_FPS
 
 
 CHAIN_VERSION = 1
@@ -33,6 +37,7 @@ class ChainValidation:
     reasons: tuple[str, ...] = ()
     drift: float | None = None
     drift_threshold: float | None = None
+    audio_drift: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -45,6 +50,9 @@ class ChainValidation:
             "should_reanchor": self.should_reanchor,
             "drift": self.drift,
             "drift_threshold": self.drift_threshold,
+            "audio_drift": self.audio_drift,
+            "audio_drift_threshold": SUGGESTED_AUDIO_DRIFT_THRESHOLD,
+            "audio_drift_warning": audio_drift_warning(self.audio_drift),
             "reasons": list(self.reasons),
         }
 
@@ -52,7 +60,10 @@ class ChainValidation:
         status = "READY" if self.ready else "BLOCKED"
         suffix = f" · drift={self.drift:.3f}" if self.drift is not None else ""
         suffix += f"/{self.drift_threshold:g}" if self.drift is not None and self.drift_threshold else ""
+        suffix += f" · voice drift={self.audio_drift:.3f}" if self.audio_drift is not None else ""
         suffix += " · re-anchor recommended" if self.should_reanchor else ""
+        warning = audio_drift_warning(self.audio_drift)
+        suffix += f" · {warning}" if warning else ""
         return (
             f"{status} · F04 chain {self.chain_id or '(missing)'} · "
             f"active={self.active_segments} invalidated={self.invalidated_segments}{suffix}"
@@ -371,6 +382,9 @@ def validate_chain(packet: MMH3Media, *, require_head_state: bool = True) -> Cha
                 break
             since_reanchor += 1
         should_reanchor = bool(active) and since_reanchor >= interval
+    audio_drift = (by_id.get(head) or {}).get("audio_drift") if head else None
+    audio_drift = (float(audio_drift) if isinstance(audio_drift, (int, float)) and not isinstance(audio_drift, bool)
+                   else None)
     return ChainValidation(
         not reasons,
         chain_id,
@@ -381,6 +395,7 @@ def validate_chain(packet: MMH3Media, *, require_head_state: bool = True) -> Cha
         tuple(reasons),
         drift,
         threshold,
+        audio_drift,
     )
 
 
@@ -430,8 +445,8 @@ def validate_reroll_source(
     return RerollSourceValidation(not reasons, target_segment_id, parent_id, tuple(reasons))
 
 
-def _primary_h3_video(packet: MMH3Media) -> tuple[torch.Tensor | None, dict[str, Any] | None]:
-    """Video part of the primary latent when it is a sampler H3 latent."""
+def _primary_h3_parts(packet: MMH3Media) -> tuple[list[torch.Tensor] | None, dict[str, Any] | None]:
+    """[video, audio] parts of the primary latent when it is a sampler H3 latent."""
     from .h3 import nested_parts
     from .h3_contract import h3_latent_contract_from_resource
 
@@ -443,7 +458,32 @@ def _primary_h3_video(packet: MMH3Media) -> tuple[torch.Tensor | None, dict[str,
             return None, resource
     except MMH3ResourceError:
         return None, resource
-    return nested_parts(packet.ref(resource["id"]).materialize()["samples"])[0], resource
+    return nested_parts(packet.ref(resource["id"]).materialize()["samples"]), resource
+
+
+def _primary_h3_video(packet: MMH3Media) -> tuple[torch.Tensor | None, dict[str, Any] | None]:
+    """Video part of the primary latent when it is a sampler H3 latent."""
+    parts, resource = _primary_h3_parts(packet)
+    return (parts[0] if parts else None), resource
+
+
+def _voice_stats(packet: MMH3Media, parts: list[torch.Tensor]) -> dict[str, Any] | None:
+    """Voice statistics of the audio latent; silence is masked out by the primary PCM when it spans the same ticks."""
+    audio = parts[1] if len(parts) > 1 else None
+    if not isinstance(audio, torch.Tensor) or audio.ndim != 4:
+        return None
+    ticks = int(audio.shape[-1])
+    active = None
+    pcm_resource = packet.get_primary("audio")
+    if pcm_resource is not None:
+        try:
+            pcm = packet.ref(pcm_resource["id"]).materialize()
+            waveform, rate = pcm["waveform"], int(pcm["sample_rate"])
+            if abs(int(waveform.shape[-1]) * AUDIO_LATENT_FPS / rate - ticks) <= 1.0:
+                active = pcm_active_ticks(waveform, rate, ticks)
+        except (MMH3ResourceError, KeyError, TypeError, ValueError, AttributeError):
+            active = None
+    return latent_audio_stats(audio, active)
 
 
 def _keystone_resource(packet: MMH3Media) -> dict[str, Any] | None:
@@ -462,10 +502,11 @@ def _record_scene_measurements(packet: MMH3Media, chain: dict[str, Any], segment
     The packet holds at most one keystone resource: the root slot of the scene it belongs to.
     """
     root = segment.get("scene_index") == 0
-    segment.pop("latent_stats", None)
-    segment.pop("drift", None)
+    for key in ("latent_stats", "drift", "audio_latent_stats", "audio_drift"):
+        segment.pop(key, None)
     existing = _keystone_resource(packet)
-    video, resource = _primary_h3_video(packet)
+    parts, resource = _primary_h3_parts(packet)
+    video = parts[0] if parts else None
     if video is None:
         if root and existing is not None:
             # A stale keystone of the previous scene must not anchor this one.
@@ -475,9 +516,19 @@ def _record_scene_measurements(packet: MMH3Media, chain: dict[str, Any], segment
     drift = scene_drift(chain["segments"], segment, stats)
     if drift is not None:
         segment["drift"] = drift
+    root_voice = None if root else (scene_root(chain["segments"], segment.get("scene_id")) or {}).get("audio_latent_stats")
+    # Without root voice statistics there is nothing to compare: skip the PCM read entirely.
+    voice = _voice_stats(packet, parts) if root or isinstance(root_voice, Mapping) else None
+    # Root and segment must mask silence the same way (PCM vs. every tick), or the distance mixes both.
+    comparable = root or (voice is not None and root_voice.get("active_source") == voice.get("active_source"))
+    audio_drift = scene_drift(chain["segments"], segment, voice, key="audio_latent_stats") if voice and comparable else None
+    if audio_drift is not None:
+        segment["audio_drift"] = audio_drift
     if not root:
         return packet
     segment["latent_stats"] = stats
+    if voice is not None:
+        segment["audio_latent_stats"] = voice
     record = {
         "contract": KEYSTONE_CONTRACT,
         "chain_id": chain["chain_id"],
