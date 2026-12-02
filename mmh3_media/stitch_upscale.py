@@ -31,7 +31,7 @@ def source_audio_windows(packets, keep_source_audio=True):
         return None  # Latent-only archives retain the original VAE decode path.
     if not all(available):
         raise MMH3ResourceError('Some upscale segments have no source PCM. Restore their audio or disable Keep source audio to decode the stitched audio latent.')
-    windows = timeline_stitch_windows(packets)
+    windows = timeline_stitch_windows(packets, tail_cuts=True)
     if windows is None:
         windows = []
         end = 0
@@ -39,10 +39,15 @@ def source_audio_windows(packets, keep_source_audio=True):
             trim = int(fact['video_handover_frames']) if index else 0
             start = end - trim if index else int(fact.get('absolute_start_frame') or 0)
             end = start + int(fact['frames'])
-            windows.append({'trim_frames': trim, 'trim_samples': pcm_boundary(start + trim) - pcm_boundary(start),
-                            'raw_start_frame': start, 'end_frame': end})
+            window = {'trim_frames': trim, 'trim_samples': pcm_boundary(start + trim) - pcm_boundary(start),
+                      'raw_start_frame': start, 'end_frame': end}
+            if fact.get('cut_frames'):
+                # The next segment continued from an earlier point of this one (Continue from).
+                end -= int(fact['cut_frames'])
+                window.update(cut_frames=int(fact['cut_frames']), end_samples=pcm_boundary(end) - pcm_boundary(start))
+            windows.append(window)
     for packet, window in zip(packets, windows):
-        if window['end_frame'] <= window['raw_start_frame'] + window['trim_frames']:
+        if window['end_frame'] - window.get('cut_frames', 0) <= window['raw_start_frame'] + window['trim_frames']:
             raise MMH3ResourceError('Upscale audio context consumes the complete segment')
         audio = packet.ref(packet.get_primary('audio')['id']).materialize()
         wave, rate = checked_audio(audio)
@@ -75,12 +80,12 @@ def assemble_upscale_source_audio(packets, stitched_latent, assembly_report):
             raise MMH3ResourceError('Upscale source PCM must be 32 kHz stereo; normalize the source packet first')
         raw_samples = pcm_boundary(window['end_frame']) - pcm_boundary(window['raw_start_frame'])
         wave, adjustment, delta = _normalize_audio_length(wave, raw_samples, tolerance_samples=math.ceil(32000 / 24))
-        skip = window['trim_samples']
-        piece = wave[..., skip:]
+        skip, stop = window['trim_samples'], window.get('end_samples', raw_samples)
+        piece = wave[..., skip:stop]
         copy_pcm(output, cursor, piece)
         pieces.append({**window, 'index': index, 'source_packet_id': packet.manifest['id'],
                        'audio_resource_id': resource['id'], 'audio_revision': resource['content']['revision'],
-                       'source_sample_start': skip, 'source_sample_end': raw_samples,
+                       'source_sample_start': skip, 'source_sample_end': stop,
                        'output_sample_start': cursor, 'output_sample_end': cursor + piece.shape[-1],
                        'audio_adjustment': adjustment, 'audio_adjustment_samples': delta})
         cursor += piece.shape[-1]

@@ -71,7 +71,7 @@ class MMH3VideoStitch(io.ComfyNode):
         timeline_windows = None
         if any(getattr(p, "manifest", {}).get("extensions", {}).get("minimax_h3", {}).get("audio_timeline") for p in packets):
             from .audio_timeline import timeline_stitch_windows
-            timeline_windows = timeline_stitch_windows(packets)
+            timeline_windows = timeline_stitch_windows(packets, tail_cuts=True)
         if timeline_windows and transition == "Crossfade":
             raise MMH3ResourceError("Protected audio timelines use their recorded context seam; select Cut or Auto Seamless to keep lip-sync timing")
         video_mode, audio_mode, overlap_frames = ("cut", "cut", 0) if timeline_windows else resolve_stitch_transition(
@@ -87,8 +87,10 @@ class MMH3VideoStitch(io.ComfyNode):
         from dataclasses import replace
         context_windows = None
         if timeline_windows:
-            streams = [replace(stream, frame_count=stream.frame_count - window["trim_frames"],
-                               start_frame=window["trim_frames"], waveform=stream.waveform[..., window["trim_samples"]:])
+            # A segment continued from an earlier point (Continue from) also drops its parent's cut tail.
+            streams = [replace(stream, frame_count=stream.frame_count - window["trim_frames"] - window.get("cut_frames", 0),
+                               start_frame=window["trim_frames"],
+                               waveform=stream.waveform[..., window["trim_samples"]:window.get("end_samples")])
                        for stream, window in zip(streams, timeline_windows)]
         else:
             from .context_ownership import context_stitch_windows
