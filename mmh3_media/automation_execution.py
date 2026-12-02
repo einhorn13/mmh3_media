@@ -124,6 +124,9 @@ def _validate_ledger(ledger: Mapping[str, Any]) -> None:
         attempts = job.get("attempts")
         if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 0:
             raise MMH3ResourceError("Execution ledger contains an invalid attempt count")
+        reopened = job.get("reopen_count", 0)
+        if not isinstance(reopened, int) or isinstance(reopened, bool) or reopened < 0:
+            raise MMH3ResourceError("Execution ledger contains an invalid reopen count")
         lease = job.get("lease_id")
         submission = job.get("submission")
         if submission is not None and (not isinstance(submission, Mapping)
@@ -204,9 +207,14 @@ def transition_execution_job(
         "fail": {"running"},
         "cancel": {"pending", "running", "review", "failed"},
         "reset": {"failed", "cancelled"},
+        "reopen": {"completed"},
     }
     if action not in allowed or state not in allowed[action]:
         raise MMH3ResourceError(f"Invalid execution transition: {state} -> {action}")
+    if action in {"candidate", "complete"} and isinstance(artifact, Mapping) and job.get("lease_acquired_at"):
+        # One process writes both lease stamps, so the measured wall time is clock-safe.
+        elapsed = (datetime.now(timezone.utc) - lease_timestamp(job["lease_acquired_at"])).total_seconds()
+        artifact = {**artifact, "elapsed_seconds": round(max(0.0, elapsed), 3)}
     if action == "start":
         attempt = int(job["attempts"]) + 1
         lease = _canonical_hash(
@@ -302,11 +310,51 @@ def transition_execution_job(
         if state == "running" and str(lease_id) != str(job.get("lease_id") or ""):
             raise MMH3ResourceError("Execution lease mismatch; refusing a stale cancellation")
         job.update({"state": "cancelled", "error": str(error or "cancelled"), "last_error": str(error or "cancelled"), "lease_id": None, "lease_acquired_at": None, "lease_expires_at": None})
+    elif action == "reopen":
+        _reopen_job(job, review=(updated.get("effective_settings") or {}).get("review_policy") == "candidate_required")
     else:
         job.update({"state": "pending", "artifact": None, "selected_candidate_id": None, "error": None, "lease_id": None, "lease_acquired_at": None, "lease_expires_at": None})
     updated["revision"] = int(updated.get("revision", 0)) + 1
     updated["status"] = _derive_status(updated["jobs"])
     return updated
+
+
+def _reopen_job(job: dict[str, Any], *, review: bool) -> None:
+    """Return an accepted job to work while keeping every generated take.
+
+    The plan, ownership and attempt counter stay untouched, so neighbours are not
+    recomputed and the next ``start`` takes a fresh lease (no receipt is reused).
+    """
+    candidates = list(job.get("candidates") or [])
+    known = {str(item.get("candidate_id") or "") for item in candidates}
+    artifact = job.get("artifact")
+    if isinstance(artifact, Mapping) and artifact and str(job.get("selected_candidate_id") or "") not in known - {""}:
+        previous = deep_copy_json(dict(artifact))
+        candidate_id = str(previous.get("candidate_id") or _canonical_hash({
+            "job_id": job["job_id"], "attempt": previous.get("attempt"),
+            "sha256": previous.get("sha256"), "packet_path": previous.get("packet_path"),
+        })[:16])
+        if candidate_id not in known:
+            previous.update({"candidate_id": candidate_id, "job_id": job["job_id"]})
+            candidates.append(previous)
+    to_review = review and bool(candidates)
+    job.update({
+        "state": "review" if to_review else "pending",
+        "artifact": None,
+        "candidates": candidates,
+        # Review keeps the last choice visible; pending clears it until a take is accepted.
+        "selected_candidate_id": job.get("selected_candidate_id") if to_review else None,
+        "error": None,
+        "lease_id": None,
+        "lease_acquired_at": None,
+        "lease_expires_at": None,
+        "reopen_count": int(job.get("reopen_count") or 0) + 1,
+    })
+
+
+def reopen_execution_job(ledger: Mapping[str, Any], job_id: str) -> dict[str, Any]:
+    """Retake one accepted scene or chunk: ``completed -> review|pending``."""
+    return transition_execution_job(ledger, job_id, "reopen")
 
 
 def _job_entry(ledger: Mapping[str, Any], job_id: str) -> Mapping[str, Any]:
@@ -349,6 +397,9 @@ def acquire_next_execution_job(
         "filename_prefix": (
             deterministic_artifact_prefix(updated, job_id) + f"_candidate_{int(entry['attempts']):02d}"
             if (updated.get("effective_settings") or {}).get("review_policy") == "candidate_required"
+            # A retake must never overwrite or be mistaken for the take it replaces.
+            else deterministic_artifact_prefix(updated, job_id) + f"_retake_{int(entry['attempts']):02d}"
+            if entry.get("reopen_count")
             else deterministic_artifact_prefix(updated, job_id)
         ),
         "job": deep_copy_json(dict(entry["job"])),
@@ -732,6 +783,7 @@ __all__ = [
     "deterministic_artifact_prefix",
     "finalize_interactive_audio_sequence",
     "load_execution_ledger",
+    "reopen_execution_job",
     "save_execution_ledger",
     "set_execution_audio_delivery_policy",
     "select_resume_jobs",

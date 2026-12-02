@@ -36,9 +36,33 @@ function styles() {
     document.head.append(style);
 }
 
-async function control(path, action) {
+function duration(seconds) {
+    if (seconds < 90) return `${Math.round(seconds)} s`;
+    if (seconds < 5400) return `${Math.round(seconds / 60)} min`;
+    return `${(seconds / 3600).toFixed(1)} h`;
+}
+
+// Last seen status per checkpoint; a change into a terminal status raises one notice.
+const lastStatus = new Map();
+const NOTIFY = {completed: ["success", "finished"], needs_retry: ["error", "stopped with failed jobs"]};
+
+function notifyTransitions(runs) {
+    for (const run of runs) {
+        const before = lastStatus.get(run.path);
+        lastStatus.set(run.path, run.status);
+        const notice = NOTIFY[run.status];
+        if (!notice || before === undefined || before === run.status) continue;
+        const detail = `${run.path} ${notice[1]} (${run.finished}/${run.total})`;
+        app.extensionManager?.toast?.add?.({severity: notice[0], summary: "MMH3 runner", detail, life: 8000});
+        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+            try { new Notification("MMH3 runner", {body: detail, tag: `mmh3-run-${run.path}`}); } catch { /* unsupported context */ }
+        }
+    }
+}
+
+async function control(path, action, extra = {}) {
     const response = await api.fetchApi("/mmh3_media/runners/control", {
-        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({path, action}),
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({path, action, ...extra}),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -62,6 +86,10 @@ function card(run, refresh, setStatus) {
     bar.setAttribute("aria-valuenow", String(Math.round((run.progress ?? 0) * 100)));
     root.append(bar);
     if (run.running) root.append(el("div", `Now: ${run.running.label} · attempt ${run.running.attempts ?? "?"}`, "meta"));
+    if (run.status !== "completed" && (counts.pending || counts.failed || counts.running)) {
+        root.append(el("div", run.eta_seconds == null ? "ETA: after the first finished segment"
+            : `ETA ≈ ${duration(run.eta_seconds)} (median of measured segments)`, "meta"));
+    }
     const controlText = {pause: "pause requested — finishes the current segment", cancel: "cancel requested",
         run: "running allowed", unknown: "control file unreadable"}[run.control] ?? run.control;
     root.append(el("div", `Updated ${ago(run.updated_seconds_ago)} · ${controlText}`, "meta"));
@@ -90,6 +118,35 @@ function card(run, refresh, setStatus) {
     cancel.disabled = !active || run.control === "cancel";
     actions.append(pause, resume, cancel);
     root.append(actions);
+    const takes = run.retakeable ?? [];
+    if (takes.length && run.status !== "running") {
+        const retake = el("div", null, "actions");
+        const select = document.createElement("select");
+        select.setAttribute("aria-label", `Accepted segment to retake in ${run.path}`);
+        for (const take of takes) {
+            const option = document.createElement("option");
+            option.value = take.job_id;
+            option.textContent = take.label;
+            select.append(option);
+        }
+        const go = button("Retake", async () => {
+            const label = select.selectedOptions[0]?.textContent ?? select.value;
+            if (!confirm(`Reopen ${label}? Its accepted take is kept as a candidate; restart the runner to generate a new one. ` +
+                "Neighbouring segments are not regenerated.")) return;
+            go.disabled = true;
+            try {
+                const result = await control(run.path, "reopen", {job_id: select.value});
+                setStatus(result.state === "review"
+                    ? `${label} is back in review: accept an earlier take or reroll it, then start the runner again`
+                    : `${label} reopened; start the runner again to retake it`);
+            } catch (error) {
+                setStatus(`Retake failed: ${error.message}`);
+            }
+            await refresh();
+        }, `Retake one accepted segment of ${run.path}`);
+        retake.append(select, go);
+        root.append(retake);
+    }
     return root;
 }
 
@@ -102,6 +159,13 @@ function mount(container) {
     status.setAttribute("role", "status");
     const refreshButton = button("Refresh", () => void refresh(true), "Search output for runner checkpoints");
     header.append(title, refreshButton);
+    if (typeof Notification !== "undefined" && Notification.permission === "default") {
+        const ask = button("Notify me", async () => {
+            await Notification.requestPermission().catch(() => "denied");
+            ask.remove();
+        }, "Show a desktop notification when a runner finishes or fails");
+        header.append(ask);
+    }
     const hint = el("div", "Runner checkpoints found in the output folder. Pause finishes the current segment; " +
         "Resume clears a pause request (a runner that already exited must be started again from the terminal).", "hint");
     const list = el("div");
@@ -120,6 +184,7 @@ function mount(container) {
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
             const runs = data.runners ?? [];
+            notifyTransitions(runs);
             list.replaceChildren(...(runs.length ? runs.map(run => card(run, refresh, setStatus))
                 : [el("div", "No runner checkpoints yet. Start one with automation_runner.py.", "hint")]));
         } catch (error) {

@@ -7,7 +7,7 @@ from aiohttp import web
 
 from .errors import DATA_ERRORS
 from .routes_project import is_cross_origin_mutation
-from .runner_status import list_runner_checkpoints, request_runner_action
+from .runner_status import list_runner_checkpoints, reopen_runner_job, request_runner_action
 
 
 def register_runner_routes(routes, output_root) -> None:
@@ -36,8 +36,12 @@ def register_runner_routes(routes, output_root) -> None:
             body = await request.json()
             if not isinstance(body, dict):
                 raise ValueError("Request body must be a JSON object")
-            result = await asyncio.to_thread(request_runner_action, output_root,
-                                             str(body.get("path") or ""), str(body.get("action") or ""))
+            action = str(body.get("action") or "")
+            if action == "reopen":
+                result = await asyncio.to_thread(reopen_runner_job, output_root,
+                                                 str(body.get("path") or ""), str(body.get("job_id") or ""))
+            else:
+                result = await asyncio.to_thread(request_runner_action, output_root, str(body.get("path") or ""), action)
         except DATA_ERRORS as exc:
             return web.json_response({"error": str(exc)}, status=400)
         except OSError as exc:

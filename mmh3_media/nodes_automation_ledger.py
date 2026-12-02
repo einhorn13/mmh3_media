@@ -37,7 +37,7 @@ class MMH3AutomationLedger(io.ComfyNode):
             inputs=[
                 io.String.Input("plan_json", default="{}", multiline=True),
                 io.String.Input("ledger_json", default="{}", multiline=True, advanced=True),
-                io.Combo.Input("action", options=["initialize", "inspect", "acquire_next", "append_next", "finalize_sequence", "set_audio_delivery", "start", "commit_artifact", "commit_candidate", "accept_candidate", "reroll", "complete", "fail", "cancel", "reset"], default="initialize"),
+                io.Combo.Input("action", options=["initialize", "inspect", "acquire_next", "append_next", "finalize_sequence", "set_audio_delivery", "start", "commit_artifact", "commit_candidate", "accept_candidate", "reroll", "complete", "fail", "cancel", "reset", "reopen"], default="initialize"),
                 io.String.Input("job_id", default="", advanced=True),
                 io.String.Input("lease_id", default="", advanced=True),
                 io.String.Input("operation", default="process"),

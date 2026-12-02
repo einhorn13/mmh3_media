@@ -10,11 +10,15 @@ from __future__ import annotations
 import os
 import stat
 import time
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
+from statistics import median
 from typing import Any
 
-from .automation_execution import JOB_STATES, load_execution_ledger
+from .automation_execution import (
+    JOB_STATES, lease_timestamp, load_execution_ledger, reopen_execution_job, save_execution_ledger,
+)
 from .errors import DATA_ERRORS, MMH3ResourceError
 from .runner_control import read_runner_control, write_runner_control
 from .runner_index import discard_missing, indexed_paths
@@ -36,8 +40,73 @@ def _job_label(job: dict[str, Any]) -> str:
     return f"#{int(index) + 1}" if isinstance(index, int) else str(job.get("job_id", ""))
 
 
+def _frames(job: dict[str, Any]) -> int | None:
+    payload = job.get("job") if isinstance(job.get("job"), dict) else {}
+    value = payload.get("generation_frames")
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _measured_takes(job: dict[str, Any]):
+    takes = [job.get("artifact"), *(job.get("candidates") or [])]
+    seen = set()
+    for take in takes:
+        if not isinstance(take, dict) or id(take) in seen:
+            continue
+        seen.add(id(take))
+        seconds = take.get("elapsed_seconds")
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > 0:
+            yield take.get("candidate_id") or take.get("sha256") or id(take), float(seconds)
+
+
+def estimate_remaining_seconds(jobs: list[dict[str, Any]], *, now: datetime | None = None) -> float | None:
+    """Median measured generation pace times the work still to run; ``None`` before the first measurement."""
+    estimate = _estimate(jobs, now=now)
+    return None if estimate is None else estimate[0]
+
+
+def _estimate(jobs: list[dict[str, Any]], *, now: datetime | None = None) -> tuple[float, float] | None:
+    """Return (total remaining, part owed by the running job) in seconds."""
+    per_frame, per_job, seen = [], [], set()
+    for job in jobs:
+        frames = _frames(job)
+        for key, seconds in _measured_takes(job):
+            if (job.get("job_id"), key) in seen:
+                continue
+            seen.add((job.get("job_id"), key))
+            per_job.append(seconds)
+            if frames:
+                per_frame.append(seconds / frames)
+    if not per_job:
+        return None
+    todo = [job for job in jobs if job.get("state") in {"pending", "failed", "running"}]
+    use_frames = bool(per_frame) and all(_frames(job) for job in todo)
+    now = now or datetime.now(timezone.utc)
+    total = running_part = 0.0
+    for job in todo:
+        cost = median(per_frame) * _frames(job) if use_frames else median(per_job)
+        if job.get("state") == "running":
+            try:
+                cost -= (now - lease_timestamp(job.get("lease_acquired_at"))).total_seconds()
+            except MMH3ResourceError:
+                pass
+            running_part += max(0.0, cost)
+        total += max(0.0, cost)
+    return round(total, 1), round(running_part, 1)
+
+
+def _aged_eta(summary: dict[str, Any], now: float) -> float | None:
+    """Advance a cached estimate: only the running job's share shrinks between ledger writes."""
+    eta = summary.get("eta_seconds")
+    if eta is None:
+        return None
+    running_part = float(summary.get("eta_running_seconds") or 0.0)
+    waited = max(0.0, now - float(summary.get("eta_measured_at") or now))
+    return round(eta - running_part + max(0.0, running_part - waited), 1)
+
+
 def summarize_checkpoint(path: Path, ledger: dict[str, Any]) -> dict[str, Any]:
     jobs = ledger.get("jobs") if isinstance(ledger.get("jobs"), list) else []
+    jobs = [job for job in jobs if isinstance(job, dict)]
     counts = {state: 0 for state in sorted(JOB_STATES)}
     running = None
     last_error = None
@@ -55,9 +124,17 @@ def summarize_checkpoint(path: Path, ledger: dict[str, Any]) -> dict[str, Any]:
             last_error = {"job_id": job.get("job_id"), "label": _job_label(job),
                           "message": str(job.get("error") or job.get("last_error"))[:400]}
     finished = counts["completed"] + counts["cancelled"]
+    measured_at = time.time()
+    estimate = _estimate(jobs, now=datetime.fromtimestamp(measured_at, timezone.utc))
+    # Studio projects own their ledger under `.studio.lock` and keep `final_path`; retakes stay there.
+    studio = isinstance(ledger.get("studio"), dict)
+    retakeable = [] if studio else [{"job_id": job.get("job_id"), "label": _job_label(job)}
+                                    for job in jobs if job.get("state") == "completed"]
     return {"status": ledger.get("status"), "revision": ledger.get("revision"), "operation": ledger.get("operation"),
             "total": len(jobs), "finished": finished, "counts": counts, "running": running, "last_error": last_error,
-            "progress": round(finished / len(jobs), 4) if jobs else 0.0}
+            "progress": round(finished / len(jobs), 4) if jobs else 0.0, "retakeable": retakeable[:500],
+            "eta_seconds": None if estimate is None else estimate[0],
+            "eta_running_seconds": None if estimate is None else estimate[1], "eta_measured_at": measured_at}
 
 
 @lru_cache(maxsize=1024)
@@ -123,8 +200,9 @@ def list_runner_checkpoints(output_root: str | Path, *, limit: int = 30, rescan:
             control = read_runner_control(_panel_control_path(path.resolve(), root))
         except (OSError, MMH3ResourceError):
             control = "unknown"
-        result.append({**summary, "path": path.relative_to(root).as_posix(), "control": control,
-                       "updated_seconds_ago": round(max(0.0, now - info.st_mtime), 1)})
+        public = {key: value for key, value in summary.items() if key not in {"eta_running_seconds", "eta_measured_at"}}
+        result.append({**public, "eta_seconds": _aged_eta(summary, now), "path": path.relative_to(root).as_posix(),
+                       "control": control, "updated_seconds_ago": round(max(0.0, now - info.st_mtime), 1)})
         if len(result) >= limit:
             break
     return result
@@ -168,4 +246,28 @@ def request_runner_action(output_root: str | Path, relative: str, action: str) -
     return {"path": Path(relative).as_posix(), "control": read_runner_control(target)}
 
 
-__all__ = ["control_path", "list_runner_checkpoints", "request_runner_action", "resolve_checkpoint", "summarize_checkpoint"]
+def reopen_runner_job(output_root: str | Path, relative: str, job_id: str) -> dict[str, Any]:
+    """Retake one accepted job of a stopped runner; the next runner start generates only that job.
+
+    The runner's own lock makes the read-transition-write atomic and refuses while a
+    runner process owns the checkpoint, so its in-memory ledger never overwrites the retake.
+    """
+    from .project_actions import ProjectPublicationBusy, _publication_lock
+
+    root = Path(output_root).resolve()
+    path = resolve_checkpoint(root, relative)
+    try:
+        with _publication_lock(path.with_name(path.name + ".runner.lock")):
+            ledger = load_execution_ledger(path)
+            if isinstance(ledger.get("studio"), dict):
+                raise MMH3ResourceError("Studio project scenes cannot be retaken from the runner panel")
+            updated = reopen_execution_job(ledger, str(job_id or ""))
+            save_execution_ledger(updated, path, output_root=root)
+    except ProjectPublicationBusy as exc:
+        raise MMH3ResourceError("A runner is still working on this checkpoint; pause it and wait until it exits") from exc
+    job = next(item for item in updated["jobs"] if item["job_id"] == job_id)
+    return {"path": Path(relative).as_posix(), "job_id": job_id, "state": job["state"], "status": updated["status"]}
+
+
+__all__ = ["control_path", "estimate_remaining_seconds", "list_runner_checkpoints", "reopen_runner_job",
+           "request_runner_action", "resolve_checkpoint", "summarize_checkpoint"]
