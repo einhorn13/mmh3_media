@@ -35,10 +35,10 @@ Use this for a full song or voice track. It needs the **H3 Ref2VA** model.
 
 1. Open [Long video](example_workflows/mmh3_long_video.json). Load a character image and the full audio track.
 2. In **MMH3 Long Video Studio**, select your four model files, name the project and set `scene_seconds` (5 to 15.1).
-3. Run with `action` on `generate_next`. Set `action` to `accept` and run to keep the take, or to `reroll` and then `generate_next` for another one. Repeat for each scene.
-4. Set `action` to `assemble` and run. The video and the `.mmh3` file appear in `output/<project>`.
+3. Run with `action` on `generate` (the **Generate drafts** button): every scene gets a draft in one run. A scene that fails is skipped and retried by the next `generate`. Pause in **MMH3 Runs** or cancel in ComfyUI to stop after the current scene.
+4. Watch the drafts. Select a weak take, run `retake` for that scene and `generate` again; `accept` keeps a specific take. Then run `assemble`: each scene uses its accepted take, otherwise its latest one, and the status names those scenes. The video and the `.mmh3` file appear in `output/<project>`.
 
-Run again with the same project name to resume after a restart. To render every scene without stopping, turn `review_takes` off and `auto_continue` on before the first run. To extend one shot without a prepared track, use [Continue with references](example_workflows/mmh3_continue.json) instead.
+Run `generate` again with the same project name to resume after a restart; finished drafts and accepted takes stay. To extend one shot without a prepared track, use [Continue with references](example_workflows/mmh3_continue.json) instead.
 
 ## Work with a saved clip
 

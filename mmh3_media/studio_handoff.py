@@ -5,20 +5,22 @@ from .errors import MMH3ResourceError
 from .validation_policy import PROMPT_POLICY_KEY, current_policy
 
 
-def reserve_handoff(ledger, job_id, lease_id):
+def reserve_handoff(ledger, job_id, lease_id, client_id=None):
     token = f"{job_id}:{lease_id}"
     previous = ledger['studio'].get('handoff')
     if previous and previous.get('token') == token:
         return None
     value = dict(token=token, prompt_id=str(uuid.uuid4()), state='pending', validation_policy=current_policy())
+    if client_id:
+        value['client_id'] = str(client_id)  # The browser that started the run keeps receiving status.
     ledger['studio']['handoff'] = value
     return dict(value)
 
 
 async def submit_handoff(server, directory, project, handoff):
     import execution
-    prompt = {'1': {'class_type': 'MMH3LongVideoStudioStep', 'inputs': {
-        'project': project, 'auto_continue': True, 'assemble': False}}}
+    # A non-numeric ID never collides with a node of the user's open graph.
+    prompt = {'mmh3_studio': {'class_type': 'MMH3LongVideoStudioStep', 'inputs': {'project': project, 'assemble': False}}}
     try:
         valid = await execution.validate_prompt(handoff['prompt_id'], prompt, None)
         if not valid[0]:
@@ -34,6 +36,8 @@ async def submit_handoff(server, directory, project, handoff):
             number = server.number
             server.number += 1
             extra_data = {PROMPT_POLICY_KEY: handoff.get('validation_policy') or current_policy()}
+            if handoff.get('client_id'):
+                extra_data['client_id'] = handoff['client_id']
             server.prompt_queue.put((number, handoff['prompt_id'], prompt, extra_data, valid[2], {}))
     except Exception as exc:
         with studio.lock_project(directory):
@@ -52,9 +56,9 @@ def schedule_handoff(directory, project, handoff):
 
 
 def claim_handoff(ledger, prompt_id):
+    """True when this prompt is the reserved next step; recovery settles any other handoff."""
     handoff = ledger['studio'].get('handoff')
-    if not handoff or handoff.get('state') in {'claimed', 'failed', 'recovered'}:
-        return
-    if handoff['prompt_id'] != str(prompt_id):
-        raise MMH3ResourceError('Studio continuation is reserved by another prompt; use recover if interrupted')
-    handoff['state'] = 'claimed'
+    if handoff and handoff.get('state') in {'pending', 'queued'} and handoff['prompt_id'] == str(prompt_id):
+        handoff['state'] = 'claimed'
+        return True
+    return False

@@ -5,7 +5,7 @@ export function renderStudioProject(container, data, {request, run, update, gene
     container.append(el("h3",`Studio · ${data.name}`),el("p",`${data.status} · ${data.scenes.length} scenes · ${data.timeline.duration_seconds.toFixed(2)} s`));
     container.append(el("p","Accepted scenes are locked. Saving a reviewed scene creates a new settings revision and prepares another take. Duration changes reflow only never-rendered scenes."));
     const controls=el("div");controls.className="mmh3-project-toolbar";
-    controls.append(button("Generate next",()=>run(()=>generate("generate_next"))),button("Assemble",()=>run(()=>generate("assemble"))));container.append(controls);
+    controls.append(button("Generate drafts",()=>run(()=>generate("generate"))),button("Assemble",()=>run(()=>generate("assemble"))));container.append(controls);
     const track=el("div");track.style.cssText="display:flex;gap:4px;overflow:auto;min-height:60px;margin:12px 0";
     for(const scene of data.scenes){const b=button(`${scene.index+1} · ${scene.status}\n${scene.duration_seconds.toFixed(2)} s`,()=>container.querySelector(`[data-studio-scene="${scene.id}"]`)?.scrollIntoView({block:"nearest"}));
         b.style.cssText=`min-width:${Math.max(100,scene.duration_seconds*24)}px;white-space:pre-wrap`;track.append(b);}container.append(track);
@@ -56,7 +56,7 @@ export function renderStudioProject(container, data, {request, run, update, gene
             if(scene.status==="review")box.append(button("Accept this take",()=>run(async()=>update(await request("studio_accept",{job_id:scene.id,candidate_id:take.candidate_id})))));
             card.append(box);
         }
-        if(scene.status==="review")card.append(button("Reroll",()=>run(async()=>{update(await request("studio_reroll",{job_id:scene.id}));await generate("generate_next");})));
+        if(scene.status==="review")card.append(button("Retake",()=>run(async()=>{update(await request("studio_reroll",{job_id:scene.id}));await generate("generate");})));
         grid.append(card);
     }
 }

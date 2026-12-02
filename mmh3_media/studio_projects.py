@@ -164,7 +164,7 @@ def edit(output_root, project_id, expected, job_id, prompt, duration, references
         if abs(seconds - actual) > 1 / 48:
             _reflow(ledger, entry, seconds)
         elif entry["state"] == "review":
-            ledger = studio.review_action(ledger, "reroll")
+            ledger = studio.review_action(ledger, "reroll", job_id=job_id)
         ledger["studio"].setdefault("scenes", {})[index] = {"prompt": prompt, "references": references, "revision": current["revision"] + 1}
         ledger["studio"].pop("final_path", None)
         ledger["revision"] = revision + 1
@@ -217,12 +217,11 @@ def review(output_root, project_id, expected, job_id, action, candidate_id=""):
         ledger = studio.read(path)
         if expected != digest(ledger):
             raise ProjectStateConflict("Studio changed; refresh before reviewing")
-        if any(e["state"] == "running" for e in ledger["jobs"]):
-            raise MMH3ResourceError("Finish the running scene before reviewing")
+        # Other scenes may be drafting meanwhile; review_action refuses only this scene while it runs.
         entry = next((e for e in ledger["jobs"] if e["job_id"] == job_id and e["state"] == "review"), None)
         if entry is None or action not in {"accept", "reroll"}:
             raise MMH3ResourceError("Select a scene waiting for review")
-        updated = studio.review_action(ledger, action, candidate_id)
+        updated = studio.review_action(ledger, action, candidate_id, job_id)
         studio.store(path, updated)
     return state(output_root, project_id)
 
