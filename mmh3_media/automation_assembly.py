@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import math
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -10,7 +8,7 @@ from typing import Any, Mapping
 import torch
 
 from .archive import get_resource_payload, load_archive
-from .audio_finish import SEAM_CROSSFADE_MS, seam_samples, smooth_pcm_seam
+from .audio_finish import LOUDNESS_TARGETS, normalize_loudness, protected_audio, seam_crossfade_ms, seam_samples, smooth_pcm_seam
 from .automation_adapters import trim_audio_samples
 from .constants import AUDIO_SAMPLE_RATE, FPS
 from .errors import MMH3ResourceError
@@ -86,24 +84,6 @@ def _normalize_audio_tensor(waveform: torch.Tensor, *, name: str) -> torch.Tenso
     if not finite_pcm(value):
         raise MMH3ResourceError(f"{name} waveform contains NaN or Inf")
     return value
-
-
-def _seam_crossfade_ms(delivery: Mapping[str, Any], assembly_map: Mapping[str, Any]) -> float:
-    """Seam crossfade length: delivery policy, then assembly map, then MMH3_SEAM_CROSSFADE_MS; 0 disables."""
-    raw = delivery.get("seam_crossfade_ms", assembly_map.get(
-        "seam_crossfade_ms", os.environ.get("MMH3_SEAM_CROSSFADE_MS", SEAM_CROSSFADE_MS)))
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        value = math.nan
-    if not 0.0 <= value <= 100.0:
-        raise MMH3ResourceError(f"seam_crossfade_ms must be between 0 and 100; got {raw!r}")
-    return value
-
-
-def _protected_audio(packet: Any, descriptor: Mapping[str, Any] | None) -> bool:
-    saved = packet.manifest.get("extensions", {}).get("minimax_h3", {}).get("audio_preservation") or {}
-    return bool(saved.get("enabled")) and descriptor is not None and descriptor.get("id") == saved.get("output_resource_id")
 
 
 def _match_audio_channels(waveform: torch.Tensor, target_channels: int) -> torch.Tensor:
@@ -208,7 +188,12 @@ def assemble_chunk_packets(assembly_map: Mapping[str, Any]) -> ChunkAssemblyResu
     # before audio_trim_start); 0 ms disables. Protected PCM (the immutable
     # master, a chunk's protected soundtrack) is never rewritten: only generated
     # audio receives the crossfade delta.
-    seam_ms = _seam_crossfade_ms(delivery, assembly_map)
+    seam_ms = seam_crossfade_ms(delivery.get("seam_crossfade_ms", assembly_map.get("seam_crossfade_ms")))
+    # Optional delivery loudness (BS.1770, one static gain): only the returned VIDEO/AUDIO get it, once;
+    # the packet keeps the assembled PCM and records the gain as Save Video does.
+    loudness = str(delivery.get("loudness", assembly_map.get("loudness")) or "off")
+    if loudness not in LOUDNESS_TARGETS:
+        raise MMH3ResourceError(f"Unknown loudness target {loudness!r}; choose one of {', '.join(LOUDNESS_TARGETS)}")
     seam_max = seam_samples(AUDIO_SAMPLE_RATE, seam_ms)
     seams: list[dict[str, Any]] = []
     segment_start = 0
@@ -255,7 +240,7 @@ def assemble_chunk_packets(assembly_map: Mapping[str, Any]) -> ChunkAssemblyResu
             if waveform is None:
                 waveform = allocate_pcm(int(owned.shape[-2]), expected_samples, dtype=owned.dtype)
             copy_pcm(waveform, audio_cursor, owned)
-            protected = _protected_audio(packet, audio_desc)
+            protected = protected_audio(packet, audio_desc)
             if audio_cursor > 0 and seam_max and (protected or previous_protected):
                 seams.append({"boundary": audio_cursor, "mode": "skipped", "reason": "protected"})
             elif audio_cursor > 0 and seam_max:
@@ -351,6 +336,14 @@ def assemble_chunk_packets(assembly_map: Mapping[str, Any]) -> ChunkAssemblyResu
             "seam_smoothing": {"crossfade_ms": seam_ms, "max_samples": seam_max, "seams": seams},
         },
     })
+    delivered_video, delivered_audio, loudness_report = output_video, output_audio, None
+    if LOUDNESS_TARGETS[loudness] is not None and output_audio is not None:
+        gained, loudness_report = normalize_loudness(output_audio["waveform"], AUDIO_SAMPLE_RATE, loudness)
+        loudness_report["target"] = loudness
+        delivered_audio = {**output_audio, "waveform": gained}
+        delivered_video = StreamingStitchedVideo(tuple(videos), tuple(frame_counts), dimensions, delivered_audio, plan)
+        delivered_video.mmh3_delivery_loudness = loudness_report  # a later Save Video must not add another gain
+        report["delivery_loudness"] = loudness_report
     from .process_result import prepare_assembly_packet
     base_packet, report["source_controls"] = prepare_assembly_packet(packets)
     primary_latent = base_packet.get_primary("latent")
@@ -379,7 +372,9 @@ def assemble_chunk_packets(assembly_map: Mapping[str, Any]) -> ChunkAssemblyResu
             }
         }
     ).set_extension_value("mmh3_media", "automation_assembly", report)
-    return ChunkAssemblyResult(packet, output_video, output_audio, report)
+    if loudness_report is not None:
+        packet = packet.set_extension_value("mmh3_media", "delivery_loudness", loudness_report)
+    return ChunkAssemblyResult(packet, delivered_video, delivered_audio, report)
 
 
 __all__ = ["ChunkAssemblyResult", "assemble_chunk_packets", "load_immutable_lipsync_audio"]

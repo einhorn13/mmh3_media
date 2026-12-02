@@ -4,6 +4,7 @@ import hashlib
 import json
 from typing import Any, Mapping, Sequence
 
+from .audio_finish import LOUDNESS_TARGETS, seam_crossfade_ms as checked_seam_crossfade_ms
 from .errors import MMH3ResourceError
 
 
@@ -133,7 +134,7 @@ def _settings_with_hash(settings: Mapping[str, Any]) -> dict[str, Any]:
 
 def _validated_audio_delivery(
     *, audio_output_mode: str, master_gain_db: float, generated_gain_db: float, peak_limit: bool,
-    seam_crossfade_ms: float | None = None,
+    seam_crossfade_ms: float | None = None, loudness: str = "off",
 ) -> dict[str, Any]:
     output_mode = str(audio_output_mode or "master_only")
     if output_mode not in AUDIO_OUTPUT_MODES:
@@ -142,12 +143,13 @@ def _validated_audio_delivery(
     generated_gain = float(generated_gain_db)
     if not (-120.0 <= master_gain <= 24.0 and -120.0 <= generated_gain <= 24.0):
         raise MMH3ResourceError("F18 audio gains must be between -120 dB and +24 dB")
-    # Omitted = assembly default (MMH3_SEAM_CROSSFADE_MS, else 12 ms); 0 disables seam smoothing.
-    seam = {} if seam_crossfade_ms is None else {"seam_crossfade_ms": float(seam_crossfade_ms)}
-    if seam and not 0.0 <= seam["seam_crossfade_ms"] <= 100.0:
-        raise MMH3ResourceError("seam_crossfade_ms must be between 0 and 100")
+    # Omitted = 12 ms default; 0 disables seam smoothing.
+    seam = {} if seam_crossfade_ms is None else {"seam_crossfade_ms": checked_seam_crossfade_ms(seam_crossfade_ms)}
+    if loudness not in LOUDNESS_TARGETS:
+        raise MMH3ResourceError(f"Unknown loudness target {loudness!r}; choose one of {', '.join(LOUDNESS_TARGETS)}")
     return {
         **seam,
+        "loudness": loudness,
         "master_audio": "immutable_source_owner",
         "audio_output_mode": output_mode,
         "master_gain_db": master_gain,
@@ -161,7 +163,7 @@ def _validated_audio_delivery(
 
 def update_audio_delivery_policy(
     settings: Mapping[str, Any], *, audio_output_mode: str, master_gain_db: float,
-    generated_gain_db: float, peak_limit: bool, seam_crossfade_ms: float | None = None,
+    generated_gain_db: float, peak_limit: bool, seam_crossfade_ms: float | None = None, loudness: str = "off",
 ) -> dict[str, Any]:
     """Change only final F18 delivery mixing; generation/conditioning proof is unchanged."""
     if settings.get("contract") != SETTINGS_CONTRACT:
@@ -170,6 +172,7 @@ def update_audio_delivery_policy(
     updated["delivery_policy"] = _validated_audio_delivery(
         audio_output_mode=audio_output_mode, master_gain_db=master_gain_db,
         generated_gain_db=generated_gain_db, peak_limit=peak_limit, seam_crossfade_ms=seam_crossfade_ms,
+        loudness=loudness,
     )
     return _settings_with_hash(updated)
 
