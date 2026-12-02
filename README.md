@@ -25,7 +25,11 @@ Use a ComfyUI installation with MiniMax H3 support. This package targets ComfyUI
 
 To choose the duration or resolution, insert **H3 Video Settings** between **MMH3 Create** and **H3 Generate**.
 
-For editing, set `format` in **MMH3 Save Video** to `mov (ProRes 422 HQ)`: a 10-bit master with 24-bit PCM sound. In **Advanced**, `subtitles` writes `.srt` and `.vtt` files next to the video from the quoted lines and time codes in the prompt.
+The prompt editor of **MMH3 Create** checks the prompt structure against the MiniMax H3 prompt guide and lists hints; it never changes your text. **Insert H3 structure** adds the alignment line and empty fields of a mode.
+
+For editing, set **Encoding** in **MMH3 Save Result** to **Custom** and `format` to `mov (ProRes 422 HQ)`: a 10-bit master with 24-bit PCM sound. In **Advanced**, `loudness` applies one gain toward a delivery target such as −14 LUFS (the `.mmh3` keeps the original sound), `clean_head` warns about a click in the first 0.6 s or fades it out, `crf` sets the encoder quality (−1 keeps its default), and `subtitles` writes `.srt` and `.vtt` files next to the video from the quoted lines and time codes in the prompt.
+
+If a run stops after sampling, the sampled latent waits in `output/MMH3/_recovery` until the result is saved; open it in **H3 Re-decode Latent**.
 
 ## Use your own soundtrack
 
@@ -37,7 +41,7 @@ Use this for a full song or voice track. It needs the **H3 Ref2VA** model.
 
 1. Open [Long video](example_workflows/mmh3_long_video.json). Load a character image and the full audio track.
 2. In **MMH3 Long Video Studio**, name the project and set `scene_seconds` (5 to 15.1). The models are found automatically when the project is created; to pick other files, connect an **H3 Engine** to `engine`. Optional `shot_list`: one scene per paragraph, and `[6s]` at its start or end sets its length; the audio track still sets the total length.
-3. Run with `action` on `generate` (the **Generate drafts** button): every scene gets a draft in one run. A scene that fails is skipped and retried by the next `generate`. Pause in **MMH3 Runs** or cancel in ComfyUI to stop after the current scene.
+3. Run with `action` on `generate` (the **Generate drafts** button): every scene gets a draft in one run. A scene that fails is skipped and retried by the next `generate`. Pause in the MMH3 Runs side panel or cancel in ComfyUI to stop after the current scene.
 4. Watch the drafts. Select a weak take, run `retake` for that scene and `generate` again; `accept` keeps a specific take. Then run `assemble`: each scene uses its accepted take, otherwise its latest one, and the status names those scenes. The video and the `.mmh3` file appear in `output/<project>`.
 
 Run `generate` again with the same project name to resume after a restart; finished drafts and accepted takes stay. To extend one shot without a prepared track, use [Continue with references](example_workflows/mmh3_continue.json) instead.
@@ -48,10 +52,13 @@ Run `generate` again with the same project name to resume after a restart; finis
 | --- | --- |
 | Transfer a performance to another character | Open [Single-shot motion transfer](example_workflows/mmh3_motion_transfer.json). Load a source video and a character image. Describe both panels and the movement in **H3 Motion Transfer**. Set **width** and **height** for the output and **guide_width** for the source panel. A narrower guide uses less canvas space and retains the source proportions. The workflow saves only the generated right panel with the source soundtrack and frame rate. |
 | Continue a shot with the same subject | Open [Continue with references](example_workflows/mmh3_continue.json). Select the saved `.mmh3` in **Source**, choose an identity image and describe the next shot. Set **Review** to **Accept** when you want to continue from that take. To hold the face and color to the first frame of the scene in static or medium shots, set **Keystone** to **Chain root** in **Advanced**. To continue from an earlier point of the take, set **Continue from** in **Advanced**. Prompt time codes such as `[0s-2s]` count from the first new frame; `prompt_timing` = `whole_window` counts from the start of the window. |
-| Change the picture or sound | Open [Edit](example_workflows/mmh3_edit.json) and select a saved clip. The default regenerates the picture and keeps the sound. To keep the sound of another take, connect it to **Source B** and set **Audio from** to **Source B**. |
+| Change the picture or sound | Open [Edit](example_workflows/mmh3_edit.json) and select a saved clip. The default regenerates the picture and keeps the sound. To keep the sound of another take, leave **Edit** on **Video and audio** and connect that take to **Source B**: the result uses its sound. |
 | Loop a clip or add frames before it | In [Edit](example_workflows/mmh3_edit.json), set **Edit** to **Loop** or **Prepend**. **Loop** generates **gap_frames** that lead from the last frame back to the first; **Prepend** generates **New frames** that lead into the first frame. The video contains the whole clip and the new frames, with the source sound unchanged. Prompt time codes count from the first new frame; for **Loop** and **Bridge two clips**, `prompt_timing` = `whole_window` counts from the start of the window. |
 | Repair a few frames | In **Project Manager**, pin two takes and open the frame comparison. It shows a sync score and a sound check for each take, and a strip of where the takes differ; click the strip to jump there. Choose **Repair this interval**, select the take and mark the first and last frames. Generate the repair, then review the new draft. |
-| Upscale a clip | Open [Upscale](example_workflows/mmh3_upscale.json) and select a saved clip. It needs H3 latent upscale weights in `models/latent_upscale_models/`. |
+| Choose between takes | In **Project Manager**, give each take a rating and a note, search the takes or filter them by minimum rating. Accepting another take needs no new render. Going back to an earlier take makes the following scenes that continued exactly from it accepted again, if their archives are intact. Removed takes go to the trash. Takes are hard links to the saved files, so do not overwrite a take's file in place with another program. |
+| Upscale a clip | Open [Upscale](example_workflows/mmh3_upscale.json) and select a saved clip. It needs H3 latent upscale weights in `models/latent_upscale_models/`. The models come from **H3 Engine** and the tile size is chosen automatically; the plan is written under **H3 Refine**. |
 | Join clips | Open [Stitch](example_workflows/mmh3_stitch.json) to join clips with a cut or crossfade. |
 
 The [example workflows](example_workflows) also include [pose guidance](example_workflows/mmh3_control.json) and [inpainting](example_workflows/mmh3_inpaint.json). For batch jobs, use the [API templates](example_workflows/automation) with `python automation_runner.py --help`.
+
+The nodes MMH3 Compare, MMH3 Export, MMH3 Preview, H3 Conditioning Cache, H3 Prepare Keyframe, MMH3 Mask Timeline, MMH3 Mask For Segment, MMH3 Repair Compare, MMH3 Unpack, MMH3 Video Upscale, H3 Reference Cards, Prepare H3 Segment, MMH3 Preflight, MMH3 Reference Report, H3 Reference Image Size and Video Reference · Timeline are deprecated and will be removed in the next release.

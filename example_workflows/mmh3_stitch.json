@@ -250,6 +250,14 @@
           "widget": {
             "name": "color_match_decay_frames"
           }
+        },
+        {
+          "name": "loudness",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "loudness"
+          }
         }
       ],
       "outputs": [
@@ -291,7 +299,8 @@
         0,
         "Auto",
         0.85,
-        24
+        24,
+        "off"
       ]
     },
     {
@@ -348,12 +357,50 @@
           "link": null,
           "widget": {
             "name": "options"
-          }
+          },
+          "label": "Encoding"
         },
         {
           "name": "video",
           "type": "VIDEO",
           "link": 5
+        },
+        {
+          "name": "loudness",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "loudness"
+          }
+        },
+        {
+          "name": "clean_head",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clean_head"
+          }
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "crf"
+          }
+        },
+        {
+          "name": "subtitles",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "subtitles"
+          }
+        },
+        {
+          "name": "review_project",
+          "type": "STRING",
+          "link": null
         }
       ],
       "outputs": [
@@ -372,7 +419,11 @@
         "MMH3/Stitch",
         true,
         true,
-        "Auto"
+        "Auto",
+        "off",
+        "detect",
+        -1,
+        false
       ]
     },
     {

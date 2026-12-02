@@ -461,6 +461,38 @@
           "link": 4
         },
         {
+          "name": "loudness",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "loudness"
+          }
+        },
+        {
+          "name": "clean_head",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clean_head"
+          }
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "crf"
+          }
+        },
+        {
+          "name": "subtitles",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "subtitles"
+          }
+        },
+        {
           "name": "review_project",
           "type": "STRING",
           "link": null
@@ -482,7 +514,11 @@
         "MMH3/Edit",
         true,
         true,
-        "Auto"
+        "Auto",
+        "off",
+        "detect",
+        -1,
+        false
       ]
     },
     {

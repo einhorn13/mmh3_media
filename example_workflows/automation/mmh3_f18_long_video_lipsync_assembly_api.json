@@ -27,7 +27,11 @@
         "2",
         0
       ],
-      "codec": "auto"
+      "codec": "auto",
+      "loudness": "off",
+      "clean_head": "detect",
+      "crf": -1,
+      "subtitles": false
     }
   },
   "4": {

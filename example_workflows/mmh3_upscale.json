@@ -445,6 +445,30 @@
           }
         },
         {
+          "name": "clean_head",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clean_head"
+          }
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "crf"
+          }
+        },
+        {
+          "name": "subtitles",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "subtitles"
+          }
+        },
+        {
           "name": "review_project",
           "type": "STRING",
           "link": null
@@ -467,7 +491,10 @@
         true,
         true,
         "Auto",
-        "off"
+        "off",
+        "detect",
+        -1,
+        false
       ]
     },
     {
