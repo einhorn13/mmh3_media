@@ -49,6 +49,8 @@ class MMH3H3SegmentPrepare(io.ComfyNode):
                 io.Int.Input("height", default=0, min=0, max=16384, force_input=True),
                 io.Int.Input("frames", default=124, min=5, max=3600, force_input=True),
                 io.Int.Input("context_frames", default=39, min=39, max=3600, step=51, advanced=True),
+                io.Combo.Input("prompt_timing", options=["new_part", "whole_window"], default="new_part", advanced=True,
+                               tooltip="new_part: time codes such as At 00:01.500 or [0s-2s] count from the first new frame and are moved past the repeated context. whole_window: they count from the start of the generated window, context included."),
                 io.Combo.Input("task_family", options=["auto", "fl2va", "ref2va"], default="auto", advanced=True,
                                tooltip="Future conditioning for Continue. First segment/New scene use the source packet's generation mode."),
                 MMH3.Input("chain_packet", optional=True, tooltip="Reroll only: latest accepted chain. Source must be the target's parent."),
@@ -65,12 +67,13 @@ class MMH3H3SegmentPrepare(io.ComfyNode):
 
     @classmethod
     def execute(cls, packet, action, prompts, seed, clip, video_vae, width, height, frames,
-                context_frames=39, task_family="auto", audio_vae=None, chain_packet=None,
-                target_segment_id="", reanchor_image=None):
+                context_frames=39, prompt_timing="new_part", task_family="auto", audio_vae=None,
+                chain_packet=None, target_segment_id="", reanchor_image=None):
         plan = prepare_segment(_packet(packet), action=action, prompts=prompts, seed=seed,
                                frames=frames, context_frames=context_frames,
                                chain_packet=_packet(chain_packet) if chain_packet is not None else None,
-                               target_segment_id=target_segment_id, reanchor_image=reanchor_image)
+                               target_segment_id=target_segment_id, reanchor_image=reanchor_image,
+                               prompt_timing=prompt_timing)
         outputs, graph = build_segment_expansion(plan, clip=clip, video_vae=video_vae,
                                                  audio_vae=audio_vae, width=width, height=height,
                                                  task_family=task_family)

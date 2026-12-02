@@ -167,7 +167,7 @@ class ProjectManager:
             plan = candidate.manifest["extensions"]["mmh3_media"]["segment_plan"]
             records.append({"id": digest, "name": source.stem, "status": "review", "selected": False,
                 "ledger_sha256": plan["ledger_sha256"], "target_segment_id": plan["target_segment_id"],
-                "action": plan["action"], "prompt": plan["prompt"], "seed": plan["seed"],
+                "action": plan["action"], "prompt": plan.get("source_prompt", plan["prompt"]), "seed": plan["seed"],
                 **({"repair_id": plan["repair_id"]} if plan.get("repair_id") else {})})
         return self._edit(project_id, expected, edit)
 
@@ -241,6 +241,9 @@ class ProjectManager:
         plan.update(state="draft", operation="segment_repair", prompt=prompt, seed=seed, repair_id=binding["repair_id"], ledger_sha256=_ledger_digest(chain),
                     source_process_sha256=_ledger_digest(source.manifest["extensions"]["mmh3_media"].get("last_process")))
         plan.pop("filename_prefix", None)
+        # A repair prompt reaches the model as written, on the take's own timeline.
+        plan["source_prompt"] = prompt
+        plan.pop("prompt_timing", None)
         return (source.edit_metadata(prompt=prompt, seed=seed)
                 .set_extension_value("mmh3_media", "chain", chain)
                 .set_extension_value("mmh3_media", "segment_plan", plan))

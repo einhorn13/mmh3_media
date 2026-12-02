@@ -15,10 +15,12 @@ import torch
 
 from .av_edit import apply_av_edit_policy, video_frame_groups
 from .errors import MMH3ResourceError
-from .h3 import validate_h3_av_latent
+from .constants import AUDIO_LATENT_FPS, FPS
+from .h3 import nested_parts, validate_h3_av_latent
 
 CONTRACT = "mmh3_segment_repair_v1"
-FPS = 24
+# One 40 Hz audio cell lasts 25 ms; a 10 ms ramp keeps two fades inside one protected cell apart.
+AUDIO_FADE_SECONDS = 0.01
 REPAIR_MODES = ("replace", "masked", "seam")
 AUDIO_MODES = ("preserve", "regenerate", "follow_video")
 _SEAM_BASELINE_RADIUS = 4
@@ -103,6 +105,17 @@ def plan_segment_repair(latent: dict, *, mode: str = "replace", start_seconds: f
     edited, edit_report = apply_av_edit_policy(latent, video_policy="mask", audio_policy=audio_policy,
                                                video_mask=video_mask, audio_intervals=intervals)
     seams = [boundary for boundary in (eff_first, eff_last) if 0 < boundary < frames]
+    # New PCM is delivered exactly where the audio latent was editable, not on video frame edges.
+    active = (nested_parts(edited["noise_mask"])[1] > 0).flatten(0, -2).any(0).tolist()
+    edges = [i for i in range(len(active) + 1)
+             if (i < len(active) and active[i]) != (i > 0 and active[i - 1])]
+    audio_splice = {"grid_hz": AUDIO_LATENT_FPS, "cell_count": len(active),
+                    "cells": [list(pair) for pair in zip(edges[::2], edges[1::2])],
+                    "fade_seconds": AUDIO_FADE_SECONDS, "curve": "half_cosine",
+                    "fade_placement": "protected side of each seam",
+                    # Protected PCM changed by the fades; all other protected samples stay bit-exact.
+                    "protected_pcm_crossfaded_seconds": round(AUDIO_FADE_SECONDS * sum(
+                        (left > 0) + (right < len(active)) for left, right in zip(edges[::2], edges[1::2])), 6)}
     report = {
         "contract": CONTRACT, "mode": mode, "audio": audio, "frames": frames, "fps": FPS,
         "requested": {"start_frame": first, "end_frame": last,
@@ -110,9 +123,16 @@ def plan_segment_repair(latent: dict, *, mode: str = "replace", start_seconds: f
         "effective": {"start_frame": eff_first, "end_frame": eff_last, "latent_groups": groups,
                       "start_seconds": round(eff_first / FPS, 4), "end_seconds": round(eff_last / FPS, 4)},
         "context_before_frames": eff_first, "context_after_frames": frames - eff_last,
-        "seams": seams, "duration_preserved": True, "av_edit": edit_report,
+        "seams": seams, "audio_splice": audio_splice, "duration_preserved": True, "av_edit": edit_report,
     }
     return edited, report
+
+
+def _splice_note(splice: dict[str, Any] | None) -> str:
+    if not splice or not splice["protected_pcm_crossfaded_seconds"]:
+        return ""
+    return (f" ({splice['protected_pcm_crossfaded_seconds'] * 1000:.0f} ms of protected PCM crossfaded "
+            f"with {splice['curve']} fades)")
 
 
 def repair_summary(report: dict[str, Any]) -> str:
@@ -121,12 +141,30 @@ def repair_summary(report: dict[str, Any]) -> str:
         f" (requested {req['start_seconds']:.3f}–{req['end_seconds']:.3f} s, rounded to VAE groups)"
     return (f"Repair {report['mode']}: {eff['start_seconds']:.3f}–{eff['end_seconds']:.3f} s, "
             f"frames {eff['start_frame']}–{eff['end_frame']} of {report['frames']}{rounded}; "
-            f"{eff['latent_groups']} latent groups regenerate; audio {report['audio']}; "
+            f"{eff['latent_groups']} latent groups regenerate; audio {report['audio']}"
+            f"{_splice_note(report.get('audio_splice'))}; "
             f"context {report['context_before_frames']} before / {report['context_after_frames']} after.")
 
 
+def repair_audio_gain(splice: dict[str, Any], samples: int, rate: int) -> torch.Tensor:
+    """Weight of the decoded track per sample: 1 in editable cells, half-cosine ramps outside them."""
+    gain = torch.zeros(samples, dtype=torch.float64)
+    fade = round(splice["fade_seconds"] * rate)
+    ramp = 0.5 - 0.5 * torch.cos(math.pi * (torch.arange(fade, dtype=torch.float64) + 0.5) / max(fade, 1))
+    for left, right in splice["cells"]:
+        first = min(samples, round(left * rate / splice["grid_hz"]))
+        # The last cell may end past the PCM or before it; the clip end has no protected side.
+        last = samples if right == splice["cell_count"] else min(samples, round(right * rate / splice["grid_hz"]))
+        gain[first:last] = 1.0
+        lead = min(fade, first)
+        gain[first - lead:first] = torch.maximum(gain[first - lead:first], ramp[fade - lead:])
+        tail = min(fade, samples - last)
+        gain[last:last + tail] = torch.maximum(gain[last:last + tail], ramp.flip(0)[:tail])
+    return gain
+
+
 def deliver_repaired_audio(packet, decoded, audio_source):
-    """Keep the take's PCM outside the editable frames at its original sample rate."""
+    """Keep the take's PCM outside the editable audio cells at its original sample rate."""
     from .audio_preservation import checked_audio, fit_audio_samples, select_source_audio
     report = packet.manifest["extensions"]["minimax_h3"]["segment_repair"]
     primary = packet.get_primary("audio")
@@ -145,11 +183,9 @@ def deliver_repaired_audio(packet, decoded, audio_source):
     if waveform.shape[1] == 1:
         audio = audio.mean(dim=1, keepdim=True)
     audio = fit_audio_samples({"waveform": audio, "sample_rate": rate}, waveform.shape[-1])["waveform"]
-    first = round(report["effective"]["start_frame"] * rate / FPS)
-    last = round(report["effective"]["end_frame"] * rate / FPS)
-    result = waveform.clone()
-    result[..., first:last] = audio[..., first:last].to(result)
-    return {**original, "waveform": result}
+    gain = repair_audio_gain(report["audio_splice"], waveform.shape[-1], rate).to(waveform)
+    mixed = waveform * (1 - gain) + audio.to(waveform) * gain
+    return {**original, "waveform": torch.where(gain > 0, mixed, waveform)}
 
 
 def _frame_jump(video: torch.Tensor, index: int) -> float:
@@ -187,5 +223,6 @@ def compare_repair(original: torch.Tensor, repaired: torch.Tensor, report: dict[
     return torch.cat([original_f, divider, repaired_f], dim=2).clamp(0, 1), metrics
 
 
-__all__ = ["AUDIO_MODES", "CONTRACT", "REPAIR_MODES", "compare_repair", "effective_interval",
-           "plan_segment_repair", "repair_summary", "requested_interval"]
+__all__ = ["AUDIO_FADE_SECONDS", "AUDIO_MODES", "CONTRACT", "REPAIR_MODES", "compare_repair",
+           "deliver_repaired_audio", "effective_interval", "plan_segment_repair", "repair_audio_gain",
+           "repair_summary", "requested_interval"]

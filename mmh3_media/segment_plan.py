@@ -8,6 +8,7 @@ from .chain import start_chain, validate_chain, validate_reroll_source, commit_c
 from .chain import _packet_state_fingerprint
 from .core import MMH3Media
 from .errors import MMH3ResourceError
+from .prompt_timing import prompt_timing_summary, retime_prompt
 from .util import deep_copy_json, json_dumps_canonical
 
 
@@ -52,13 +53,15 @@ class SegmentPlan:
 
     @property
     def summary(self) -> str:
-        return f"Segment {self.info['prompt_index'] + 1} · {timing_summary(self.info['timing'])}"
+        parts = [f"Segment {self.info['prompt_index'] + 1}", timing_summary(self.info["timing"]),
+                 prompt_timing_summary(self.info["prompt_timing"]) if self.info.get("prompt_timing") else ""]
+        return " · ".join(part for part in parts if part)
 
 
 def prepare_segment(packet: MMH3Media, *, action: str, prompts: str = "", seed: int = -1,
                     frames: int = 124, context_frames: int = 39,
                     chain_packet: MMH3Media | None = None, target_segment_id: str = "",
-                    reanchor_image=None) -> SegmentPlan:
+                    reanchor_image=None, prompt_timing: str | None = None) -> SegmentPlan:
     """Select from accepted state only. Queueing a draft never advances the plan."""
     if action not in SEGMENT_ACTIONS:
         raise MMH3ResourceError(f"Unknown segment action {action!r}")
@@ -110,8 +113,12 @@ def prepare_segment(packet: MMH3Media, *, action: str, prompts: str = "", seed: 
         raise MMH3ResourceError("Each prompt between --- separators must be non-empty")
     if len(entries) > 1 and index >= len(entries):
         raise MMH3ResourceError("Prompt plan finished. Add a prompt or use a single prompt for all segments")
-    prompt = entries[min(index, len(entries) - 1)] if entries else str(packet.manifest.get("generation", {}).get("prompt") or "")
-    if not prompt.strip():
+    source_prompt = entries[min(index, len(entries) - 1)] if entries else str(packet.manifest.get("generation", {}).get("prompt") or "")
+    own = _namespace(packet).get("segment_plan") or {}
+    if not entries and own.get("source_prompt") and source_prompt == own.get("prompt"):
+        # The packet carries the retimed prompt of its own segment; time codes shift once, from what was written.
+        source_prompt = str(own["source_prompt"])
+    if not source_prompt.strip():
         raise MMH3ResourceError("Write a prompt or load a packet containing one")
     if seed < -1 or seed > 0xFFFFFFFFFFFFFFFF:
         raise MMH3ResourceError("Seed must be -1 or an unsigned 64-bit integer")
@@ -124,13 +131,17 @@ def prepare_segment(packet: MMH3Media, *, action: str, prompts: str = "", seed: 
     if preparation_action == "Reanchor" and reanchor_image is None:
         raise MMH3ResourceError("Reanchor requires an image; rerolling a reanchored segment requires its anchor again")
     timing = segment_timing(frames, context_frames if operation == "continuation" else 0)
+    prompt, prompt_report = retime_prompt(
+        source_prompt, context_frames=timing["context_frames"], frames=timing["generated_frames"],
+        mode=prompt_timing or (inherited.get("prompt_timing") or {}).get("mode") or "new_part")
     from .resolution import resolve_reference_set
     references = resolve_reference_set(packet, preset="all")
     info = {
         "contract": PLAN_CONTRACT, "state": "draft", "action": commit_action,
         "preparation_action": preparation_action,
         "operation": operation, "target_segment_id": target_segment_id if target else "",
-        "prompt_index": index, "prompts": text, "prompt": prompt, "seed": selected_seed,
+        "prompt_index": index, "prompts": text, "prompt": prompt, "source_prompt": source_prompt,
+        "prompt_timing": prompt_report, "seed": selected_seed,
         "parent_segment_id": (target or {}).get("parent_segment_id", chain["head_segment_id"]),
         "ledger_sha256": _ledger_digest(chain), "timing": timing,
         "reference_ids": [r.resource_id for r in references.resources],
