@@ -162,6 +162,20 @@ def take_binding(candidate_packet: MMH3Media) -> dict[str, Any] | None:
             "parent_state": parent["packet_state_fingerprint"]}
 
 
+def _same_parent(parent: Mapping[str, Any], binding: Mapping[str, Any]) -> bool:
+    """Whether the parent a take continues is in the state the take was rendered from.
+
+    A recorded fingerprint decides alone: switching a take back gives its segment a new
+    revision with the same state, and the takes continued from it stay valid. A binding
+    without one (older record) still needs the same revision. A parent without a
+    fingerprint never matches.
+    """
+    state = binding.get("parent_state")
+    if state:
+        return parent.get("packet_state_fingerprint") == state
+    return bool(parent.get("packet_state_fingerprint")) and parent.get("revision") == binding.get("parent_revision")
+
+
 def take_segment(chain: Mapping[str, Any], binding: Mapping[str, Any] | None) -> str:
     """Active segment a bound take can replace now, or "" when its context changed."""
     if not binding or chain.get("chain_id") != binding.get("chain_id"):
@@ -172,8 +186,7 @@ def take_segment(chain: Mapping[str, Any], binding: Mapping[str, Any] | None) ->
                    and item.get("handover") == binding["handover"]), None)
     parent_id = binding["parent_segment_id"]
     parent = next((item for item in segments if item.get("segment_id") == parent_id), None) if parent_id else chain.get("root_state")
-    if (target is None or not isinstance(parent, dict) or parent.get("revision") != binding["parent_revision"]
-            or parent.get("packet_state_fingerprint") != binding["parent_state"]
+    if (target is None or not isinstance(parent, dict) or not _same_parent(parent, binding)
             or (parent_id and parent.get("status") != "active")):
         return ""
     return target["segment_id"]
@@ -184,8 +197,7 @@ def _replaced_parent_reason(chain: Mapping[str, Any], binding: Mapping[str, Any]
     if not binding or chain.get("chain_id") != binding.get("chain_id") or not binding.get("parent_segment_id"):
         return ""
     parent = next((s for s in chain.get("segments") or [] if s.get("segment_id") == binding["parent_segment_id"]), None)
-    if parent is None or (parent.get("status") == "active" and parent.get("revision") == binding["parent_revision"]
-                          and parent.get("packet_state_fingerprint") == binding["parent_state"]):
+    if parent is None or (parent.get("status") == "active" and _same_parent(parent, binding)):
         return ""
     return (f"This take continues revision {binding['parent_revision']} of segment {int(parent.get('index', 0)) + 1}, "
             "which is no longer the accepted take there. Use that take for that segment again, or render this one again.")
@@ -194,7 +206,7 @@ def _replaced_parent_reason(chain: Mapping[str, Any], binding: Mapping[str, Any]
 def rebind_take(chain_packet: MMH3Media, candidate_packet: MMH3Media) -> MMH3Media:
     """Turn an already rendered take into a reroll of the segment its parent now has.
 
-    A sibling of the accepted take (same parent revision, same slot) becomes a
+    A sibling of the accepted take (same parent state, same slot) becomes a
     replacement for that segment without rendering. A take whose parent take is no
     longer accepted is refused with that reason; any other draft is returned unchanged
     and fails its usual ledger check. The draft's own ledger is kept.
