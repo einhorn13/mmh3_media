@@ -7,14 +7,19 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
+import torch
+
 from .core import MMH3Media
 from .errors import MMH3ResourceError
 from .util import deep_copy_json, json_dumps_canonical, utc_now_iso
 from .h3_resource_semantics import find_context_resource
+from .chain_drift import latent_video_stats, scene_drift, scene_root
 
 
 CHAIN_VERSION = 1
 _ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
+KEYSTONE_TAG = "chain-keystone"
+KEYSTONE_CONTRACT = "mmh3_chain_keystone_v1"
 
 
 @dataclass(frozen=True)
@@ -26,6 +31,8 @@ class ChainValidation:
     invalidated_segments: int
     should_reanchor: bool
     reasons: tuple[str, ...] = ()
+    drift: float | None = None
+    drift_threshold: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -36,12 +43,16 @@ class ChainValidation:
             "active_segments": self.active_segments,
             "invalidated_segments": self.invalidated_segments,
             "should_reanchor": self.should_reanchor,
+            "drift": self.drift,
+            "drift_threshold": self.drift_threshold,
             "reasons": list(self.reasons),
         }
 
     def summary(self) -> str:
         status = "READY" if self.ready else "BLOCKED"
-        suffix = " · re-anchor recommended" if self.should_reanchor else ""
+        suffix = f" · drift={self.drift:.3f}" if self.drift is not None else ""
+        suffix += f"/{self.drift_threshold:g}" if self.drift is not None and self.drift_threshold else ""
+        suffix += " · re-anchor recommended" if self.should_reanchor else ""
         return (
             f"{status} · F04 chain {self.chain_id or '(missing)'} · "
             f"active={self.active_segments} invalidated={self.invalidated_segments}{suffix}"
@@ -207,6 +218,7 @@ def start_chain(
     chain_id: str = "",
     scene_id: str = "",
     reanchor_every_segments: int = 4,
+    reanchor_drift_threshold: float | None = None,
 ) -> MMH3Media:
     if not isinstance(packet, MMH3Media):
         raise MMH3ResourceError("Expected an MMH3_MEDIA packet")
@@ -219,6 +231,10 @@ def start_chain(
     reanchor_every_segments = int(reanchor_every_segments)
     if reanchor_every_segments < 1:
         raise MMH3ResourceError("reanchor_every_segments must be at least one")
+    if reanchor_drift_threshold is not None:
+        reanchor_drift_threshold = float(reanchor_drift_threshold)
+        if not reanchor_drift_threshold > 0:
+            raise MMH3ResourceError("reanchor_drift_threshold must be positive; omit it to only record drift")
     resolved_chain_id = _clean_id(chain_id, label="chain_id") if chain_id else _new_id("chain")
     resolved_scene_id = (
         _clean_id(scene_id, label="scene_id")
@@ -238,6 +254,9 @@ def start_chain(
         },
         "segments": [],
     }
+    if reanchor_drift_threshold is not None:
+        # Opt-in: measured head drift then replaces the segment counter.
+        chain["policy"]["reanchor_drift_threshold"] = reanchor_drift_threshold
     root_outputs = _primary_resource_ids(packet)
     if root_outputs:
         chain["root_state"] = {
@@ -331,19 +350,37 @@ def validate_chain(packet: MMH3Media, *, require_head_state: bool = True) -> Cha
     except (TypeError, ValueError):
         interval = 4
         reasons.append("reanchor_every_segments is invalid.")
-    since_reanchor = 0
-    for item in reversed(active):
-        if item.get("handover") == "reanchor":
-            break
-        since_reanchor += 1
+    threshold = policy.get("reanchor_drift_threshold")
+    if threshold is not None:
+        try:
+            threshold = float(threshold)
+            if not threshold > 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            threshold = None
+            reasons.append("reanchor_drift_threshold is invalid.")
+    drift = (by_id.get(head) or {}).get("drift") if head else None
+    drift = float(drift) if isinstance(drift, (int, float)) and not isinstance(drift, bool) else None
+    if threshold is not None and drift is not None:
+        # Opt-in policy: measured head drift replaces the segment counter.
+        should_reanchor = drift >= threshold
+    else:
+        since_reanchor = 0
+        for item in reversed(active):
+            if item.get("handover") == "reanchor":
+                break
+            since_reanchor += 1
+        should_reanchor = bool(active) and since_reanchor >= interval
     return ChainValidation(
         not reasons,
         chain_id,
         head,
         len(active),
         len(invalidated),
-        bool(active) and since_reanchor >= interval,
+        should_reanchor,
         tuple(reasons),
+        drift,
+        threshold,
     )
 
 
@@ -391,6 +428,119 @@ def validate_reroll_source(
             except MMH3ResourceError as exc:
                 reasons.append(str(exc))
     return RerollSourceValidation(not reasons, target_segment_id, parent_id, tuple(reasons))
+
+
+def _primary_h3_video(packet: MMH3Media) -> tuple[torch.Tensor | None, dict[str, Any] | None]:
+    """Video part of the primary latent when it is a sampler H3 latent."""
+    from .h3 import nested_parts
+    from .h3_contract import h3_latent_contract_from_resource
+
+    resource = packet.get_primary("latent")
+    if resource is None:
+        return None, None
+    try:
+        if h3_latent_contract_from_resource(resource).get("origin") != "sampler_output":
+            return None, resource
+    except MMH3ResourceError:
+        return None, resource
+    return nested_parts(packet.ref(resource["id"]).materialize()["samples"])[0], resource
+
+
+def _keystone_resource(packet: MMH3Media) -> dict[str, Any] | None:
+    return next((item for item in packet.resources() if KEYSTONE_TAG in (item.get("tags") or [])), None)
+
+
+def _keystone_record(resource: dict[str, Any] | None) -> dict[str, Any]:
+    extensions = (resource or {}).get("extensions")
+    record = (extensions.get("mmh3_media") or {}).get("chain_keystone") if isinstance(extensions, dict) else None
+    return record if isinstance(record, dict) else {}
+
+
+def _record_scene_measurements(packet: MMH3Media, chain: dict[str, Any], segment: dict[str, Any]) -> MMH3Media:
+    """Record the drift of the accepted segment; a scene root also keeps its statistics and keystone slot.
+
+    The packet holds at most one keystone resource: the root slot of the scene it belongs to.
+    """
+    root = segment.get("scene_index") == 0
+    segment.pop("latent_stats", None)
+    segment.pop("drift", None)
+    existing = _keystone_resource(packet)
+    video, resource = _primary_h3_video(packet)
+    if video is None:
+        if root and existing is not None:
+            # A stale keystone of the previous scene must not anchor this one.
+            packet = packet.remove(resource_id=existing["id"], record_history=False)
+        return packet
+    stats = latent_video_stats(video)
+    drift = scene_drift(chain["segments"], segment, stats)
+    if drift is not None:
+        segment["drift"] = drift
+    if not root:
+        return packet
+    segment["latent_stats"] = stats
+    record = {
+        "contract": KEYSTONE_CONTRACT,
+        "chain_id": chain["chain_id"],
+        "scene_id": segment["scene_id"],
+        "segment_id": segment["segment_id"],
+        "segment_revision": segment["revision"],
+        "source_latent_resource_id": resource["id"],
+        "source_latent_revision": (resource.get("content") or {}).get("revision"),
+    }
+    packet, _ = packet.put_with_id(
+        {"samples": video[:1, :, :1].detach().to("cpu").clone()}, kind="latent", role="auxiliary",
+        name="Chain keystone", tags=[KEYSTONE_TAG], extensions={"mmh3_media": {"chain_keystone": record}},
+        mode="replace" if existing is not None else "add",
+        resource_id=existing["id"] if existing is not None else "", record_history=False,
+    )
+    return packet
+
+
+def chain_keystone(packet: MMH3Media) -> tuple[torch.Tensor, dict[str, Any]]:
+    """First video-latent slot [1,C,1,H,W] of the scene root the next continuation extends.
+
+    That scene is the scene of the prepared segment's parent (Reroll) or of the chain head.
+    Before any accepted segment the source itself is the root. Pass the result to
+    ``build_h3_continuation_handover(keystone_video=..., keystone_info=...)``. Only this
+    call reads the stored slot.
+    """
+    if not isinstance(packet, MMH3Media):
+        raise MMH3ResourceError("Expected an MMH3_MEDIA packet")
+    chain = _chain_from_packet(packet)
+    segments = [item for item in (chain or {}).get("segments") or [] if isinstance(item, dict)]
+    if not segments:
+        video, resource = _primary_h3_video(packet)
+        if video is None:
+            raise MMH3ResourceError("Keystone needs a source with a sampler H3 latent; turn Keystone off")
+        return video[:1, :, :1].detach().clone(), {
+            "source": "source_latent",
+            "latent_resource_id": resource["id"],
+            "latent_revision": (resource.get("content") or {}).get("revision"),
+        }
+    namespace = packet.manifest.get("extensions", {}).get("mmh3_media") or {}
+    plan = namespace.get("segment_plan") if isinstance(namespace.get("segment_plan"), dict) else {}
+    parent_id = str(plan.get("parent_segment_id") or "") if plan.get("state") == "draft" else ""
+    parent_id = parent_id or str(chain.get("head_segment_id") or "")
+    parent = next((item for item in segments if item.get("segment_id") == parent_id), None)
+    root = scene_root(segments, parent.get("scene_id")) if parent is not None else None
+    if root is None:
+        raise MMH3ResourceError("Keystone: the continued segment has no active scene root; turn Keystone off")
+    resource = _keystone_resource(packet)
+    record = _keystone_record(resource)
+    if resource is None or "latent_stats" not in root:
+        raise MMH3ResourceError(
+            "Keystone: the scene root has no stored sampler H3 latent slot; turn Keystone off or start a new scene"
+        )
+    if (record.get("segment_id"), record.get("segment_revision")) != (root["segment_id"], root.get("revision")):
+        raise MMH3ResourceError("Keystone of the chain root is stale; continue from the accepted chain head")
+    return packet.ref(resource["id"]).materialize()["samples"], {
+        "source": "chain_root",
+        "scene_id": record["scene_id"],
+        "segment_id": record["segment_id"],
+        "segment_revision": record["segment_revision"],
+        "resource_id": resource["id"],
+        "revision": (resource.get("content") or {}).get("revision"),
+    }
 
 
 def commit_chain_segment(
@@ -495,6 +645,7 @@ def commit_chain_segment(
     )
     segment.pop("invalidated_by", None)
     segment.pop("invalidated_at", None)
+    packet = _record_scene_measurements(packet, chain, segment)
     chain["head_segment_id"] = target_segment_id
     chain["active_scene_id"] = scene_id
     out = packet.set_extension_value("mmh3_media", "chain", chain).record_operation(

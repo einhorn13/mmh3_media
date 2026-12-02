@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any, Mapping
 
 import torch
 
@@ -24,9 +25,10 @@ class H3ContinuationPlan:
     copied_video_t: int
     copied_audio_t: int
     feather_audio_t: int
+    keystone: Mapping[str, Any] | None = field(default=None, compare=False)
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        data = {
             "ready": True,
             "contract": "minimax_h3_joint_av_continuation_v1",
             "source_frames": self.source_frames,
@@ -51,9 +53,14 @@ class H3ContinuationPlan:
                 "prompt_to_output_offset_seconds": -self.video_handover_frames / FPS,
             },
         }
+        if self.keystone:
+            # Slot 0 of the preserved context holds the chain root instead of the source tail.
+            data["keystone"] = dict(self.keystone)
+        return data
 
     def summary(self) -> str:
         feather = f", audio feather {self.audio_feather_frames}f" if self.audio_feather_frames else ""
+        feather += " · keystone slot 0" if self.keystone else ""
         return (
             f"READY · F02 continuation · target={self.target_frames}f · "
             f"video prefix={self.video_handover_frames}f · audio prefix={self.audio_handover_frames}f{feather} · "
@@ -68,11 +75,31 @@ class H3ContinuationResult:
     plan: H3ContinuationPlan
 
 
+def _apply_keystone(
+    target_video: torch.Tensor,
+    keystone_video: torch.Tensor | None,
+    keystone_info: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Replace preserved slot 0 with the chain root slot; the mask there stays 0."""
+    if keystone_video is None:
+        return None
+    expected = (1, int(target_video.shape[1]), 1, int(target_video.shape[-2]), int(target_video.shape[-1]))
+    if not isinstance(keystone_video, torch.Tensor) or tuple(keystone_video.shape) != expected:
+        raise MMH3ResourceError(
+            f"Keystone latent slot must have shape {list(expected)}; got "
+            f"{list(getattr(keystone_video, 'shape', ()))}. The chain root has another canvas; reanchor first."
+        )
+    target_video[:, :, :1] = keystone_video.to(device=target_video.device, dtype=target_video.dtype)
+    return {**dict(keystone_info or {}), "slots": 1, "mask": 0.0}
+
+
 def build_h3_target_from_prefix(
     prefix_latent: dict,
     *,
     target_frames: int = 124,
     audio_feather_frames: int = 0,
+    keystone_video: torch.Tensor | None = None,
+    keystone_info: Mapping[str, Any] | None = None,
 ) -> H3ContinuationResult:
     """Place an already aligned H3 joint AV prefix at the start of a fresh target."""
     prefix_info = validate_h3_av_latent(prefix_latent, strict_audio_length=True)
@@ -111,6 +138,7 @@ def build_h3_target_from_prefix(
     )
     target_video[:, :, :copied_video_t] = prefix_video
     target_audio[..., :copied_audio_t] = prefix_audio
+    keystone = _apply_keystone(target_video, keystone_video, keystone_info)
 
     video_mask = torch.ones_like(target_video)
     audio_mask = torch.ones_like(target_audio)
@@ -147,6 +175,7 @@ def build_h3_target_from_prefix(
         copied_video_t=copied_video_t,
         copied_audio_t=copied_audio_t,
         feather_audio_t=feather_audio_t,
+        keystone=keystone,
     )
     return H3ContinuationResult(target, plan)
 
@@ -191,11 +220,15 @@ def build_h3_continuation_handover(
     audio_feather_frames: int = 0,
     target_width: int = 0,
     target_height: int = 0,
+    keystone_video: torch.Tensor | None = None,
+    keystone_info: Mapping[str, Any] | None = None,
 ) -> H3ContinuationResult:
     """Build a fresh joint AV target with a copied source tail and per-stream denoise masks.
 
     This is a temporal handover, never concatenation: copied source values occupy the
     target prefix and the rest of the target is initialized to zero for sampling.
+    ``keystone_video`` ([1,C,1,H,W], see ``chain.chain_keystone``) replaces preserved
+    slot 0 with the chain root, so every segment is pulled towards the undrifted look.
     """
     if source_origin != "sampler_output":
         raise MMH3ResourceError(
@@ -261,6 +294,7 @@ def build_h3_continuation_handover(
     )
     target_video[:, :, :video_handover_t] = source_video[:, :, -video_handover_t:]
     target_audio[..., :audio_handover_t] = source_audio[..., -audio_handover_t:]
+    keystone = _apply_keystone(target_video, keystone_video, keystone_info)
 
     video_mask = torch.ones_like(target_video)
     audio_mask = torch.ones_like(target_audio)
@@ -297,5 +331,6 @@ def build_h3_continuation_handover(
         copied_video_t=video_handover_t,
         copied_audio_t=audio_handover_t,
         feather_audio_t=feather_audio_t,
+        keystone=keystone,
     )
     return H3ContinuationResult(target, plan)
