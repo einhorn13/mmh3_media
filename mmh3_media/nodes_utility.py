@@ -31,7 +31,7 @@ class MMH3Compare(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MMH3Compare",
+            node_id="MMH3Compare", is_deprecated=True,
             display_name="MMH3 Compare",
             category=CATEGORY + "/Advanced",
             description="Semantic packet comparison. Preview cache is ignored by default.",
@@ -53,7 +53,7 @@ class MMH3Export(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MMH3Export",
+            node_id="MMH3Export", is_deprecated=True,
             display_name="MMH3 Export",
             category=CATEGORY + "/Advanced",
             description="Export packet.json and resources into a normal directory tree for interoperability/debugging.",
@@ -82,7 +82,7 @@ class MMH3Preview(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MMH3Preview",
+            node_id="MMH3Preview", is_deprecated=True,
             display_name="MMH3 Preview",
             category=CATEGORY + "/Advanced",
             description=(

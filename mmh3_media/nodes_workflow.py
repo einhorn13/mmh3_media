@@ -16,7 +16,7 @@ LOGGER = logging.getLogger(__name__)
 class MMH3KeyframePrepare(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3KeyframePrepare", display_name="H3 Prepare Keyframe", category=CATEGORY + "/Generate",
+        return io.Schema(node_id="MMH3KeyframePrepare", is_deprecated=True, display_name="H3 Prepare Keyframe", category=CATEGORY + "/Generate",
             description="Preview the exact pixel canvas before connecting a first or last frame. crop preserves proportions and trims edges; contain adds borders; stretch is explicit.",
             inputs=[io.Image.Input("image"), io.Int.Input("width", default=1344, min=32, max=4096, step=32),
                     io.Int.Input("height", default=768, min=32, max=4096, step=32),
@@ -65,7 +65,7 @@ class MMH3PacketKeyframes(io.ComfyNode):
 class MMH3ReferenceCards(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3ReferenceCards", display_name="H3 Reference Cards", category=CATEGORY + "/References",
+        return io.Schema(node_id="MMH3ReferenceCards", is_deprecated=True, display_name="H3 Reference Cards", category=CATEGORY + "/References",
             description="Visual aliases, roles, scene activation and optional Follow timeline windows for video references. Queue once to discover connected references. Encoder-only affects every reference in this packet, not individual cards.",
             inputs=[MMH3.Input("packet"), io.String.Input("scene_id", default="scene_1"),
                     io.Combo.Input("conditioning", options=["encoder_and_vae", "encoder_only"], default="encoder_and_vae"),

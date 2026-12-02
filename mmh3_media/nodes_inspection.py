@@ -20,7 +20,7 @@ class MMH3Preflight(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MMH3Preflight",
+            node_id="MMH3Preflight", is_deprecated=True,
             display_name="MMH3 Preflight",
             category=CATEGORY + "/Advanced",
             description="F15 fail-closed preflight for packet geometry, H3 provenance, LoRAs and required runtime nodes. Does not load models.",

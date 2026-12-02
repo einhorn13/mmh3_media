@@ -148,7 +148,7 @@ class MMH3H3ReferenceImageSettings(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MMH3H3ReferenceImageSettings",
+            node_id="MMH3H3ReferenceImageSettings", is_deprecated=True,
             display_name="H3 Reference Image Size",
             category=CATEGORY + "/References",
             description="Choose native match/max sizing or cap reference images by their short edge before Ref2VA conditioning.",

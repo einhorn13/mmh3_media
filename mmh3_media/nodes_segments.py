@@ -35,7 +35,7 @@ class MMH3H3SegmentPrepare(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MMH3H3SegmentPrepare", display_name="Prepare H3 Segment", category=CATEGORY + "/Continue",
+            node_id="MMH3H3SegmentPrepare", is_deprecated=True, display_name="Prepare H3 Segment", category=CATEGORY + "/Continue",
             description="One accepted parent, one prompt plan. Repeating a draft never advances the plan. New scene uses fresh generation; Continue preserves the exact AV prefix.",
             inputs=[
                 MMH3.Input("packet", display_name="Source"),

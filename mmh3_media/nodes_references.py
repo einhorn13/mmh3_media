@@ -116,7 +116,7 @@ class MMH3ReferenceConfigure(io.ComfyNode):
 class MMH3VideoReferenceSettings(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3VideoReferenceSettings", display_name="Video Reference · Timeline", category=CATEGORY + "/References",
+        return io.Schema(node_id="MMH3VideoReferenceSettings", is_deprecated=True, display_name="Video Reference · Timeline", category=CATEGORY + "/References",
             description="Optional video reference and timeline switch. keep inherits saved settings; full disables slicing; follow_timeline enables F01/F02 windows.",
             inputs=[MMH3.Input("packet"),
                     io.Combo.Input("video_timing", options=["keep", "full", "follow_timeline"], default="keep"),
@@ -135,7 +135,7 @@ class MMH3ReferenceReport(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="MMH3ReferenceReport",
+            node_id="MMH3ReferenceReport", is_deprecated=True,
             display_name="MMH3 Reference Report",
             category=CATEGORY + "/References",
             description="Manifest-only F13 preflight: exact H3 presentation order, prompt tags, soundtrack bindings, filters and native limits.",

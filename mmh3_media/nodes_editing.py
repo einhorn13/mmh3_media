@@ -217,7 +217,7 @@ class MMH3BridgeMiddle(io.ComfyNode):
 class MMH3MaskTimeline(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3MaskTimeline", display_name="MMH3 Mask Timeline", category=CATEGORY + "/Continue",
+        return io.Schema(node_id="MMH3MaskTimeline", is_deprecated=True, display_name="MMH3 Mask Timeline", category=CATEGORY + "/Continue",
             description="Store a static mask or a tracked MASK batch with its FPS and source start, so every "
                         "segment and repeated context selects the mask shown at the same source instant.",
             inputs=[MMH3.Input("packet"), io.Mask.Input("mask"),
@@ -242,7 +242,7 @@ class MMH3MaskTimeline(io.ComfyNode):
 class MMH3MaskForSegment(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3MaskForSegment", display_name="MMH3 Mask For Segment", category=CATEGORY + "/Continue",
+        return io.Schema(node_id="MMH3MaskForSegment", is_deprecated=True, display_name="MMH3 Mask For Segment", category=CATEGORY + "/Continue",
             description="Select the stored mask for this segment's source interval (never stretched) and size it "
                         "to the latent. Connect MASK to MMH3 AV Edit Policy; preview shows the effective mask.",
             inputs=[MMH3.Input("packet"),
@@ -322,7 +322,7 @@ class MMH3RepairSegmentPlan(io.ComfyNode):
 class MMH3RepairCompare(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3RepairCompare", display_name="MMH3 Repair Compare", category=CATEGORY + "/Continue",
+        return io.Schema(node_id="MMH3RepairCompare", is_deprecated=True, display_name="MMH3 Repair Compare", category=CATEGORY + "/Continue",
             description="Side-by-side original | repaired frames and seam metrics, to check both seams before accepting.",
             inputs=[io.Image.Input("original"), io.Image.Input("repaired"),
                     io.String.Input("repair_info_json", default="{}", force_input=True)],
