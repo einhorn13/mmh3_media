@@ -1040,7 +1040,7 @@ class MMH3H3Redecode(io.ComfyNode):
 class MMH3H3CacheSettings(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3H3CacheSettings", display_name="H3 Conditioning Cache", category=CATEGORY + "/Advanced",
+        return io.Schema(node_id="MMH3H3CacheSettings", is_deprecated=True, display_name="H3 Conditioning Cache", category=CATEGORY + "/Advanced",
             description="Optional process-wide memory cache budget. Connect before Generate. Zero disables it; reducing the budget evicts old entries.",
             inputs=[MMH3.Input("packet"), io.Int.Input("memory_mb", default=256, min=0, max=65536),
                     io.Int.Input("entries", default=4, min=0, max=1024)],
