@@ -1,8 +1,8 @@
 """Editor hand-off: segment clips, WAV and an EDL/OTIO timeline from an assembly map.
 
 Each accepted segment file is delivered whole (repeated continuation context included)
-and trimmed by its source in-point, so the timeline holds exactly the assembled frames
-and an editor can still release the head back. Both tracks are on the 24 FPS frame
+and trimmed by its source in-point (and, after a Continue from cut, its out-point), so the
+timeline holds exactly the assembled frames and an editor can still release the head or tail back. Both tracks are on the 24 FPS frame
 clock (V1 and A1 cut on the same frames, as editors expect); the exact PCM ranges of the
 assembly map (``stitch.pcm_boundary``) are kept in clip metadata and ``editor.json``.
 Media paths are relative to the package folder, so it can be moved as a whole. No
@@ -36,6 +36,8 @@ NOTES = (
     "Clips may carry their own embedded audio; use A1 or master.wav and mute the clips' sound.",
     "Source timecodes assume every clip and WAV starts at 00:00:00:00.",
 )
+CUT_NOTE = ("A clip whose source out-point ends before its last frame was continued from an earlier point "
+            "(Continue from); its tail is another future of the take and is not in final.mp4.")
 
 
 def timecode(frame: int, fps: int = FPS) -> str:
@@ -206,7 +208,9 @@ def write_editor_package(directory: str | Path, segments: Sequence[Mapping[str, 
         video_file, mode = _export_video(packet, root, stem)
         clip = {"name": stem, "reel": f"S{number:03d}", "segment_id": item["segment_id"],
                 "revision": item["revision"], "sha256": item.get("sha256"), "video_file": video_file,
-                "video_mode": mode, "video_sha256": _sha256(root / video_file), "source_frames": source_out,
+                # The clip file is whole: a Continue from cut ends the used range before its last frame.
+                "video_mode": mode, "video_sha256": _sha256(root / video_file),
+                "source_frames": max(source_out, int(item.get("source_frames") or source_out)),
                 "source_in": source_in, "source_out": source_out, "record_in": cursor}
         descriptor = packet.get_primary("audio")
         if descriptor is not None:
@@ -241,7 +245,8 @@ def write_editor_package(directory: str | Path, segments: Sequence[Mapping[str, 
                "edl": "timeline.edl" if edl is not None else None,
                "transitions": "cut", "mix_seam_crossfade_ms": seams.get("crossfade_ms"),
                "mix_seams_smoothed": sum(1 for s in seams.get("seams", ()) if s.get("mode") != "skipped"),
-               "notes": list(NOTES) + ([] if edl is not None else ["No EDL: more than 999 CMX3600 events."]),
+               "notes": list(NOTES) + ([CUT_NOTE] if any(c["source_out"] < c["source_frames"] for c in clips) else [])
+                        + ([] if edl is not None else ["No EDL: more than 999 CMX3600 events."]),
                "clips": [{k: c.get(k) for k in ("name", "reel", "segment_id", "revision", "video_file", "video_mode",
                                                 "video_sha256", "source_in", "source_out", "record_in",
                                                 "audio_file", "audio_in", "audio_out", "audio_record_in")}

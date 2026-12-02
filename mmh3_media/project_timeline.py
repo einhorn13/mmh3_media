@@ -10,10 +10,30 @@ from pathlib import Path
 from .archive import load_archive
 from .project_index import load_project_archive
 from .errors import MMH3Error, MMH3ResourceError
+from .latent_cut import recorded_cut
 from .project_actions import _managed_directory, _require_digest, project_archive_lock
+from .project_facts import cached_fact
 from .project_review import build_project_review_state
 from .stitch import inspect_stitch_packet, pcm_boundary
 from .util import json_dumps_canonical, sha256_file
+
+
+def _archive_facts(path):
+    """Review head and decoded length of one saved archive, or None when it is not a valid packet."""
+    try:
+        packet = load_archive(path, verify="manifest")
+        saved = build_project_review_state(packet)
+        fact, _ = inspect_stitch_packet(packet)
+    except MMH3Error:
+        return None
+    head = next((s for s in saved.segments if s.segment_id == saved.head_segment_id), None)
+    return {"chain_id": saved.chain_id, "head_state_matches": bool(saved.head_state_matches),
+            "head": (head.segment_id, head.active_revision, head.packet_state_fingerprint) if head else None,
+            "frame_count": fact.get("frame_count"), "fps": fact.get("fps")}
+
+
+def _facts(path):
+    return cached_fact("project_archive", path, _archive_facts)
 
 
 def accepted_sources(manager, project_id, *, packet=None):
@@ -38,53 +58,92 @@ def accepted_sources(manager, project_id, *, packet=None):
         if path.resolve() != path or not path.is_file():
             continue
         try:
-            saved = build_project_review_state(load_archive(path, verify="manifest"))
-            if not saved.head_state_matches or saved.chain_id != view.chain_id:
-                continue
-            head = next((s for s in saved.segments if s.segment_id == saved.head_segment_id), None)
-            if head:
-                key = (head.segment_id, head.active_revision, head.packet_state_fingerprint)
-                sources.setdefault(key, path)
-        except MMH3Error:
+            saved = _facts(path)
+        except OSError:
             continue
+        if saved and saved["head_state_matches"] and saved["chain_id"] == view.chain_id and saved["head"]:
+            sources.setdefault(saved["head"], path)
     return packet, view, sources
+
+
+def _source_cut(row, previous):
+    """Continue from cut of ``previous`` recorded by the continuation ``row``: (cut, problem)."""
+    cut = recorded_cut(row["record"].get("segment_plan"))
+    if cut is None:
+        return None, ""
+    if previous["count"] != cut["source_frames"]:
+        return cut, "continues from a cut of a take with a different length than the saved previous segment"
+    if cut["frames"] <= previous["context"]:
+        return cut, "the source cut falls inside the previous segment's own context"
+    if row["context"] > cut["frames"]:
+        return cut, "continuation context reaches past the source cut"
+    return cut, ""
+
+
+def _ownership(rows):
+    """Set each accepted row's ``end`` (exclusive source frame) and the cut problems.
+
+    A continuation of a source cut at an earlier point (Continue from) ends the previous
+    segment at the cut, as Video Stitch context ownership does: the frames and PCM after
+    it are the source's other future and never reach the timeline, export or editor package.
+    """
+    problems = {}
+    for index, row in enumerate(rows):
+        row["end"], row["cut_frames"] = row["count"], 0
+        if not index or not row["context_applied"] or type(rows[index - 1]["count"]) is not int:
+            continue
+        previous = rows[index - 1]
+        cut, problem = _source_cut(row, previous)
+        if problem:
+            problems[index] = problem
+        elif cut:
+            previous["end"], previous["cut_frames"] = cut["frames"], cut["dropped_frames"]
+    return problems
 
 
 def project_timeline(manager, project_id, *, packet=None):
     packet, view, sources = accepted_sources(manager, project_id, packet=packet)
-    items, slots = [], []
-    cursor = 0
-    complete = True
+    items, slots, rows = [], [], []
     for segment in sorted(view.segments, key=lambda s: s.index):
         record = segment.to_dict()["record"]
         path = sources.get((segment.segment_id, segment.active_revision, segment.packet_state_fingerprint))
         timing = (record.get("segment_plan") or {}).get("timing") or {}
-        context = timing.get("context_frames", 0) if items and record.get("handover") == "continuation" else 0
-        count = None
-        fps = None
-        if path:
-            source = load_archive(path, verify="manifest")
-            fact, _ = inspect_stitch_packet(source, index=segment.index)
-            count = fact.get("frame_count")
-            fps = fact.get("fps")
+        applied = bool(items) and record.get("handover") == "continuation"
+        context = timing.get("context_frames", 0) if applied else 0
+        fact = (_facts(path) or {}) if path else {}
+        count, fps = fact.get("frame_count"), fact.get("fps")
         known = (fps == 24 and type(count) is int and count > 0 and type(context) is int and 0 <= context < count
-                 and (not items or record.get("handover") != "continuation" or "context_frames" in timing))
-        owned = count - context if known else None
+                 and (not applied or "context_frames" in timing))
         item = {"segment_id": segment.segment_id, "revision": segment.active_revision,
             "index": segment.index, "scene_id": segment.scene_id,
             "parent_segment_id": segment.parent_segment_id,
             "file": manager.selector(path) if path else None, "available": path is not None,
             "status": segment.status, "handover": record.get("handover"),
-            "context_frames": context if known else None, "owned_frames": owned,
-            "duration_seconds": owned / 24 if known else None,
-            "start_seconds": cursor / 24 if complete and known and segment.status == "accepted" else None}
+            "context_frames": context if known else None, "owned_frames": None,
+            "duration_seconds": None, "start_seconds": None}
         slots.append(item)
         if segment.status == "accepted":
             items.append(item)
-            if known:
-                cursor += owned
-            else:
-                complete = False
+            rows.append({"item": item, "record": record, "known": known, "context_applied": applied,
+                         "count": count if known else None, "context": context if known else 0})
+        elif known:
+            item.update(owned_frames=count - context, duration_seconds=(count - context) / 24)
+    problems = _ownership(rows)
+    cursor, complete = 0, True
+    for index, row in enumerate(rows):
+        item = row["item"]
+        if index in problems:
+            row["known"] = False
+            item["timing_problem"] = problems[index]
+        if not row["known"]:
+            complete = False
+            item["context_frames"] = None
+            continue
+        owned = row["end"] - row["context"]
+        item.update(owned_frames=owned, duration_seconds=owned / 24, start_seconds=cursor / 24 if complete else None)
+        if row["cut_frames"]:
+            item["cut_frames"] = row["cut_frames"]
+        cursor += owned
     return {"state_digest": view.state_digest, "segments": items, "slots": slots,
             "duration_seconds": cursor / 24 if complete else None, "timing_complete": complete}
 
@@ -101,7 +160,7 @@ def segment_media_path(manager, project_id, segment_id):
 def assembly_preview(manager, project_id, expected):
     packet, view, sources = accepted_sources(manager, project_id)
     _require_digest(view.state_digest, expected)
-    items, errors, frames, dimensions = [], [], 0, None
+    rows, errors, dimensions = [], [], None
     previous_id = ""
     for segment in sorted(view.segments, key=lambda s: s.index):
         if segment.status != "accepted":
@@ -118,7 +177,8 @@ def assembly_preview(manager, project_id, expected):
         if dimensions is None and fact.get("dimensions"):
             dimensions = tuple(fact["dimensions"])
         context = 0
-        if items and record.get("handover") == "continuation":
+        applied = bool(rows) and record.get("handover") == "continuation"
+        if applied:
             timing = (record.get("segment_plan") or {}).get("timing") or {}
             context = timing.get("context_frames")
             if type(context) is not int or context < 1:
@@ -129,26 +189,38 @@ def assembly_preview(manager, project_id, expected):
         count = fact.get("frame_count") or 0
         if count <= context:
             errors.append(f"Segment {segment.index + 1}: no new video frames after context")
-        owned = max(0, count - context)
+        rows.append({"segment": segment, "record": record, "path": path, "source": source, "fact": fact,
+                     "count": count, "context": context, "context_applied": applied})
+        previous_id = segment.segment_id
+    for index, problem in _ownership(rows).items():
+        errors.append(f"Segment {rows[index]['segment'].index + 1}: {problem}; refusing to guess trim")
+    items, frames = [], 0
+    for row in rows:
+        segment, path, context = row["segment"], row["path"], row["context"]
+        owned = max(0, row["end"] - context)
         audio_start = pcm_boundary(context)
         audio_end = audio_start + pcm_boundary(frames + owned) - pcm_boundary(frames)
-        if audio_end > (fact.get("audio_samples") or 0):
+        if audio_end > (row["fact"].get("audio_samples") or 0):
             errors.append(f"Segment {segment.index + 1}: decoded audio is too short for exact assembly; resave with complete audio")
         digest, size = sha256_file(path)
         if re.fullmatch(r"[0-9a-f]{64}", path.stem) and digest != path.stem:
             errors.append(f"Segment {segment.index + 1}: saved artifact hash differs from its registered identity")
-        items.append({"segment_id": segment.segment_id, "revision": segment.active_revision,
+        item = {"segment_id": segment.segment_id, "revision": segment.active_revision,
             "index": segment.index, "file": manager.selector(path), "sha256": digest, "size": size,
-            "packet_id": source.manifest["id"], "video_trim_start_frame": context,
-            "video_trim_end_frame": count, "audio_trim_start": audio_start, "audio_trim_end": audio_end,
-            "output_start_frame": frames, "owned_frames": owned})
+            "packet_id": row["source"].manifest["id"], "video_trim_start_frame": context,
+            "video_trim_end_frame": row["end"], "audio_trim_start": audio_start, "audio_trim_end": audio_end,
+            "output_start_frame": frames, "owned_frames": owned}
+        if row["cut_frames"]:  # only a cut adds keys: an uncut plan (and its digest) stays as it was
+            item.update(source_frames=row["count"], cut_frames=row["cut_frames"])
+        items.append(item)
         frames += owned
-        previous_id = segment.segment_id
     if not items:
         errors.append("No accepted saved segments to assemble")
     result = {"state_digest": expected, "ready": not errors, "errors": errors,
         "segments": items, "output_frames": frames, "output_audio_samples": pcm_boundary(frames),
-        "duration_seconds": frames / 24, "policy": "Accepted revisions only. Repeated continuation context is removed from video and audio. Scene changes use cuts."}
+        "duration_seconds": frames / 24, "policy": "Accepted revisions only. Repeated continuation context is removed from video and audio. "
+                  + ("A segment continued from an earlier point of its parent ends that parent at the cut. "
+                     if any(row["cut_frames"] for row in rows) else "") + "Scene changes use cuts."}
     result["assembly_digest"] = hashlib.sha256(json_dumps_canonical(result).encode()).hexdigest()
     return result
 
