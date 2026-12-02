@@ -69,8 +69,8 @@ def _claims(packet, frames: int) -> tuple[str, int, int, Any, Any, str]:
     return "", 0, 0, None, None, ""
 
 
-def context_stitch_windows(packets: Sequence[Any], frame_counts: Sequence[int], overlap_frames: int = 0, *,
-                           tail_trim: bool = False) -> list[dict[str, Any]]:
+def context_stitch_windows(packets: Sequence[Any], frame_counts: Sequence[int],
+                           overlap_frames: int = 0) -> list[dict[str, Any]]:
     """Per-segment source windows that count frames copied from an adjacent source once.
 
     A context is removed only when the adjacent packet is provably the clip it was copied
@@ -78,9 +78,7 @@ def context_stitch_windows(packets: Sequence[Any], frame_counts: Sequence[int], 
     keeps ``overlap_frames`` of each removed context so the transition runs between two
     renderings of the same frames and the assembled timeline is not shortened. A Loop as the
     last segment wraps onto the first one: its copy of the clip head is dropped outright.
-
-    ``tail_trim`` declares that the consumer trims a window starting at frame 0 (a Prepend);
-    streaming_stitch still plays such a source from 0 to its end, so the default refuses it.
+    A Prepend keeps its own frames and drops its copy of the next clip's head.
     """
     overlap = int(overlap_frames)
     windows = []
@@ -110,10 +108,6 @@ def context_stitch_windows(packets: Sequence[Any], frame_counts: Sequence[int], 
                 f"the transition ({overlap} frames) must be shorter")
         start = left - overlap if applied and left else 0
         end = frames - right + (0 if wraps else overlap) if applied and right else frames
-        if start == 0 and end < frames and not tail_trim:
-            raise MMH3ResourceError(
-                f"Segment {index} is a Prepend result, and Video Stitch cannot yet drop its copy of the next clip's "
-                "head. Use the H3 Edit video output, which already joins the new frames and the clip.")
         windows.append({"index": index, "kind": kind or None, "applied": applied, "note": note or None,
                         "context_frames": [left, right], "start_frame": start, "end_frame": end})
     # PCM follows the absolute output clock: each slice has exactly the length its output span needs.
