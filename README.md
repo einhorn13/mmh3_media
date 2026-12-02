@@ -23,7 +23,22 @@ Use a ComfyUI installation with MiniMax H3 support. This package targets ComfyUI
 2. In **MMH3 Create**, describe what happens in the shot and what you want to hear. The example already has a prompt if you want to try it as it is.
 3. Leave **H3 Engine** on **Auto** and click **Run**. **H3 Generate** makes the clip. The save node writes the video and the `.mmh3` file in the ComfyUI output folder using the prefix `MMH3/QuickStart`.
 
-To choose the duration or resolution, insert **H3 Video Settings** between **MMH3 Create** and **H3 Generate**. To use your own soundtrack, drop the audio file into **MMH3 Create** and choose **Keep source** under **Source audio** in **H3 Generate**.
+To choose the duration or resolution, insert **H3 Video Settings** between **MMH3 Create** and **H3 Generate**.
+
+## Use your own soundtrack
+
+Connect a **Load Audio** node to the `source_audio` input of **H3 Generate**, then choose **Keep source** under **Source audio**. The clip length comes from **H3 Video Settings**, not from the track. With **Audio fit** on **cut**, a longer track is trimmed and a shorter one is padded with silence; **stretch** fits the whole track into the clip without changing its pitch. The saved clip plays your audio rather than a regenerated copy.
+
+## Make a long video
+
+Use this for a full song or voice track. It needs the **H3 Ref2VA** model.
+
+1. Open [Long video](example_workflows/mmh3_long_video.json). Load a character image and the full audio track.
+2. In **MMH3 Long Video Studio**, select your four model files, name the project and set `scene_seconds` (5 to 15.1).
+3. Run with `action` on `generate_next`. Set `action` to `accept` and run to keep the take, or to `reroll` and then `generate_next` for another one. Repeat for each scene.
+4. Set `action` to `assemble` and run. The video and the `.mmh3` file appear in `output/<project>`.
+
+Run again with the same project name to resume after a restart. To render every scene without stopping, turn `review_takes` off and `auto_continue` on before the first run. To extend one shot without a prepared track, use [Continue with references](example_workflows/mmh3_continue_references.json) instead.
 
 ## Work with a saved clip
 
@@ -36,4 +51,4 @@ To choose the duration or resolution, insert **H3 Video Settings** between **MMH
 | Upscale a clip | Open [Upscale](example_workflows/mmh3_upscale.json) and select a saved clip. It needs H3 latent upscale weights in `models/latent_upscale_models/`. |
 | Join clips | Open [Stitch](example_workflows/mmh3_f05_stitch.json) to join clips with a cut or crossfade. |
 
-The [example workflows](example_workflows) also include pose guidance, inpainting and long videos. For batch jobs, use the [API templates](example_workflows/automation) with `python automation_runner.py --help`.
+The [example workflows](example_workflows) also include pose guidance and inpainting. For batch jobs, use the [API templates](example_workflows/automation) with `python automation_runner.py --help`.

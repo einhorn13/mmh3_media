@@ -1,0 +1,376 @@
+{
+  "id": "a6def5ef-b49a-418c-a32b-94cdf8cc58a4",
+  "revision": 0,
+  "groups": [
+    {
+      "id": 1,
+      "title": "01 · IMAGE AND SOUNDTRACK",
+      "bounding": [
+        65,
+        65,
+        490,
+        900
+      ],
+      "color": "#355070",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "02 · GENERATE / REVIEW / ASSEMBLE",
+      "bounding": [
+        635,
+        65,
+        530,
+        1285
+      ],
+      "color": "#8d6a4a",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "03 · HOW TO USE",
+      "bounding": [
+        1205,
+        65,
+        530,
+        785
+      ],
+      "color": "#52796f",
+      "font_size": 24,
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.55,
+      "offset": [
+        0,
+        0
+      ]
+    }
+  },
+  "version": 0.4,
+  "nodes": [
+    {
+      "title": "01 · Character image",
+      "size": [
+        440,
+        490
+      ],
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "pos": [
+        90,
+        125
+      ],
+      "id": 1,
+      "type": "LoadImage",
+      "inputs": [
+        {
+          "name": "image",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "image"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            1
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        ""
+      ]
+    },
+    {
+      "title": "02 · Full soundtrack",
+      "size": [
+        440,
+        200
+      ],
+      "properties": {
+        "Node name for S&R": "LoadAudio"
+      },
+      "pos": [
+        90,
+        690
+      ],
+      "id": 2,
+      "type": "LoadAudio",
+      "inputs": [
+        {
+          "name": "audio",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "AUDIO",
+          "type": "AUDIO",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "widgets_values": [
+        ""
+      ]
+    },
+    {
+      "title": "03 · Long Video Studio",
+      "size": [
+        480,
+        1150
+      ],
+      "properties": {
+        "Node name for S&R": "MMH3LongVideoStudio"
+      },
+      "pos": [
+        660,
+        125
+      ],
+      "id": 3,
+      "type": "MMH3LongVideoStudio",
+      "inputs": [
+        {
+          "name": "project",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "project"
+          }
+        },
+        {
+          "name": "action",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "action"
+          }
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "prompt"
+          }
+        },
+        {
+          "name": "model_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "model_name"
+          }
+        },
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        },
+        {
+          "name": "video_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "video_vae_name"
+          }
+        },
+        {
+          "name": "audio_vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "audio_vae_name"
+          }
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "width"
+          }
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "height"
+          }
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "steps"
+          }
+        },
+        {
+          "name": "scene_seconds",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "scene_seconds"
+          }
+        },
+        {
+          "name": "context_seconds",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "context_seconds"
+          }
+        },
+        {
+          "name": "review_takes",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "review_takes"
+          }
+        },
+        {
+          "name": "auto_continue",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "auto_continue"
+          }
+        },
+        {
+          "name": "candidate_id",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "candidate_id"
+          }
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 1
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 2
+        },
+        {
+          "name": "references",
+          "type": "MMH3_MEDIA",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "ledger_json",
+          "type": "STRING",
+          "links": []
+        },
+        {
+          "name": "path",
+          "type": "STRING",
+          "links": []
+        },
+        {
+          "name": "status",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "mmh3_studio/my_video",
+        "generate_next",
+        "Use <Picture 1> as the identity reference. Follow @master_audio exactly for singing timing and mouth articulation. Stable identity, natural motion.",
+        "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "minimax_h3_video_vae_int8_convrot.safetensors",
+        "minimax_h3_audio_vae_fp32.safetensors",
+        768,
+        448,
+        20,
+        8.0,
+        0.5,
+        true,
+        false,
+        ""
+      ]
+    },
+    {
+      "title": "How to use",
+      "size": [
+        480,
+        650
+      ],
+      "pos": [
+        1230,
+        125
+      ],
+      "id": 4,
+      "type": "MarkdownNote",
+      "inputs": [
+        {
+          "name": "text",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "text"
+          }
+        }
+      ],
+      "outputs": [],
+      "widgets_values": [
+        "# Long video to your own soundtrack\n\n1. Load one character image and the full audio track. The track sets the length of the video.\n2. In **MMH3 Long Video Studio**, pick the four model files installed on your machine: H3 Ref2VA, the Qwen3-VL text encoder, the H3 video VAE and the H3 audio VAE. The names saved in this example may differ from yours; if ComfyUI reports `Value not in list`, choose your files in these four fields.\n3. Set a project name, the prompt, the size and `scene_seconds` (5 to 15.1).\n4. Run with `generate_next` and watch the take. Switch `action` to `accept` and run to keep it, or to `reroll` and then `generate_next` for another take. Repeat for every scene.\n5. When all scenes are accepted, set `action` to `assemble` and run. The final MP4 and the `.mmh3` archive appear in `output/<project>`.\n\nTo render everything without stopping, turn `review_takes` off and `auto_continue` on before the first run of a new project.\n\nThe project name is the save slot. Run again with the same name to resume after a restart; sources, models and size stay as they were on the first run. Use a new name for a different image, track or settings. Stop a run with the normal ComfyUI cancel button; `recover` cleans up after an interrupted run and `inspect` shows the current state."
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      3,
+      15,
+      "IMAGE"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      16,
+      "AUDIO"
+    ]
+  ],
+  "last_node_id": 4,
+  "last_link_id": 2,
+  "definitions": {
+    "subgraphs": []
+  }
+}
