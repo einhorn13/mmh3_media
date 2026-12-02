@@ -315,46 +315,28 @@ def _composite_mask(plan: SpatialTilePlan, tile: SpatialTile, claimed: torch.Ten
     if plan.blend_mode == "hard":
         return owner.to(dtype=torch.float32)
     alpha = owner.to(dtype=torch.float32)
+    # Ramp only inside each previous intersection: outside it the canvas may still
+    # hold unprocessed source, so the first writer of a pixel keeps alpha 1.
     for previous_index in tile.overlaps_previous:
         previous = plan.tiles[previous_index].write_rect
-        left = max(rect.x, previous.x)
-        top = max(rect.y, previous.y)
-        right = min(rect.right, previous.right)
-        bottom = min(rect.bottom, previous.bottom)
-        overlap_width = right - left
-        overlap_height = bottom - top
-        if overlap_width <= 0 or overlap_height <= 0:
+        left = max(rect.x, previous.x) - rect.x
+        top = max(rect.y, previous.y) - rect.y
+        right = min(rect.right, previous.right) - rect.x
+        bottom = min(rect.bottom, previous.bottom) - rect.y
+        if right <= left or bottom <= top:
             continue
+        weight = torch.ones(bottom - top, right - left, device=alpha.device, dtype=alpha.dtype)
         previous_center_x = previous.x + previous.width / 2.0
         current_center_x = rect.x + rect.width / 2.0
         previous_center_y = previous.y + previous.height / 2.0
         current_center_y = rect.y + rect.height / 2.0
-        if previous_center_x < current_center_x:
-            start = 0
-            available = rect.width - start
-            width = min(overlap_width, available)
-            if width > 0:
-                ramp = _blend_ramp(width, mode=plan.blend_mode, device=alpha.device)
-                alpha[:, start : start + width] *= ramp.unsqueeze(0)
-        elif previous_center_x > current_center_x:
-            end = rect.width
-            width = min(overlap_width, end)
-            if width > 0:
-                ramp = torch.flip(_blend_ramp(width, mode=plan.blend_mode, device=alpha.device), dims=(0,))
-                alpha[:, end - width : end] *= ramp.unsqueeze(0)
-        if previous_center_y < current_center_y:
-            start = 0
-            available = rect.height - start
-            height = min(overlap_height, available)
-            if height > 0:
-                ramp = _blend_ramp(height, mode=plan.blend_mode, device=alpha.device)
-                alpha[start : start + height, :] *= ramp.unsqueeze(1)
-        elif previous_center_y > current_center_y:
-            end = rect.height
-            height = min(overlap_height, end)
-            if height > 0:
-                ramp = torch.flip(_blend_ramp(height, mode=plan.blend_mode, device=alpha.device), dims=(0,))
-                alpha[end - height : end, :] *= ramp.unsqueeze(1)
+        if previous_center_x != current_center_x:
+            ramp = _blend_ramp(right - left, mode=plan.blend_mode, device=alpha.device)
+            weight *= (ramp if previous_center_x < current_center_x else torch.flip(ramp, dims=(0,))).unsqueeze(0)
+        if previous_center_y != current_center_y:
+            ramp = _blend_ramp(bottom - top, mode=plan.blend_mode, device=alpha.device)
+            weight *= (ramp if previous_center_y < current_center_y else torch.flip(ramp, dims=(0,))).unsqueeze(1)
+        alpha[top:bottom, left:right] = torch.minimum(alpha[top:bottom, left:right], weight)
     return alpha
 
 
