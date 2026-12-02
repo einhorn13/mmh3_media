@@ -68,7 +68,7 @@ from .project_actions import (
     prepare_project_reopen, accept_project_segment, publish_project_segment,
 )
 from .branching import build_project_branch
-from .stitch import DecodedSegment, StitchCompatibility, StitchPlan, StitchResult, inspect_stitch_packets, materialize_decoded_segment, pcm_boundary, stitch_decoded_segments
+from .stitch import StitchCompatibility, StitchPlan, inspect_stitch_packets, pcm_boundary
 from .streaming_stitch import StreamingSegment, StreamingStitchResult, StreamingStitchedVideo, build_streaming_stitch, iter_stitched_rgb_frames, materialize_streaming_segment
 from .lora_reapply import LoRAReapplyDiagnostic, LoRAReapplyExpansion, LoRAReapplyPlan, build_high_sigma_lora_plan, build_lora_reapply_expansion
 from .latent_upscale import (
@@ -363,10 +363,8 @@ __all__ = [
     "ChainCommitResult",
     "ChainValidation",
     "RerollSourceValidation",
-    "DecodedSegment",
     "StitchCompatibility",
     "StitchPlan",
-    "StitchResult",
     "StreamingSegment",
     "StreamingStitchResult",
     "StreamingStitchedVideo",
@@ -444,7 +442,6 @@ __all__ = [
     "list_resources",
     "lora_provenance_summary",
     "materialize_resource",
-    "materialize_decoded_segment",
     "materialize_streaming_segment",
     "pcm_boundary",
     "pack_h3_result",
@@ -457,7 +454,6 @@ __all__ = [
     "select_resource",
     "set_generation_loras",
     "start_chain",
-    "stitch_decoded_segments",
     "iter_stitched_rgb_frames",
     "normalize_generation_loras",
     "unpack_primary",

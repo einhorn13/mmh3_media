@@ -21,7 +21,8 @@ class MMH3VideoStitch(io.ComfyNode):
                 "Streaming decoded RGB/PCM stitch. Auto Seamless analyzes scene continuity and motion inside "
                 "the fixed overlap, choosing either a crossfade or a motion-safe ownership cut. Seam-local "
                 "exposure/white-balance/contrast correction is suppressed for detected scene changes and decays "
-                "back to the source look."
+                "back to the source look. Context that a continuation or bridge copied from the adjacent "
+                "segment is counted once."
             ),
             inputs=[
                 io.Autogrow.Input("segments",
@@ -79,11 +80,18 @@ class MMH3VideoStitch(io.ComfyNode):
         if not isinstance(dimensions, list) or len(dimensions) != 2:
             raise MMH3ResourceError("F05 streaming assembly requires manifest dimensions")
         streams = [materialize_streaming_segment(packet, fact) for packet, fact in zip(packets, facts)]
+        from dataclasses import replace
+        context_windows = None
         if timeline_windows:
-            from dataclasses import replace
             streams = [replace(stream, frame_count=stream.frame_count - window["trim_frames"],
                                start_frame=window["trim_frames"], waveform=stream.waveform[..., window["trim_samples"]:])
                        for stream, window in zip(streams, timeline_windows)]
+        else:
+            from .context_ownership import context_stitch_windows
+            context_windows = context_stitch_windows(packets, [stream.frame_count for stream in streams], overlap_frames)
+            streams = [replace(stream, frame_count=window["end_frame"] - window["start_frame"], start_frame=window["start_frame"],
+                               waveform=stream.waveform[..., window["sample_start"]:window["sample_end"]])
+                       for stream, window in zip(streams, context_windows)]
         color_mode = {"Auto": "auto", "Off": "off", "Always": "always"}[color_match]
         result = build_streaming_stitch(
             streams, dimensions=(int(dimensions[0]), int(dimensions[1])),
@@ -99,6 +107,8 @@ class MMH3VideoStitch(io.ComfyNode):
             report["audio_timeline_windows"] = timeline_windows
             report["requested_transition"] = transition
             report["timeline_policy"] = "remove_context_once_keep_absolute_pcm_clock"
+        if context_windows and any(window["kind"] for window in context_windows):
+            report["context_windows"] = context_windows
         report["transition_length_mode"] = "none" if transition == "Cut" else ("auto" if transition_frames == 0 else "manual")
         report["rgb_buffer_bound_frames"] = 0 if video_mode == "cut" else 2 * int(overlap_frames)
         report["auto_seamless_note"] = (

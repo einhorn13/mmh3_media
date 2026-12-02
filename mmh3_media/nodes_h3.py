@@ -301,9 +301,10 @@ class MMH3H3DecodedContinuation(io.ComfyNode):
             "video": video_resource["id"],
             **({"audio": audio_resource["id"]} if audio_resource is not None else {}),
         }
+        # Tags are stored normalized (continuation-context); filter through the packet's own matcher.
         existing = next((
-            ref.descriptor for ref in packet.filter_resource_refs(role="auxiliary", kind="json")
-            if "continuation_context" in ref.descriptor.get("tags", [])
+            ref.descriptor for ref in packet.filter_resource_refs(
+                role="auxiliary", kind="json", tags=["continuation_context"])
         ), None)
         out = packet.put(
             context, kind="json", role="auxiliary", order=None,

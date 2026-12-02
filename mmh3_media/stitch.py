@@ -7,20 +7,10 @@ from typing import Any, Sequence
 import torch
 import torch.nn.functional as F
 
-from .archive import get_resource_payload
 from .constants import AUDIO_SAMPLE_RATE, FPS
 from .core import MMH3Media
 from .errors import MMH3ResourceError
 from .resource_model import resource_facts
-
-
-@dataclass(frozen=True)
-class DecodedSegment:
-    frames: torch.Tensor
-    waveform: torch.Tensor
-    packet_id: str
-    video_resource_id: str
-    audio_resource_id: str
 
 
 @dataclass(frozen=True)
@@ -85,15 +75,8 @@ class StitchPlan:
         )
 
 
-@dataclass(frozen=True)
-class StitchResult:
-    frames: torch.Tensor
-    audio: dict[str, Any]
-    plan: StitchPlan
-
-
 def resolve_stitch_transition(transition: str, transition_frames: int, frame_counts: Sequence[int]) -> tuple[str, str, int]:
-    """Auto = 0.25 s, shortened for small clips; never remove continuation context."""
+    """Auto = 0.25 s, shortened for small clips; context ownership is resolved by context_ownership."""
     if transition == "Cut":
         return "cut", "cut", 0
     if transition not in {"Crossfade", "Auto Seamless"}:
@@ -209,49 +192,6 @@ def inspect_stitch_packets(packets: Sequence[MMH3Media]) -> StitchCompatibility:
     return StitchCompatibility(not reasons, tuple(facts), tuple(reasons))
 
 
-def materialize_decoded_segment(packet: MMH3Media) -> DecodedSegment:
-    video_descriptor = packet.get_primary("video")
-    audio_descriptor = packet.get_primary("audio")
-    if video_descriptor is None or audio_descriptor is None:
-        raise MMH3ResourceError("F05 requires primary decoded video and audio resources")
-    video = get_resource_payload(packet, video_descriptor)
-    audio = get_resource_payload(packet, audio_descriptor)
-    if not hasattr(video, "get_components"):
-        raise MMH3ResourceError("Decoded video does not expose get_components()")
-    components = video.get_components()
-    frames = getattr(components, "images", None)
-    try:
-        frame_rate = float(getattr(components, "frame_rate", None))
-    except (TypeError, ValueError) as exc:
-        raise MMH3ResourceError("Decoded video has invalid frame rate") from exc
-    if not isinstance(frames, torch.Tensor) or frames.ndim != 4 or frames.shape[0] < 1:
-        raise MMH3ResourceError(f"Decoded video frames must be IMAGE [T,H,W,C], got {getattr(frames, 'shape', None)}")
-    if frame_rate != float(FPS):
-        raise MMH3ResourceError(f"F05 requires decoded video at {FPS} FPS; got {frame_rate}")
-    if not isinstance(audio, dict):
-        raise MMH3ResourceError("Decoded audio must be a ComfyUI AUDIO dictionary")
-    waveform = audio.get("waveform")
-    sample_rate = audio.get("sample_rate")
-    if (
-        not isinstance(waveform, torch.Tensor)
-        or waveform.ndim != 3
-        or waveform.shape[0] != 1
-        or waveform.shape[1] != 2
-    ):
-        raise MMH3ResourceError(
-            f"F05 decoded audio must be stereo [1,2,L], got {getattr(waveform, 'shape', None)}"
-        )
-    if int(sample_rate) != AUDIO_SAMPLE_RATE:
-        raise MMH3ResourceError(f"F05 requires decoded audio at {AUDIO_SAMPLE_RATE} Hz")
-    return DecodedSegment(
-        frames,
-        waveform,
-        packet.manifest["id"],
-        video_descriptor["id"],
-        audio_descriptor["id"],
-    )
-
-
 def _normalize_audio_length(
     waveform: torch.Tensor,
     target_samples: int,
@@ -273,155 +213,3 @@ def _normalize_audio_length(
         raise MMH3ResourceError("Audio undershoot cannot be time-conformed from fewer than two samples")
     conformed = F.interpolate(waveform, size=target_samples, mode="linear", align_corners=False)
     return conformed, "time_conform", delta
-
-
-def stitch_decoded_segments(
-    segments: Sequence[DecodedSegment],
-    *,
-    video_mode: str = "cut",
-    audio_mode: str = "cut",
-    overlap_frames: int = 0,
-    tolerance_samples: int | None = None,
-) -> StitchResult:
-    if len(segments) < 2:
-        raise MMH3ResourceError("F05 stitch requires at least two decoded segments")
-    if (video_mode, audio_mode) not in {("cut", "cut"), ("crossfade", "half_cosine")}:
-        raise MMH3ResourceError(
-            "Synchronized F05 modes are cut+cut or crossfade+half_cosine; mixed duration semantics are unsafe"
-        )
-    overlap_frames = int(overlap_frames)
-    if video_mode == "cut" and overlap_frames != 0:
-        raise MMH3ResourceError("cut mode requires overlap_frames=0")
-    if video_mode == "crossfade" and overlap_frames < 1:
-        raise MMH3ResourceError("crossfade mode requires overlap_frames>=1")
-    tolerance = (
-        math.ceil(AUDIO_SAMPLE_RATE / FPS)
-        if tolerance_samples is None
-        else int(tolerance_samples)
-    )
-    if tolerance < 0:
-        raise MMH3ResourceError("tolerance_samples cannot be negative")
-
-    first = segments[0]
-    if not isinstance(first.frames, torch.Tensor) or not isinstance(first.waveform, torch.Tensor):
-        raise MMH3ResourceError("Decoded segment tensors are invalid")
-    canvas = tuple(first.frames.shape[1:])
-    output_frames = first.frames
-    first_target = pcm_boundary(int(first.frames.shape[0]))
-    output_audio, adjustment, delta = _normalize_audio_length(
-        first.waveform, first_target, tolerance_samples=tolerance
-    )
-    segment_map: list[dict[str, Any]] = [
-        {
-            "index": 0,
-            "packet_id": first.packet_id,
-            "video_resource_id": first.video_resource_id,
-            "audio_resource_id": first.audio_resource_id,
-            "input_frames": int(first.frames.shape[0]),
-            "input_audio_samples": int(first.waveform.shape[-1]),
-            "output_frame_start": 0,
-            "output_frame_end": int(first.frames.shape[0]),
-            "output_sample_start": 0,
-            "output_sample_end": first_target,
-            "audio_adjustment": adjustment,
-            "audio_adjustment_samples": delta,
-        }
-    ]
-    total_frames = int(first.frames.shape[0])
-
-    for index, segment in enumerate(segments[1:], start=1):
-        if tuple(segment.frames.shape[1:]) != canvas:
-            raise MMH3ResourceError(
-                f"Segment {index} frame canvas/channels {tuple(segment.frames.shape[1:])} differs from {canvas}"
-            )
-        input_frames = int(segment.frames.shape[0])
-        if video_mode == "crossfade" and overlap_frames >= min(total_frames, input_frames):
-            raise MMH3ResourceError("overlap_frames must be shorter than both sides of every seam")
-        frame_start = total_frames - overlap_frames
-        frame_end = frame_start + input_frames
-        sample_start = pcm_boundary(frame_start)
-        sample_end = pcm_boundary(frame_end)
-        target_segment_samples = sample_end - sample_start
-        normalized_audio, adjustment, delta = _normalize_audio_length(
-            segment.waveform,
-            target_segment_samples,
-            tolerance_samples=tolerance,
-        )
-
-        if video_mode == "cut":
-            output_frames = torch.cat((output_frames, segment.frames), dim=0)
-            output_audio = torch.cat((output_audio, normalized_audio), dim=-1)
-        else:
-            ramp = 0.5 - 0.5 * torch.cos(
-                torch.linspace(
-                    0.0,
-                    math.pi,
-                    overlap_frames + 2,
-                    dtype=output_frames.dtype,
-                    device=output_frames.device,
-                )[1:-1]
-            )
-            blended_frames = (
-                output_frames[-overlap_frames:] * (1.0 - ramp[:, None, None, None])
-                + segment.frames[:overlap_frames] * ramp[:, None, None, None]
-            )
-            output_frames = torch.cat(
-                (output_frames[:-overlap_frames], blended_frames, segment.frames[overlap_frames:]),
-                dim=0,
-            )
-            overlap_samples = int(output_audio.shape[-1]) - sample_start
-            if overlap_samples < 1 or overlap_samples >= normalized_audio.shape[-1]:
-                raise MMH3ResourceError("Audio overlap derived from absolute PCM boundaries is invalid")
-            audio_ramp = 0.5 - 0.5 * torch.cos(
-                torch.linspace(
-                    0.0,
-                    math.pi,
-                    overlap_samples + 2,
-                    dtype=output_audio.dtype,
-                    device=output_audio.device,
-                )[1:-1]
-            )
-            blended_audio = (
-                output_audio[..., -overlap_samples:] * (1.0 - audio_ramp)
-                + normalized_audio[..., :overlap_samples] * audio_ramp
-            )
-            output_audio = torch.cat(
-                (output_audio[..., :-overlap_samples], blended_audio, normalized_audio[..., overlap_samples:]),
-                dim=-1,
-            )
-        total_frames = frame_end
-        segment_map.append(
-            {
-                "index": index,
-                "packet_id": segment.packet_id,
-                "video_resource_id": segment.video_resource_id,
-                "audio_resource_id": segment.audio_resource_id,
-                "input_frames": input_frames,
-                "input_audio_samples": int(segment.waveform.shape[-1]),
-                "output_frame_start": frame_start,
-                "output_frame_end": frame_end,
-                "output_sample_start": sample_start,
-                "output_sample_end": sample_end,
-                "audio_adjustment": adjustment,
-                "audio_adjustment_samples": delta,
-            }
-        )
-
-    expected_samples = pcm_boundary(total_frames)
-    if int(output_audio.shape[-1]) != expected_samples:
-        raise MMH3ResourceError(
-            f"Internal F05 PCM drift: produced {output_audio.shape[-1]}, expected {expected_samples}"
-        )
-    plan = StitchPlan(
-        video_mode,
-        audio_mode,
-        overlap_frames,
-        total_frames,
-        expected_samples,
-        tuple(segment_map),
-    )
-    return StitchResult(
-        output_frames,
-        {"waveform": output_audio, "sample_rate": AUDIO_SAMPLE_RATE},
-        plan,
-    )
