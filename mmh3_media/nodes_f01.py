@@ -930,7 +930,17 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                     io.DynamicCombo.Option("Repair interval", [
                         io.Float.Input("start_seconds", default=0.0, min=0.0, max=86400.0, step=0.001, tooltip="Start of the interval to regenerate."),
                         io.Float.Input("end_seconds", default=1.0, min=0.0, max=86400.0, step=0.001, tooltip="End of the interval to regenerate."),
-                        io.Boolean.Input("keep_audio", default=True, tooltip="Keep the source PCM inside the interval."),
+                        io.Boolean.Input("keep_audio", default=True, tooltip="Keep the source PCM inside the interval. "
+                                                                             "Ignored when new_line is connected."),
+                        io.Audio.Input("new_line", optional=True,
+                                       tooltip="A recording of a new line: it replaces the sound of the interval (PCM outside "
+                                               "stays exact) and the picture (lips) is redrawn to it."),
+                        io.Int.Input("prompt_line", default=0, min=0, max=100, optional=True, advanced=True,
+                                     tooltip='0 uses the seconds above. N uses the time code of the N-th timed line of the '
+                                             'prompt, for example [2.0-3.5s] "new words".'),
+                        io.Combo.Input("line_fit", options=["cut", "stretch"], default="cut", optional=True, advanced=True,
+                                       tooltip="cut keeps the recording's speed (trims a longer one, pads a shorter one "
+                                               "with silence); stretch fits the whole recording, keeping pitch."),
                         io.String.Input("project_binding", optional=True, force_input=True,
                                         tooltip="Project Manager source and revision for this repair."),
                     ]),
@@ -1005,9 +1015,15 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                 from .av_edit import transplant_packet_audio
                 source, latent, donor_audio = transplant_packet_audio(source, latent, _packet(packet_b))
             if repair:
-                prepared = graph.node("MMH3RepairSegmentPlan", packet=source, latent=latent,
-                    mode="replace", start_seconds=mode["start_seconds"], end_seconds=mode["end_seconds"],
-                    audio="preserve" if mode.get("keep_audio", True) else "regenerate", seam_width_frames=16)
+                from .segment_repair import check_repair_request
+                line = mode.get("new_line")
+                plan = dict(start_seconds=mode["start_seconds"], end_seconds=mode["end_seconds"], audio="new_line"
+                            if line is not None else "preserve" if mode.get("keep_audio", True) else "regenerate")
+                plan.update({"prompt_line": mode["prompt_line"]} if mode.get("prompt_line") else {})
+                plan.update(dict(new_audio=line, line_fit=mode.get("line_fit", "cut")) if line is not None else {})
+                check_repair_request(latent, prompt=prompt, **plan)  # interval, prompt line and recording, before models load
+                prepared = graph.node("MMH3RepairSegmentPlan", packet=source, latent=latent, mode="replace",
+                                      seam_width_frames=16, **plan, **({"audio_vae": audio_vae} if line is not None else {}))
             else:
                 policy = dict(packet=source, latent=latent, **av_policy)
                 if video_mask is not None:
@@ -1049,7 +1065,8 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
             delivered = graph.node("MMH3BridgeMiddle", video=video, bridge_info_json=prepared.out(2), packet=result,
                                    **({"source": source} if selected != "Bridge two clips" else {}))
             video, result = delivered.out(0), delivered.out(1)
-        label = ("Bridge" if selected == "Bridge two clips" else selected) if bridge else "Repair interval" if repair else (
+        label = ("Bridge" if selected == "Bridge two clips" else selected) if bridge else (
+            "Repair interval" + (" · new line" if mode.get("new_line") is not None else "")) if repair else (
             "Edit · " + edit_label + (" · stretched to the clip" if delivery_fit == "stretch" and av_policy["preserve_audio"]
                                       and delivery_policy != "decoded_latent" else "")
             + (" · decoded H3 audio" if delivery_policy == "decoded_latent" else ""))

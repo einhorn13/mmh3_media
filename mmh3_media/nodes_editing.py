@@ -297,21 +297,36 @@ class MMH3RepairSegmentPlan(io.ComfyNode):
                     io.Float.Input("start_seconds", default=1.0, min=0.0, max=86400.0, step=0.001),
                     io.Float.Input("end_seconds", default=2.0, min=0.0, max=86400.0, step=0.001,
                                    tooltip="End of the interval (ignored in seam mode)."),
-                    io.Combo.Input("audio", options=["preserve", "regenerate", "follow_video"], default="preserve",
-                                   tooltip="preserve: keep the source audio. regenerate: the repaired interval. follow_video: where video changes."),
+                    io.Combo.Input("audio", options=["preserve", "regenerate", "follow_video", "new_line"], default="preserve",
+                                   tooltip="preserve: keep the source audio. regenerate: the repaired interval. follow_video: where "
+                                           "video changes. new_line: put new_audio into the interval and redraw the picture "
+                                           "(lips) to it; the source background inside the interval is replaced too."),
                     io.Int.Input("seam_width_frames", default=16, min=2, max=1000, advanced=True),
-                    io.Mask.Input("mask", optional=True, tooltip="Masked mode: [H,W], [interval,H,W] or [frames,H,W].")],
+                    io.Mask.Input("mask", optional=True, tooltip="Masked mode: [H,W], [interval,H,W] or [frames,H,W]."),
+                    io.Int.Input("prompt_line", default=0, min=0, max=100, optional=True,
+                                 tooltip="0 uses start/end seconds. N uses the time code of the N-th timed quoted line "
+                                         'of the packet prompt, for example [2.0-3.5s] "new words".'),
+                    io.Audio.Input("new_audio", optional=True, tooltip="Audio new_line: the recording of the new line."),
+                    io.Combo.Input("line_fit", options=["cut", "stretch"], default="cut", optional=True, advanced=True,
+                                   tooltip="cut keeps the recording's speed (trims a longer one, pads a shorter one with "
+                                           "silence); stretch fits the whole recording to the interval, keeping pitch."),
+                    io.Vae.Input("audio_vae", optional=True, tooltip="Audio new_line: encodes the line into the latent.")],
             outputs=[MMH3.Output("packet"), io.Latent.Output("latent"), io.String.Output("repair_info_json")],
             is_output_node=True)
 
     @classmethod
-    def execute(cls, packet, latent, mode, start_seconds, end_seconds, audio, seam_width_frames=16, mask=None):
+    def execute(cls, packet, latent, mode, start_seconds, end_seconds, audio, seam_width_frames=16, mask=None,
+                prompt_line=0, new_audio=None, line_fit="cut", audio_vae=None):
         from comfy_api.latest import ui
-        from .segment_repair import plan_segment_repair, repair_summary
+        from .segment_repair import apply_new_line, plan_segment_repair, repair_summary
         require_joint_masks()
+        value = _packet(packet)
         out, report = plan_segment_repair(latent, mode=mode, start_seconds=float(start_seconds),
-            end_seconds=float(end_seconds), seam_width_frames=int(seam_width_frames), audio=audio, mask=mask)
-        value = _packet(packet).set_extension_value("minimax_h3", "av_edit_policy", report["av_edit"])
+            end_seconds=float(end_seconds), seam_width_frames=int(seam_width_frames), audio=audio, mask=mask,
+            prompt=value.manifest.get("generation", {}).get("prompt", ""), prompt_line=int(prompt_line), line_fit=line_fit)
+        if audio == "new_line":
+            value, out, report = apply_new_line(value, out, report, new_audio, audio_vae)
+        value = value.set_extension_value("minimax_h3", "av_edit_policy", report["av_edit"])
         value = value.set_extension_value("minimax_h3", "segment_repair", {k: v for k, v in report.items() if k != "av_edit"})
         if audio != "preserve":
             value = value.set_extension_value("minimax_h3", "audio_preservation", {"enabled": False})
