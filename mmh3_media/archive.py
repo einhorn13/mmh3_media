@@ -35,7 +35,7 @@ from .serializers import (
     latent_stream_parts, can_stream_latent, write_latent_stream,
     image_stream_descriptor, write_image_stream,
 )
-from .util import copy_and_hash, get_cache_root, safe_member_path, sha256_file, utc_now_iso
+from .util import copy_and_hash, get_cache_root, retry_sharing, safe_member_path, sha256_file, utc_now_iso
 from .representations import (
     MAX_REPRESENTATION_BYTES,
     PACKET_TARGET,
@@ -46,7 +46,57 @@ from .representations import (
 
 PACKET_JSON = "packet.json"
 MAX_PACKET_JSON = 16 * 1024 * 1024
+# Extraction budget for archives from elsewhere. The pack writes resources STORED (ratio 1),
+# so only crafted members (a few MiB inflating to GiB) reach these limits.
+MAX_JSON_RESOURCE_BYTES = 64 * 1024 * 1024
+MAX_COMPRESSION_RATIO_SIZE = 64 * 1024 * 1024
+MAX_COMPRESSION_RATIO = 200
+MAX_FILE_NAME_CHARS = 255
+_SHA256_HEX = frozenset("0123456789abcdef")
 _LOGGER = logging.getLogger(__name__)
+
+
+def _open_zip(path: str | os.PathLike) -> zipfile.ZipFile:
+    """Open an archive for reading, waiting out a brief Windows sharing violation."""
+    return retry_sharing(lambda: zipfile.ZipFile(path, "r", allowZip64=True))
+
+
+def _open_archive_for_load(archive_path: Path) -> zipfile.ZipFile:
+    try:
+        return _open_zip(archive_path)
+    except PermissionError as exc:
+        raise MMH3ResourceError(
+            f"MMH3 archive is in use by another process and could not be opened; retry: {archive_path}"
+        ) from exc
+    except (zipfile.BadZipFile, EOFError, ValueError, OSError) as exc:
+        try:
+            with open(archive_path, "rb") as handle:
+                signature = handle.read(4)
+        except OSError:
+            signature = b""
+        if signature == b"PK\x03\x04":
+            raise MMH3FormatError(
+                "MMH3 archive is incomplete: the ZIP directory at the end of the file is missing "
+                f"(copying or saving was interrupted): {archive_path}"
+            ) from exc
+        raise MMH3FormatError(f"Not a ZIP/MMH3 archive: {archive_path}") from exc
+
+
+def _check_member_budget(info: zipfile.ZipInfo, res: dict[str, Any]) -> None:
+    """Refuse members that would inflate far beyond their archive footprint (ZIP bombs)."""
+    if res.get("kind") == "json" and info.file_size > MAX_JSON_RESOURCE_BYTES:
+        raise MMH3FormatError(
+            f"Resource {res.get('id')} is a {info.file_size // 2**20} MiB JSON document; "
+            f"the limit is {MAX_JSON_RESOURCE_BYTES // 2**20} MiB"
+        )
+    if (
+        info.file_size > MAX_COMPRESSION_RATIO_SIZE
+        and info.file_size > MAX_COMPRESSION_RATIO * max(int(info.compress_size), 1)
+    ):
+        raise MMH3FormatError(
+            f"Resource {res.get('id')} would inflate {info.compress_size} archive bytes to "
+            f"{info.file_size // 2**20} MiB (ratio above {MAX_COMPRESSION_RATIO}:1); refusing to extract"
+        )
 
 
 def _read_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
@@ -112,6 +162,7 @@ def _validate_zip_members(zf: zipfile.ZipFile, manifest: dict[str, Any]) -> None
             continue
         safe_member_path(info.filename)
     names = set(listed)
+    inflated = stored = 0
     for res in manifest["resources"]:
         path = safe_member_path(res["path"])
         if path not in names:
@@ -124,6 +175,15 @@ def _validate_zip_members(zf: zipfile.ZipFile, manifest: dict[str, Any]) -> None
             raise MMH3IntegrityError(
                 f"Resource {res['id']} size mismatch: manifest={declared_size}, archive={info.file_size}"
             )
+        _check_member_budget(info, res)
+        inflated += int(info.file_size)
+        stored += int(info.compress_size)
+    # Many members just under the per-member threshold must not add up to a bomb either.
+    if inflated > MAX_COMPRESSION_RATIO_SIZE and inflated > MAX_COMPRESSION_RATIO * max(stored, 1):
+        raise MMH3FormatError(
+            f"Archive resources would inflate {stored} archive bytes to {inflated // 2**20} MiB "
+            f"(ratio above {MAX_COMPRESSION_RATIO}:1); refusing to extract"
+        )
     resource_ids = {res["id"] for res in manifest["resources"]}
     resource_paths = {safe_member_path(res["path"]) for res in manifest["resources"]}
     representation_ids: set[str] = set()
@@ -184,9 +244,7 @@ def load_archive(path: str | os.PathLike, verify: str = "on_access") -> MMH3Medi
     archive_path = Path(path).expanduser().resolve()
     if not archive_path.is_file():
         raise MMH3FormatError(f"MMH3 file does not exist: {archive_path}")
-    if not zipfile.is_zipfile(archive_path):
-        raise MMH3FormatError(f"Not a ZIP/MMH3 archive: {archive_path}")
-    with zipfile.ZipFile(archive_path, "r", allowZip64=True) as zf:
+    with _open_archive_for_load(archive_path) as zf:
         archive_manifest = _read_manifest(zf)
         _validate_zip_members(zf, archive_manifest)
         if verify == "full":
@@ -262,10 +320,42 @@ def load_archive_manifest(path: str | os.PathLike) -> MMH3Media:
     return packet
 
 
+_CACHE_SUFFIXES = {
+    "latent": frozenset({".safetensors"}),
+    "mask": frozenset({".safetensors"}),
+    "image": frozenset({".png", ".jpg", ".jpeg", ".webp"}),
+    "audio": frozenset({".wav"}),
+    "json": frozenset({".json"}),
+    "video": frozenset({
+        ".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".gif", ".mpg", ".mpeg", ".ts", ".wmv", ".flv", ".ogv",
+    }),
+}
+
+
 def _cache_path_for(packet: MMH3Media, res: dict[str, Any]) -> Path:
-    suffix = Path(res["path"]).suffix or ".bin"
-    token = _resource_expected_sha256(res) or f"{packet.manifest['id']}_{res['id']}"
-    return get_cache_root() / f"{token}{suffix}"
+    """Extraction target: a hex token plus a per-kind whitelisted suffix, always inside the cache root.
+
+    Nothing from the manifest reaches the file name verbatim, so a foreign archive cannot
+    address another directory, a device name or an executable extension.
+    """
+    suffix = Path(str(res.get("path") or "")).suffix.lower()
+    if suffix not in _CACHE_SUFFIXES.get(str(res.get("kind")), ()):
+        suffix = ".bin"
+    token = _resource_expected_sha256(res)
+    if token is None or len(token) != 64 or not set(token) <= _SHA256_HEX:
+        # Without a digest the entry is private to this archive file: another archive that
+        # copies the same ids must not be served these bytes from the cache.
+        identity = f"{packet.source_archive}\0{packet.manifest.get('id')}\0{res.get('id')}".encode(
+            "utf-8", "surrogatepass"
+        )
+        token = hashlib.sha256(identity).hexdigest()
+    root = get_cache_root()
+    target = root / f"{token}{suffix}"
+    try:
+        target.resolve().relative_to(root.resolve())
+    except ValueError as exc:
+        raise MMH3FormatError(f"Resource {res.get('id')!r} cache path escapes the MMH3 cache") from exc
+    return target
 
 
 def materialize_resource_file(packet: MMH3Media, res: dict[str, Any]) -> Path:
@@ -295,24 +385,45 @@ def materialize_resource_file(packet: MMH3Media, res: dict[str, Any]) -> Path:
     size = 0
     try:
         try:
-            with zipfile.ZipFile(packet.source_archive, "r", allowZip64=True) as zf:
+            with _open_zip(packet.source_archive) as zf:
                 try:
-                    src = zf.open(origin, "r")
+                    info = zf.getinfo(origin)
                 except KeyError as e:
                     raise MMH3FormatError(f"Archive no longer contains resource member {origin!r}") from e
-                with src, open(tmp, "wb") as dst:
+                # The archive may have been replaced since load; re-check the budget on the member
+                # actually read, then make sure the declared size fits before writing anything.
+                _check_member_budget(info, res)
+                if expected_size is not None and int(info.file_size) != int(expected_size):
+                    raise MMH3IntegrityError(
+                        f"Resource {rid} size mismatch on access: expected {expected_size}, got {info.file_size}"
+                    )
+                try:
+                    free = shutil.disk_usage(target.parent).free
+                except OSError:  # some network/virtual drives do not report free space
+                    free = None
+                if free is not None and info.file_size > free:
+                    raise MMH3ResourceError(
+                        f"Not enough disk space to extract resource {rid}: needs {info.file_size // 2**20 + 1} MiB "
+                        f"in {target.parent}, {free // 2**20} MiB free"
+                    )
+                with zf.open(info, "r") as src, open(tmp, "wb") as dst:
                     while True:
                         chunk = src.read(8 * 1024 * 1024)
                         if not chunk:
                             break
+                        size += len(chunk)
+                        if size > info.file_size:
+                            raise MMH3IntegrityError(f"Resource {rid} inflates beyond its declared size")
                         dst.write(chunk)
                         h.update(chunk)
-                        size += len(chunk)
         except zipfile.BadZipFile as exc:
             raise MMH3IntegrityError(f"Corrupt ZIP member {origin!r}: {exc}") from exc
         if expected_size is not None and size != expected_size:
             raise MMH3IntegrityError(f"Resource {rid} size mismatch on access: expected {expected_size}, got {size}")
-        if packet.verify_mode in ("on_access", "full") and expected_hash is not None and h.hexdigest() != expected_hash:
+        # The digest names the shared cache entry, so it is checked in every mode (the hash is
+        # computed while copying anyway): otherwise a manifest-mode load of a foreign archive could
+        # plant other bytes under a digest that a genuine archive later reuses from the cache.
+        if expected_hash is not None and h.hexdigest() != expected_hash:
             raise MMH3IntegrityError(
                 f"Resource {rid} checksum mismatch on access: expected {expected_hash}, got {h.hexdigest()}"
             )
@@ -403,7 +514,7 @@ def _open_stored_member(packet: MMH3Media, res: dict[str, Any]):
     """Return (handle positioned at member data, ZipInfo) or None when the member is not plain STORED."""
     origin = safe_member_path(packet.origins.get(res["id"], res["path"]))
     try:
-        with zipfile.ZipFile(packet.source_archive, "r", allowZip64=True) as zf:
+        with _open_zip(packet.source_archive) as zf:
             try:
                 info = zf.getinfo(origin)
             except KeyError as e:
@@ -417,7 +528,7 @@ def _open_stored_member(packet: MMH3Media, res: dict[str, Any]):
         raise MMH3IntegrityError(
             f"Resource {res['id']} size mismatch on access: expected {expected_size}, got {info.file_size}"
         )
-    handle = open(packet.source_archive, "rb", buffering=0)
+    handle = retry_sharing(lambda: open(packet.source_archive, "rb", buffering=0))
     try:
         handle.seek(info.header_offset)
         local = handle.read(30)
@@ -628,7 +739,7 @@ def get_representation_bytes(packet: MMH3Media, record: dict[str, Any]) -> bytes
     if not isinstance(origin, str) or not origin:
         raise MMH3ResourceError(f"Representation {rep_id} has no stored archive path")
     origin = safe_member_path(origin)
-    with zipfile.ZipFile(packet.source_archive, "r", allowZip64=True) as zf:
+    with _open_zip(packet.source_archive) as zf:
         try:
             info = zf.getinfo(origin)
         except KeyError as exc:
@@ -673,7 +784,8 @@ def _staged_resource(
                 "descriptor_patch": {"source_byte_copy": True},
             }
     suffix = ".mp4" if res["kind"] == "video" else Path(canonical_v03_archive_path(res)).suffix
-    staged = stage_dir / f"{rid}{suffix}"
+    # The stage file name never carries the resource id (which may come from a foreign archive).
+    staged = stage_dir / f"{hashlib.sha256(str(rid).encode('utf-8', 'surrogatepass')).hexdigest()[:32]}{suffix}"
     result = serialize_payload(payload, res, staged)
     return None, staged, suffix if res["kind"] == "video" else None, result
 
@@ -715,7 +827,15 @@ def _durable_replace(tmp_path: Path, final_path: Path) -> None:
     # preserves the same durability contract on both Windows and POSIX.
     with tmp_path.open("r+b") as handle:
         os.fsync(handle.fileno())
-    os.replace(tmp_path, final_path)
+    # On Windows a reader (Load card, preview, project poll) briefly holding the target makes
+    # the replace fail with a sharing violation; wait for it instead of failing the save.
+    try:
+        retry_sharing(lambda: os.replace(tmp_path, final_path))
+    except PermissionError as exc:
+        raise MMH3ResourceError(
+            f"Cannot replace {final_path}: the file is open in another process "
+            "(preview, Load node or Project Manager). Close it and retry."
+        ) from exc
 
     # On POSIX, syncing the parent directory makes the rename durable across a crash.
     # Some filesystems/platforms do not allow directory fsync; the archive is already
@@ -742,13 +862,21 @@ def save_archive(packet: MMH3Media, path: str | os.PathLike) -> tuple[MMH3Media,
     final_path.parent.mkdir(parents=True, exist_ok=True)
     if final_path.suffix.lower() != ".mmh3":
         final_path = final_path.with_suffix(".mmh3")
-    tmp_path = final_path.with_name(f".{final_path.name}.{uuid.uuid4().hex}.tmp")
+    name_chars = len(final_path.name.encode("utf-16-le")) // 2
+    if name_chars > MAX_FILE_NAME_CHARS:
+        raise MMH3FormatError(
+            f"Archive file name is {name_chars} characters; at most {MAX_FILE_NAME_CHARS} "
+            f"including '.mmh3' are allowed: {final_path.name[:40]}..."
+        )
+    # Short temporary name in the target directory: the rename stays atomic and any name
+    # that fits the file system as the final archive also fits as the temporary one.
+    tmp_path = final_path.with_name(f".mmh3_{uuid.uuid4().hex[:8]}.tmp")
     stage_dir = Path(tempfile.mkdtemp(prefix="mmh3_stage_"))
     manifest = copy.deepcopy(packet.manifest)
     source_zf: zipfile.ZipFile | None = None
     try:
         if packet.source_archive:
-            source_zf = zipfile.ZipFile(packet.source_archive, "r", allowZip64=True)
+            source_zf = _open_zip(packet.source_archive)
 
         # Stage changed resources first because serializer metadata/path may affect packet.json.
         staged: dict[str, tuple[Path | None, Path | None, str | None, dict[str, Any] | None]] = {}

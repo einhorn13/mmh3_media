@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -64,16 +65,64 @@ def copy_and_hash(src: BinaryIO, dst: BinaryIO, chunk_size: int = 8 * 1024 * 102
     return h.hexdigest(), size
 
 
+_WINDOWS_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "0123456789¹²³"}
+)
+
+
+def is_windows_reserved_name(name: str) -> bool:
+    """True for CON, NUL, COM1, LPT1.txt and similar names that address devices on Windows."""
+    return name.split(".", 1)[0].rstrip(" ").upper() in _WINDOWS_RESERVED
+
+
+def _unsafe_path_part(part: str) -> bool:
+    return (
+        part in ("", ".", "..")
+        or part != part.rstrip(". ")
+        or ":" in part
+        or any(ord(ch) < 32 for ch in part)
+        or is_windows_reserved_name(part)
+    )
+
+
 def safe_member_path(path: str) -> str:
+    """Return a portable ZIP member path or raise for anything that could address a host path.
+
+    Backslashes, absolute and drive paths, ``..``, ``:`` (drive or NTFS stream), control
+    characters and Windows device names are rejected; ``./`` segments are dropped.
+    """
     if not isinstance(path, str) or not path.strip():
         raise MMH3FormatError("Resource path must be a non-empty string")
-    p = PurePosixPath(path.replace("\\", "/"))
-    if not p.parts or p.is_absolute() or ".." in p.parts or any(part in ("", ".") for part in p.parts):
-        raise MMH3FormatError(f"Unsafe archive member path: {path!r}")
-    # Windows drive/UNC-like prefixes are not valid ZIP logical paths either.
-    if ":" in p.parts[0]:
+    if "\\" in path:
+        raise MMH3FormatError(f"Unsafe archive member path (backslash): {path!r}")
+    p = PurePosixPath(path)
+    if not p.parts or p.is_absolute() or any(_unsafe_path_part(part) for part in p.parts):
         raise MMH3FormatError(f"Unsafe archive member path: {path!r}")
     return p.as_posix()
+
+
+# Windows briefly denies access while another handle (preview, Load card, project poll)
+# has the file open or while a replace is in flight; retry for about one second.
+SHARING_RETRIES = 20
+SHARING_DELAY = 0.05
+
+
+def retry_sharing(operation, *, retries: int = SHARING_RETRIES, delay: float = SHARING_DELAY):
+    """Run ``operation`` and retry it on PermissionError; the last error is re-raised.
+
+    Only Windows has transient sharing violations; elsewhere EACCES/EPERM is a real
+    permission error and is raised at once.
+    """
+    if os.name != "nt":
+        return operation()
+    for attempt in range(retries):
+        try:
+            return operation()
+        except PermissionError:
+            if attempt == retries - 1:
+                raise
+            time.sleep(delay)
 
 
 def safe_filename_component(text: str, fallback: str = "resource") -> str:

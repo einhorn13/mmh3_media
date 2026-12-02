@@ -17,6 +17,7 @@ from .runner_index import register_checkpoint
 EXECUTION_CONTRACT = "mmh3_resumable_execution_v1"
 DEFAULT_LEASE_TIMEOUT_SECONDS = 86400.0
 JOB_STATES = {"pending", "running", "review", "completed", "failed", "cancelled"}
+_JOB_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 
 
 def _canonical_hash(value: Mapping[str, Any]) -> str:
@@ -35,6 +36,13 @@ def _plan_jobs(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
     ids = [str(job.get("job_id") or "") for job in jobs if isinstance(job, Mapping)]
     if len(ids) != len(jobs) or any(not value for value in ids) or len(set(ids)) != len(ids):
         raise MMH3ResourceError("Automation plan job IDs must be present and unique")
+    # Job IDs name files (Studio scene sources, artifact prefixes); a plan or ledger from a
+    # shared workflow must not address another directory through them.
+    for value in ids:
+        if not _JOB_ID_RE.fullmatch(value) or ".." in value or value.endswith("."):
+            raise MMH3ResourceError(
+                f"Automation job_id {value[:40]!r} must be 1-128 characters of A-Z, a-z, 0-9, '_', '-', '.'"
+            )
     return [deep_copy_json(dict(job)) for job in jobs]
 
 

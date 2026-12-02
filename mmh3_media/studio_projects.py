@@ -178,6 +178,12 @@ def materialize_scene(directory, ledger, lease):
     from .reference_cards import reference_card_settings, apply_reference_cards
     entry = next(e for e in ledger["jobs"] if e["job_id"] == lease["job_id"])
     settings = scene_settings(ledger, entry)
+    # The ledger may come from a copied project folder: every part of the source file name
+    # below must stay a plain token, never a path.
+    parts = (lease["job_id"], settings["revision"], lease["attempt"], lease["lease_id"])
+    if not all(isinstance(p, int) and not isinstance(p, bool) and p >= 0 or isinstance(p, str)
+               and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", p) for p in parts):
+        raise MMH3ResourceError("Studio ledger scene revision, job or lease ID is malformed")
     packet = load_archive(Path(directory) / "source.mmh3", verify="on_access")
     selected = settings["references"]
     prompt = settings["prompt"]

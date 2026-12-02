@@ -584,7 +584,8 @@ def normalize_batch_plan(
                 )
                 item["probe"] = probe.to_dict()
                 item["estimated_audio_pcm_bytes"] = estimate
-                archive_path = session_dir / f"{position:06d}_{job.get('job_id') or 'job'}.mmh3"
+                # plan_json may come from a shared workflow: its job_id never becomes part of a path.
+                archive_path = session_dir / f"{position:06d}.mmh3"
                 result = import_fn(resolved, archive_path=archive_path, settings=settings, probe=probe)
                 item["status"] = "imported"
                 item["import_report"] = result.report

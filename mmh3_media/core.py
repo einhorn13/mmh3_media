@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from .constants import FORMAT_NAME, SCHEMA_VERSION
 from .errors import MMH3ResourceError
 from .h3_resource_semantics import H3_REFERENCE_KINDS
-from .schema import validate_role_kind, validate_verify_mode
+from .schema import validate_identifier, validate_role_kind, validate_verify_mode
 from .resource_model import make_resource_descriptor, normalize_tags, validate_resource_descriptor
 from .validation import require_valid_manifest
 from .util import deep_copy_json, is_jsonable, merge_patch, utc_now_iso
@@ -457,6 +457,9 @@ class MMH3Media:
             raise MMH3ResourceError("replace requires an existing resource_id or matching role/kind/order")
         if mode == "add" and resource_id and existing is not None:
             raise MMH3ResourceError(f"Resource {resource_id!r} already exists")
+        if existing is None and resource_id.strip():
+            # Fail at the node that names the resource, not when the saved archive is reopened.
+            validate_identifier(resource_id.strip(), "resource_id")
         if h3_reference and order is None:
             if existing is not None and existing["role"] == role:
                 order = existing["order"]

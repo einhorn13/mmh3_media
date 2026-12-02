@@ -6,9 +6,26 @@ from typing import Any
 from .constants import FORMAT_NAME, SCHEMA_VERSION, VERIFY_MODES
 from .errors import MMH3FormatError, MMH3ResourceError
 from .lora_provenance import normalize_generation_loras
-from .util import safe_member_path
+from .util import is_windows_reserved_name, safe_member_path
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+
+
+def validate_identifier(value: Any, label: str) -> str:
+    """Packet and resource ids are tokens, never paths: reject anything a file system could interpret."""
+    if (
+        not isinstance(value, str)
+        or not _IDENTIFIER_RE.match(value)
+        or ".." in value
+        or value.endswith(".")
+        or is_windows_reserved_name(value)
+    ):
+        raise MMH3FormatError(
+            f"{label} {value!r} must be 1-128 characters of A-Z, a-z, 0-9, '_', '-', '.' "
+            "without '..', a trailing dot or a Windows device name"
+        )
+    return value
 
 
 def validate_role_kind(role: str, kind: str) -> None:
@@ -38,6 +55,7 @@ def validate_manifest(manifest: Any, *, allow_unknown_kinds: bool = False) -> No
         )
     if not isinstance(manifest.get("id"), str) or not manifest["id"]:
         raise MMH3FormatError("Manifest 'id' must be a non-empty string")
+    validate_identifier(manifest["id"], "Manifest id")
     if "name" in manifest and not isinstance(manifest["name"], str):
         raise MMH3FormatError("Manifest 'name' must be a string")
     for required in (
@@ -66,6 +84,7 @@ def validate_manifest(manifest: Any, *, allow_unknown_kinds: bool = False) -> No
         raise MMH3FormatError("Manifest 'extensions' must be an object")
 
     resources_by_id: dict[str, dict[str, Any]] = {}
+    folded_ids: dict[str, str] = {}
     paths: set[str] = set()
     for index, resource in enumerate(manifest["resources"]):
         if not isinstance(resource, dict):
@@ -78,8 +97,13 @@ def validate_manifest(manifest: Any, *, allow_unknown_kinds: bool = False) -> No
             else:
                 raise MMH3FormatError(f"resources[{index}]: {exc}") from exc
         rid = resource.get("id")
+        validate_identifier(rid, f"resources[{index}] id")
         if rid in resources_by_id:
             raise MMH3FormatError(f"Duplicate resource id {rid!r}")
+        if rid.lower() in folded_ids:
+            # Ids name member files; on Windows and macOS two ids differing only in case collide.
+            raise MMH3FormatError(f"Resource id {rid!r} differs from {folded_ids[rid.lower()]!r} only by letter case")
+        folded_ids[rid.lower()] = rid
         resources_by_id[str(rid)] = resource
         path = resource.get("path")
         if not isinstance(path, str) or not path:

@@ -52,8 +52,16 @@ def _safe_output_prefix(prefix: str) -> Path:
     p = Path(raw)
     if p.is_absolute() or any(part in ("", ".", "..") or ":" in part for part in p.parts):
         raise MMH3ResourceError("filename_prefix must be a safe portable relative path without '..' or ':'")
+    devices = {"CON", "PRN", "AUX", "NUL"} | {f"{port}{n}" for port in ("COM", "LPT") for n in range(10)}
+    if any(part.split(".", 1)[0].rstrip(" ").upper() in devices for part in p.parts):
+        raise MMH3ResourceError("filename_prefix must not use a Windows device name such as CON, NUL or COM1")
     if p.suffix.lower() == ".mmh3":
         p = p.with_suffix("")
+    limit = 255 - len(".mmh3") - len("_00001")  # NTFS name limit minus extension and a uniqueness counter
+    if len(p.name) > limit:
+        raise MMH3ResourceError(
+            f"filename_prefix file name is {len(p.name)} characters; at most {limit} are allowed"
+        )
     return p
 
 

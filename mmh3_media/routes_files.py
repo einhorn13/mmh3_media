@@ -47,8 +47,20 @@ def _required(request, name):
     return value
 
 
+# Types the browser may render inline from the ComfyUI origin. Anything else in a foreign
+# archive's manifest (text/html, image/svg+xml, ...) could run script with that origin.
+INLINE_MEDIA_TYPES = frozenset({
+    "image/png", "image/jpeg", "image/webp", "application/json", "video/mp4", "audio/wav",
+})
+
+
 def _binary(body, media_type):
-    return web.Response(body=body, content_type=media_type, headers={"Cache-Control": "private, max-age=60"})
+    media = str(media_type or "").split(";", 1)[0].strip().lower()
+    headers = {"Cache-Control": "private, max-age=60", "X-Content-Type-Options": "nosniff"}
+    if media not in INLINE_MEDIA_TYPES:
+        media = "application/octet-stream"
+        headers["Content-Disposition"] = "attachment"
+    return web.Response(body=body, content_type=media, headers=headers)
 
 
 async def batch_files(_request):

@@ -143,9 +143,11 @@ def register_project_routes(routes, input_root, output_root):
                 result = await call(saved_media)
                 if kind == "timing":
                     return web.json_response(result, headers={"Cache-Control": "no-store"})
-                return web.FileResponse(result, headers={"Cache-Control": "no-store"})
+                # Cache files carry a per-kind whitelisted suffix; nosniff keeps the browser on it.
+                return web.FileResponse(result, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
             data, mime, _ = await call(read_archive_preview, path)
-            return web.Response(body=data, content_type=mime, headers={"Cache-Control": "no-store"})
+            return web.Response(body=data, content_type=mime,
+                                headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
         except (*DATA_ERRORS, OSError):
             return web.json_response({"error": "Preview unavailable; no generation or decoding was performed"}, status=404)
 
