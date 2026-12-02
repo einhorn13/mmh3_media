@@ -18,6 +18,8 @@ from .errors import MMH3ResourceError
 
 AREAS = ("input", "output")
 NONE_OPTION = "(none)"
+LATEST_OPTION = "(latest)"
+PROJECTS_DIRECTORY = "mmh3_projects"
 MMH3_SUFFIXES = frozenset({".mmh3"})
 BATCH_MEDIA_SUFFIXES = frozenset({".mmh3", ".mp4", ".mov", ".mkv", ".webm", ".avi"})
 
@@ -112,7 +114,39 @@ def archive_options() -> list[str]:
     # Canonical API workflows deliberately pair it with ``path_override``; if it
     # disappears from the COMBO choices, ComfyUI rejects the prompt before the
     # node can honor that override.
-    return [NONE_OPTION, *_selectors(MMH3_SUFFIXES)]
+    # ``(latest)`` comes first, so a new MMH3 Load opens the clip that was just saved.
+    return [LATEST_OPTION, NONE_OPTION, *_selectors(MMH3_SUFFIXES)]
+
+
+def latest_archive() -> Path:
+    """The most recently written ``.mmh3`` in the ComfyUI output directory.
+
+    Project Manager archives (``output/mmh3_projects``) are skipped: they change on
+    every review action, not when a clip is made. The listing is cached; only the
+    listed archives are stat-ed, and only when ``(latest)`` is resolved.
+    """
+    root = comfy_roots()["output"]
+    root_resolved = root.resolve()
+    newest, newest_mtime = None, -1
+    for relative in list_relative_files(root, MMH3_SUFFIXES):
+        if relative.split("/", 1)[0] == PROJECTS_DIRECTORY:
+            continue
+        path = root / relative
+        try:
+            mtime = path.stat().st_mtime_ns
+        except OSError:
+            continue
+        if mtime > newest_mtime:
+            newest, newest_mtime = path, mtime
+    if newest is None:
+        raise MMH3ResourceError("(latest) found no .mmh3 archive in the ComfyUI output folder. Run Quick start "
+                                "first, or choose a file in MMH3 Load.")
+    resolved = newest.resolve()
+    try:
+        resolved.relative_to(root_resolved)
+    except ValueError as e:
+        raise MMH3ResourceError("(latest) archive escapes the ComfyUI output directory") from e
+    return resolved
 
 
 def batch_media_options() -> list[str]:
@@ -138,8 +172,11 @@ def resolve_load_path(file: str, path_override: str = "") -> Path:
     """
     if path_override and path_override.strip():
         return Path(path_override).expanduser().resolve()
+    if file == LATEST_OPTION:
+        return latest_archive()
     if not file or file == NONE_OPTION:
-        raise MMH3ResourceError("No .mmh3 file selected")
+        raise MMH3ResourceError("No .mmh3 file selected. In MMH3 Load choose (latest) or a file (press R to "
+                                "refresh the list), or set path_override.")
     try:
         area, rel = file.split("::", 1)
     except ValueError as e:

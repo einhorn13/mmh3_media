@@ -157,6 +157,7 @@ def build_archive_card(path: str | Path) -> dict[str, Any]:
         "schema_version": inspected.get("schema_version"),
         "id": inspected.get("id"),
         "name": inspected.get("name") or "untitled",
+        "file": archive_path.name,
         "size_bytes": stat.st_size,
         "task": generation.get("task") or "—",
         "prompt_summary": _summary_text(generation.get("prompt")),

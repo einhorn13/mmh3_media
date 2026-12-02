@@ -105,7 +105,7 @@ app.registerExtension({
                 const data = await response.json();
                 if (!response.ok) throw new Error(data.error || "HTTP " + response.status);
                 if (removed || current !== serial) return;
-                const title = element("div", "mmh3-gallery-title", data.name);
+                const title = element("div", "mmh3-gallery-title", file === "(latest)" ? "Latest: " + (data.file || data.name) : data.name);
                 title.title = data.prompt_summary || data.name;
                 const g = data.geometry || {};
                 const info = [isSave ? "Saved" : null, data.task, g.width && g.height ? g.width + "×" + g.height : null,

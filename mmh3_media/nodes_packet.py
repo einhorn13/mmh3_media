@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 from .node_support import CATEGORY, MMH3, _packet, _parse_object, _resolve_save_path, folder_paths, io
 from .archive import load_archive, save_archive
@@ -12,7 +13,7 @@ from .media_metadata import describe_media_payload
 from .serializers import infer_kind
 
 from .errors import DATA_ERRORS
-from .file_library import archive_options, file_selector, resolve_load_path
+from .file_library import LATEST_OPTION, archive_options, file_selector, resolve_load_path
 from .h3_resource_semantics import make_context_contract, make_reference_contract
 from .constants import REFERENCE_PURPOSES
 from .file_hash import sha256_file
@@ -262,7 +263,11 @@ class MMH3Load(io.ComfyNode):
                 io.Combo.Input(
                     "file",
                     options=archive_options(),
-                    tooltip="Archives in ComfyUI input/output. Use the standard ComfyUI Refresh (R), as with LoRA lists, to rescan files.",
+                    tooltip="Archives in ComfyUI input/output; press R (Refresh) to rescan. (latest) opens the newest .mmh3 "
+                            "in output (Project Manager folders excluded) and is re-resolved on every Run: after a graph "
+                            "that saves, the next Run loads that new save, so an Edit -> Save graph edits its own last "
+                            "result. Choose the file itself to repeat an edit on the same source. The console logs "
+                            "which file (latest) opened.",
                 ),
                 io.Combo.Input("verify", options=["on_access", "manifest", "full"], default="on_access", advanced=True),
                 io.String.Input(
@@ -278,6 +283,8 @@ class MMH3Load(io.ComfyNode):
     @classmethod
     def execute(cls, file: str, verify: str, path_override: str) -> io.NodeOutput:
         path = resolve_load_path(file, path_override)
+        if file == LATEST_OPTION and not (path_override and path_override.strip()):
+            logging.getLogger(__name__).info("MMH3 Load (latest): %s", path)
         return io.NodeOutput(load_archive(path, verify=verify))
 
     @classmethod

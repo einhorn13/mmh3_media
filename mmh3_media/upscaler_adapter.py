@@ -118,8 +118,15 @@ def resolve_upscaler_model(api, name):
         return name
     basename = "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors"
     matches = [filename for filename in files if filename.replace("\\", "/").rsplit("/", 1)[-1] == basename]
+    if len(matches) != 1 and len(files) == 1 and any(t in files[0].lower() for t in ("h3", "minimax")):
+        # The only installed H3 upscaler under another name. The folder is shared
+        # with LTX spatial upscalers, so an unrelated lone file is not guessed.
+        matches = list(files)
     if len(matches) != 1:
-        raise MMH3ResourceError("Select the installed H3 latent upscaler filename explicitly")
+        found = ", ".join(files) if files else "the folder is empty"
+        raise MMH3ResourceError(
+            f"H3 latent upscaler weights not found. Put {DEFAULT_UPSCALER} or {basename} into "
+            f"models/latent_upscale_models and press R (Refresh). Found: {found}.")
     return matches[0]
 
 

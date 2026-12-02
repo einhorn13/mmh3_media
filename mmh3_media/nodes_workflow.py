@@ -8,7 +8,7 @@ from .node_support import CATEGORY, MMH3, _packet, io, ui, folder_paths
 from .errors import MMH3ResourceError
 from .keyframes import prepare_keyframe
 from .reference_cards import apply_reference_cards
-from .engine_selection import parse_engine_config, select_asset, select_checkpoint
+from .engine_selection import parse_engine_config, resolve_engine_assets
 
 LOGGER = logging.getLogger(__name__)
 
@@ -141,12 +141,12 @@ class MMH3H3Refine(io.ComfyNode):
             tile_width, tile_height, overlap = planned['tile_width'], planned['tile_height'], planned['overlap']
             tone_match = planned['tone_match']
         family = "ref2va" if packet.manifest.get("generation", {}).get("task") == "ref2va" else "fl2va"
-        checkpoint = select_checkpoint(config.get("checkpoint", "Auto"), family, folder_paths.get_filename_list("diffusion_models"))
-        clip_name = select_asset("text_encoders", config.get("clip_name", "Auto"), ("qwen", "minimax", "h3"))
-        video_vae_name = select_asset("vae", config.get("video_vae_name", "Auto"), ("minimax", "h3", "video"), ("audio",))
+        # One error lists every missing Auto file instead of one per run.
+        assets = resolve_engine_assets(config, family)
+        checkpoint, clip_name = assets["checkpoint"], assets["clip_name"]
+        video_vae_name, audio_vae_name = assets["video_vae_name"], assets["audio_vae_name"]
         if 'sol' in video_vae_name.lower():
             raise MMH3ResourceError('Select Sol in H3 Engine Decoder VAE; refinement still needs an encoder')
-        audio_vae_name = select_asset("vae", config.get("audio_vae_name", "Auto"), ("minimax", "h3", "audio"))
         if preserve_audio is not None:
             audio_policy = "source_pcm" if preserve_audio else "decoded_latent"
             if preserve_audio:
