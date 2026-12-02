@@ -25,6 +25,8 @@ Use a ComfyUI installation with MiniMax H3 support. This package targets ComfyUI
 
 To choose the duration or resolution, insert **H3 Video Settings** between **MMH3 Create** and **H3 Generate**.
 
+For editing, set `format` in **MMH3 Save Video** to `mov (ProRes 422 HQ)`: a 10-bit master with 24-bit PCM sound. In **Advanced**, `subtitles` writes `.srt` and `.vtt` files next to the video from the quoted lines and time codes in the prompt.
+
 ## Use your own soundtrack
 
 Connect a **Load Audio** node to the `source_audio` input of **H3 Generate**. With **Source audio** on **Auto**, the track is kept exactly; without a connected track, H3 generates the sound. The clip length comes from **H3 Video Settings**, not from the track. With **Audio fit** on **cut**, a longer track is trimmed and a shorter one is padded with silence; **stretch** fits the whole track into the clip without changing its pitch. The saved clip plays your audio rather than a regenerated copy.

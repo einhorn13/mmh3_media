@@ -656,6 +656,11 @@ class StreamingStitchedVideo:
             for frame in container.decode(stream):
                 yield frame if is_bt709_yuv420(frame) else frame.to_ndarray(format="rgb24")
 
+    def iter_frames(self, stats: dict[str, int] | None = None) -> Iterator[Any]:
+        """Output frames one at a time (BT.709 yuv420p av.VideoFrame or RGB24), no encode in between.
+        Save Video's ProRes master reads these instead of re-decoding an h264 stream."""
+        return self._iter_frames({} if stats is None else stats)
+
     def _iter_frames(self, stats: dict[str, int]) -> Iterator[Any]:
         from itertools import islice
         def frames(index):

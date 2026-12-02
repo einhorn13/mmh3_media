@@ -16,9 +16,10 @@ import tempfile
 import torch
 
 from .errors import MMH3ResourceError
-from .h3 import h3_frame_count_from_video_t, is_nested_tensor, nested_parts
+from .h3 import h3_frame_count_from_video_t, is_nested_tensor, nested_parts, pcm_boundary
 from .streaming_native import iter_native, native_kind
-from .video_color import configure_video_stream, rgb_to_yuv420, yuv420_frame, yuv420_to_rgb
+from .util import scratch_args
+from .video_color import configure_video_stream, rgb_to_yuv420, rgb_to_yuv422p10, yuv420_frame, yuv420_to_rgb, yuv422p10_frame
 
 STREAM_MODES = ['off', 'auto', 'stream']
 AUTO_STREAM_FRAMES = 72
@@ -166,19 +167,22 @@ def iter_decoder(vae, z, kind):
             yield image
 
 
-def _stage_yuv420(image, slots, slot):
-    """Quantize like the former CPU path, convert to BT.709 yuv420p on the frame's device."""
+def _stage_yuv420(image, slots, slot, ten_bit=False):
+    """Quantize like the former CPU path, convert to BT.709 yuv420p on the frame's device.
+    ``ten_bit`` skips the 8-bit rounding and stages yuv422p10le codes (int16) instead."""
     with torch.inference_mode():
         image = image.float()  # the former path also checked and quantized after .float()
         # min/max propagate NaN and expose +-inf: same verdict as isfinite().all(), ~20x cheaper.
         low, high = torch.aminmax(image)
         finite = torch.isfinite(low) & torch.isfinite(high)
-        # trunc(clamp(x*255)) == former clamp(x,0,1)*255 -> uint8, kept in float for the matrix.
-        yuv = rgb_to_yuv420(image.mul(255).clamp_(0, 255).trunc_())
+        if ten_bit:  # the decoder's own precision, never an 8-bit code in a 10-bit wrapper
+            yuv = rgb_to_yuv422p10(image.mul(255).clamp_(0, 255))
+        else:  # trunc(clamp(x*255)) == former clamp(x,0,1)*255 -> uint8, kept in float for the matrix.
+            yuv = rgb_to_yuv420(image.mul(255).clamp_(0, 255).trunc_())
         if yuv.device.type != 'cuda':
             return yuv, finite, None
         if len(slots) <= slot:
-            slots.append((torch.empty(yuv.shape, dtype=torch.uint8, pin_memory=True),
+            slots.append((torch.empty(yuv.shape, dtype=yuv.dtype, pin_memory=True),
                           torch.empty((), dtype=torch.bool, pin_memory=True)))
         host, host_finite = slots[slot]
         host.copy_(yuv, non_blocking=True)
@@ -188,8 +192,9 @@ def _stage_yuv420(image, slots, slot):
         return host, host_finite, event
 
 
-def iter_yuv420(images, *, width, height, frames):
+def iter_yuv420(images, *, width, height, frames, ten_bit=False):
     """Yield host uint8 yuv420p ``[H*3/2,W]`` arrays: 1.5 B/px leave the device instead of 12.
+    With ``ten_bit`` they are int16 yuv422p10le codes ``[H*2,W]`` (4 B/px) for the master.
 
     CUDA frames go through two pinned buffers with one frame of look-ahead: frame i+1 is
     queued on the GPU before the CPU waits for frame i, so decode overlaps encode. A
@@ -199,7 +204,7 @@ def iter_yuv420(images, *, width, height, frames):
     for image in images:
         if count >= frames or tuple(image.shape) != (height, width, 3):
             raise MMH3ResourceError('Streaming decoder returned unexpected frame count or dimensions')
-        staged = _stage_yuv420(image, slots, count % 2)
+        staged = _stage_yuv420(image, slots, count % 2, ten_bit)
         del image
         count += 1
         if pending is not None:
@@ -220,6 +225,7 @@ def _finish_yuv420(yuv, finite, event):
 class StreamingDecodedVideo:
     """VIDEO that decodes into the encoder, never into a full IMAGE batch."""
     _mmh3_skip_components_metadata = True
+    mmh3_writes_master = True  # save_to(format='mov', codec='prores') writes the 10-bit master itself
 
     def __init__(self, vae, z, frames, kind, audio, report):
         self.vae, self.z, self.frames, self.kind = vae, z, frames, kind
@@ -245,7 +251,7 @@ class StreamingDecodedVideo:
 
     def get_stream_source(self):
         if self._temporary is None:
-            temporary = tempfile.TemporaryDirectory(prefix='mmh3_decode_')
+            temporary = tempfile.TemporaryDirectory(**scratch_args("mmh3_decode_"))
             try:
                 self.save_to(str(Path(temporary.name) / 'video.mp4'))
             except BaseException:
@@ -257,12 +263,17 @@ class StreamingDecodedVideo:
     def save_to(self, path, format='auto', codec='auto', metadata=None,
                 bit_depth=None, crf=None, color_space=None, on_frame=None):
         """Encode BT.709 yuv420p while decoding. ``on_frame(done, total, preview)`` (or the
-        ``on_frame`` attribute) runs after every encoded frame; ``preview()`` returns RGB24."""
+        ``on_frame`` attribute) runs after every encoded frame; ``preview()`` returns RGB24.
+        ``codec='prores'`` (MOV) writes the ProRes 422 HQ 10-bit + PCM s24le master instead."""
         import av
-        if bit_depth not in (None, 8, 'auto') or color_space not in (None, 'sRGB'):
-            raise MMH3ResourceError('Streaming H3 delivery supports 8-bit sRGB')
         container = getattr(format, 'value', format)
         encoder = getattr(codec, 'value', codec)
+        if encoder == 'prores' or container == 'mov':
+            if encoder not in ('prores', 'auto') or container not in ('mov', 'auto') or color_space not in (None, 'sRGB'):
+                raise MMH3ResourceError('The streaming H3 master is ProRes 422 HQ in MOV (sRGB / BT.709)')
+            return self._save_master(path, metadata, on_frame)
+        if bit_depth not in (None, 8, 'auto') or color_space not in (None, 'sRGB'):
+            raise MMH3ResourceError('Streaming H3 delivery supports 8-bit sRGB')
         if container == 'auto':
             suffix = Path(path).suffix.lower() if isinstance(path, (str, os.PathLike)) else '.mp4'
             container = {'.mkv': 'matroska', '.webm': 'webm'}.get(suffix, 'mp4')
@@ -306,7 +317,7 @@ class StreamingDecodedVideo:
                     frame.pts, frame.time_base = count, Fraction(1, 24)
                     for packet in video.encode(frame): output.mux(packet)
                     count += 1
-                    write_audio(count * 32000 // 24)
+                    write_audio(pcm_boundary(count))
                     if progress is not None:
                         progress(count, self.frames, lambda yuv=yuv: yuv420_to_rgb(yuv))
                     del yuv, frame
@@ -323,3 +334,18 @@ class StreamingDecodedVideo:
         self.last_save_stats = {'encoded_frames': count, 'audio_samples': audio_pos,
                                 'max_temporal_latents': {'trt': 7, 'native': 7, 'native_sol': self.z.shape[2]}.get(self.kind, 1),
                                 'pixel_format': 'yuv420p', 'color': 'bt709_tv'}
+
+    def _save_master(self, path, metadata, on_frame):
+        from .video_output import write_master
+        width, height = self.get_dimensions()
+        iterator = iter_decoder(self.vae, self.z, self.kind)
+        codes = iter_yuv420(iterator, width=width, height=height, frames=self.frames, ten_bit=True)
+        try:
+            stats = write_master(path, (yuv422p10_frame(yuv) for yuv in codes), width=width, height=height,
+                                 frame_rate=Fraction(24), frame_count=self.frames, audio=self.audio,
+                                 metadata=metadata, on_frame=self.on_frame if on_frame is None else on_frame)
+        finally:
+            codes.close()
+            iterator.close()
+        stats['max_temporal_latents'] = {'trt': 7, 'native': 7, 'native_sol': self.z.shape[2]}.get(self.kind, 1)
+        self.last_save_stats = stats

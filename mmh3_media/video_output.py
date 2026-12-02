@@ -169,6 +169,115 @@ def save_output_video(video, path, *, packet=None, reader_factory, **encode_opti
     return saved, replace(packet, manifest=copy.deepcopy(packet.manifest), payloads=payloads, dirty=True)
 
 
+MASTER_FORMAT = "mov (ProRes 422 HQ)"  # the Save Video format option for the editing master
+MASTER_VIDEO_CODEC = "prores_ks"
+MASTER_AUDIO_CODEC = "pcm_s24le"
+PCM24_SCALE = 1 << 23
+
+
+def pcm24(waveform):
+    """Float PCM ``[C,S]`` -> (int32 ``[S,C]`` interleaved, the 24-bit code in the top bits; clipped samples).
+
+    Code = round(x * 2^23), clamped to the signed 24-bit range: the exact integer the MOV
+    stores, with no dither, so a decoded sample >> 8 equals it bit for bit."""
+    import torch
+    codes = waveform.detach().to(device="cpu", dtype=torch.float64).mul(PCM24_SCALE).round_()
+    clipped = int(((codes < -PCM24_SCALE) | (codes > PCM24_SCALE - 1)).sum())
+    codes = codes.clamp_(-PCM24_SCALE, PCM24_SCALE - 1).to(torch.int32).mul_(256)
+    return codes.T.contiguous().numpy(), clipped
+
+
+class MasterAudio:
+    """PCM s24le writer for one output: ``write(until)`` muxes samples up to ``until`` in 1024-sample frames."""
+
+    def __init__(self, output, waveform, sample_rate):
+        self.output, self.waveform, self.rate = output, waveform, int(sample_rate)
+        self.channels, self.length = int(waveform.shape[0]), int(waveform.shape[-1])
+        if self.channels not in (1, 2):
+            raise MMH3ResourceError("The ProRes master writes mono or stereo PCM")
+        self.layout = "mono" if self.channels == 1 else "stereo"
+        self.stream = output.add_stream(MASTER_AUDIO_CODEC, rate=self.rate, layout=self.layout)
+        self.position, self.clipped = 0, 0
+
+    def write(self, until):
+        import av
+        from fractions import Fraction
+        while self.position < min(until, self.length):
+            end = min(self.position + 1024, until, self.length)
+            data, clipped = pcm24(self.waveform[:, self.position:end])
+            self.clipped += clipped
+            frame = av.AudioFrame.from_ndarray(data.reshape(1, -1), format="s32", layout=self.layout)
+            frame.sample_rate, frame.pts, frame.time_base = self.rate, self.position, Fraction(1, self.rate)
+            for packet in self.stream.encode(frame):
+                self.output.mux(packet)
+            self.position = end
+
+    def close(self):
+        self.write(self.length)
+        for packet in self.stream.encode(None):
+            self.output.mux(packet)
+
+
+def open_master(path, width, height, frame_rate, metadata=None):
+    """``(container, video_stream)``: MOV with ProRes 422 HQ yuv422p10le, BT.709 tv tags."""
+    import json
+    import av
+    from .video_color import PIXEL_FORMAT_10, configure_video_stream
+    flags = "use_metadata_tags+faststart" if isinstance(path, (str, os.PathLike)) else "use_metadata_tags"
+    output = av.open(path if not isinstance(path, Path) else str(path), mode="w", format="mov", options={"movflags": flags})
+    try:
+        for key, value in (metadata or {}).items():
+            output.metadata[key] = value if isinstance(value, str) else json.dumps(value)
+        video = output.add_stream(MASTER_VIDEO_CODEC, rate=frame_rate)
+        configure_video_stream(video, width, height, PIXEL_FORMAT_10)
+        video.options = {"profile": "hq", "vendor": "apl0"}
+        video.codec_context.codec_tag = "apch"
+    except BaseException:
+        output.close()
+        raise
+    return output, video
+
+
+def write_master(path, frames, *, width, height, frame_rate, frame_count=None, audio=None,
+                 metadata=None, on_frame=None):
+    """ProRes 422 HQ 10-bit + PCM s24le MOV, one frame at a time; returns stats.
+
+    ``frames`` yields float RGB in 0..1, uint8 RGB, or av.VideoFrames (tagged BT.709 yuv422p10le
+    ones pass through); ``audio`` is a Comfy AUDIO dict written whole (trim it beforehand).
+    Audio is interleaved on the frame clock. ``on_frame(done, total, preview)`` as in the
+    streaming encoders."""
+    from fractions import Fraction
+    from .video_color import PIXEL_FORMAT_10, encoder_frame_10, frame_to_rgb
+    import av
+    rate = Fraction(frame_rate).limit_denominator(1001000)
+    output, video = open_master(path, width, height, rate, metadata)
+    count = 0
+    with output:
+        sound = None
+        if audio is not None and audio.get("waveform") is not None and audio["waveform"].shape[-1]:
+            sound = MasterAudio(output, audio["waveform"][0], audio["sample_rate"])
+        for image in frames:
+            frame = encoder_frame_10(image, width, height, av)
+            frame.pts, frame.time_base = count, 1 / rate
+            for packet in video.encode(frame):
+                output.mux(packet)
+            count += 1
+            if sound is not None:
+                sound.write(round(count * sound.rate / rate))  # h3.pcm_boundary on the 24 FPS grid
+            if on_frame is not None:
+                on_frame(count, frame_count or count, lambda frame=frame: frame_to_rgb(frame))
+            del image, frame
+        if frame_count is not None and count != frame_count:
+            raise MMH3ResourceError(f"Master encoder received {count} frames; expected {frame_count}")
+        for packet in video.encode(None):
+            output.mux(packet)
+        if sound is not None:
+            sound.close()
+    return {"encoded_frames": count, "audio_samples": 0 if sound is None else sound.position,
+            "pcm_clipped_samples": 0 if sound is None else sound.clipped,
+            "pixel_format": PIXEL_FORMAT_10, "codec": "prores_hq", "audio_codec": MASTER_AUDIO_CODEC, "color": "bt709_tv"}
+
+
 TAEH3_FILENAME = "taeh3.safetensors"
 TAEH3_URL = "https://github.com/madebyollin/taehv/raw/refs/heads/main/safetensors/taeh3.safetensors"
 
