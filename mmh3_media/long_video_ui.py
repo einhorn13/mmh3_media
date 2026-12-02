@@ -71,6 +71,9 @@ def summary(ledger, note=""):
     latest = ledger["studio"].get("latest_takes")
     if latest:
         rows.append("Latest take used, none chosen: " + ", ".join(latest))
+    shots = ledger["studio"].get("shot_list", {}).get("note")
+    if shots:
+        rows.append(shots)
     return "\n".join([ledger["status"], *rows, note or next_step(ledger)])
 
 
@@ -249,6 +252,39 @@ def commit_saved(ledger, lease, packet_path):
             entry["candidates"][-1].update(scene_revision=scene["revision"], scene_source=scene["path"],
                 scene_prompt=scene.get("source_prompt", scene["prompt"]), scene_references=scene.get("references"))
     return updated
+
+
+def render_settings(prompt, width, height, steps, engine=None, *, list_files=None):
+    """Frozen render settings of a new project: models chosen once, like H3 Engine's Auto.
+
+    Files selected in a connected H3 Engine win; every slot left on Auto is resolved
+    together, so a missing or ambiguous install is reported in one error.
+    """
+    from .engine_selection import parse_engine_config, resolve_engine_assets
+    assets = resolve_engine_assets(parse_engine_config(engine), "ref2va", list_files=list_files)
+    checkpoint = assets["checkpoint"].lower()
+    if "fl2va" in checkpoint and "ref2va" not in checkpoint:
+        raise MMH3ResourceError(f"Studio needs H3 Ref2VA (identity image and references); H3 Engine selects "
+                                f"FL2VA {assets['checkpoint']}. Select a Ref2VA file or leave the checkpoint on Auto.")
+    return {"prompt": prompt, "model_name": assets["checkpoint"], "clip_name": assets["clip_name"],
+            "video_vae_name": assets["video_vae_name"], "audio_vae_name": assets["audio_vae_name"],
+            "width": width, "height": height, "steps": steps}
+
+
+_RENDER_SLOTS = (("checkpoint", "model_name"), ("clip_name", "clip_name"),
+                 ("video_vae_name", "video_vae_name"), ("audio_vae_name", "audio_vae_name"))
+
+
+def check_engine(render, engine):
+    """An existing project keeps its frozen models; an H3 Engine selecting other files is an error, not a switch."""
+    from .engine_selection import parse_engine_config
+    config = parse_engine_config(engine)
+    changed = [f"{key}: project {render.get(key)!r}, H3 Engine {config[slot]!r}" for slot, key in _RENDER_SLOTS
+               if config.get(slot, "Auto") != "Auto" and config[slot] != render.get(key)]
+    if changed:
+        raise MMH3ResourceError("This Studio project keeps the models it was created with, so all scenes match ("
+                                + "; ".join(changed) + "). Set these H3 Engine fields to Auto or to the project files, "
+                                "or use a new project name for other models.")
 
 
 def job_workflow(ledger, lease):

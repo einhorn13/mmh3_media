@@ -52,26 +52,31 @@ class MMH3LongVideoStudio(io.ComfyNode):
             node_id="MMH3LongVideoStudio", display_name="MMH3 Long Video Studio", category=CATEGORY + "/Continue",
             description="Audio-master long video. generate drafts every scene in one run (one queued prompt per scene; run again after a restart to continue). "
                         "Watch the takes, retake weak scenes and generate again, then assemble: it keeps the chosen or latest take of each scene. "
-                        "Sources and render settings are frozen per project; edit scene prompts, durations and references in Project Manager.",
+                        "Models are chosen automatically (Ref2VA, text encoder, both VAEs) or taken from a connected H3 Engine. "
+                        "Sources, models and render settings are frozen per project; edit scene prompts, durations and references in Project Manager.",
             inputs=[
                 io.String.Input("project", default="mmh3_studio/my_video"),
                 io.Combo.Input("action", options=["generate", "accept", "retake", "assemble"], default="generate",
                     tooltip="generate: draft every scene without a take. accept: keep the selected take. retake: discard the selected take's scene for a new draft (takes are kept). assemble: build the final video."),
                 io.String.Input("prompt", default="Use <Picture 1> as the identity reference. Follow @master_audio exactly for singing timing and mouth articulation. Stable identity, natural motion.", multiline=True),
-                io.Combo.Input("model_name", options=folder_paths.get_filename_list("diffusion_models")),
-                io.Combo.Input("clip_name", options=folder_paths.get_filename_list("text_encoders")),
-                io.Combo.Input("video_vae_name", options=folder_paths.get_filename_list("vae")),
-                io.Combo.Input("audio_vae_name", options=folder_paths.get_filename_list("vae")),
                 io.Int.Input("width", default=768, min=256, max=2048, step=32),
                 io.Int.Input("height", default=448, min=256, max=2048, step=32),
-                io.Int.Input("steps", default=20, min=1, max=100),
                 io.Float.Input("scene_seconds", default=8.0, min=5.0, max=15.1, step=0.1),
                 io.Float.Input("context_seconds", default=0.5, min=0.0, max=4.0, step=0.1),
+                io.String.Input("shot_list", default="", multiline=True, advanced=True,
+                    tooltip="Optional: one scene per paragraph (or per line when there are no blank lines), each added to the prompt above. "
+                            "Start or end a scene with [6s] (1 to 15 s) to set its length; scenes without one share the rest of the soundtrack. "
+                            "The soundtrack sets the video length, and list timing replaces audio_aware cuts. Applied on generate when the text changes; "
+                            "taken scenes keep their length and accepted ones their prompt."),
+                io.Int.Input("steps", default=20, min=1, max=100, advanced=True, tooltip="Sampling steps of every scene. Applies when the project is created."),
                 io.Combo.Input("boundary_mode", options=["fixed", "audio_aware"], default="fixed", advanced=True,
                     tooltip="fixed: equal scene lengths. audio_aware: end scenes on speech pauses or music beats of the master audio. Applies when the project is created."),
                 io.String.Input("candidate_id", default="", advanced=True, tooltip="Take for accept/retake; the take picker fills this automatically."),
                 io.Image.Input("image", optional=True), io.Audio.Input("audio", optional=True),
                 MMH3.Input("references", optional=True, tooltip="Optional reference library from H3 Reference Cards. Frozen when creating the project; scene selections are edited in Project Manager."),
+                io.String.Input("engine", force_input=True, optional=True,
+                    tooltip="Optional H3 Engine: its selected model files replace Auto. Studio samples with its own steps. Models are frozen when the project is created; "
+                            "later runs refuse an H3 Engine that selects other files."),
             ],
             outputs=[io.String.Output("ledger_json"), io.String.Output("path"), io.String.Output("status")],
             is_output_node=True, enable_expand=True,
@@ -83,9 +88,8 @@ class MMH3LongVideoStudio(io.ComfyNode):
         return float("nan")
 
     @classmethod
-    def execute(cls, project, action, prompt, model_name, clip_name, video_vae_name, audio_vae_name,
-                width, height, steps, scene_seconds, context_seconds,
-                boundary_mode="fixed", candidate_id="", image=None, audio=None, references=None):
+    def execute(cls, project, action, prompt, width, height, scene_seconds, context_seconds, shot_list="",
+                steps=20, boundary_mode="fixed", candidate_id="", image=None, audio=None, references=None, engine=None):
         from .archive import save_archive
         from .core import MMH3Media
         from .media_metadata import describe_media_payload
@@ -93,16 +97,30 @@ class MMH3LongVideoStudio(io.ComfyNode):
         from .h3_resource_semantics import make_reference_contract
         from .nodes_automation import MMH3LongVideoAudioSyncSettings, plan_audio_master_timeline
         from .automation_execution import create_execution_ledger
+        from .shot_list import parse_shot_list
+        from .studio_projects import apply_shot_list, shot_list_is_new
+        shots = action == "generate" and bool(str(shot_list or "").strip())
         output_root = folder_paths.get_output_directory()
         directory = studio.project_directory(output_root, project)
         with studio.lock_project(directory):
             if (directory / "ledger.json").exists():
                 ledger = studio.read(directory)
+                if engine is not None:
+                    studio.check_engine(ledger["studio"].get("render", {}), engine)
+                if shots and shot_list_is_new(ledger, shot_list):
+                    # The same list again changes nothing (nor undoes Project Manager edits made after it);
+                    # a changed list sets prompts and untaken durations.
+                    ledger, changed = apply_shot_list(ledger, shot_list)
+                    if changed:
+                        studio.store(directory, ledger)
             else:
                 if action != "generate" or (image is None and references is None) or audio is None:
                     raise MMH3ResourceError("New project: connect an identity image and master audio, then choose generate")
                 if width % 32 or height % 32:
                     raise MMH3ResourceError("H3 width and height must be multiples of 32")
+                if shots:
+                    parse_shot_list(shot_list)  # Report text mistakes before anything is saved.
+                render = studio.render_settings(prompt, width, height, steps, engine)
                 import torchaudio.functional as AF
                 rate = int(audio["sample_rate"])
                 waveform = audio["waveform"]
@@ -124,8 +142,9 @@ class MMH3LongVideoStudio(io.ComfyNode):
                 plan_json = plan_audio_master_timeline(packet, scene_seconds, context_seconds, boundary_mode=boundary_mode)
                 settings_json = MMH3LongVideoAudioSyncSettings.execute(packet, plan_json, "lipsync", "[]", source_mode="image_reference", require_candidate_review=True)[0]
                 ledger = create_execution_ledger(json.loads(plan_json), operation="long_video_lipsync", effective_settings=json.loads(settings_json))
-                ledger["studio"] = {"default_scene_seconds": scene_seconds, "render": {"prompt": prompt, "model_name": model_name, "clip_name": clip_name,
-                    "video_vae_name": video_vae_name, "audio_vae_name": audio_vae_name, "width": width, "height": height, "steps": steps}}
+                ledger["studio"] = {"default_scene_seconds": scene_seconds, "render": render}
+                if shots:
+                    ledger, _ = apply_shot_list(ledger, shot_list)
                 studio.store(directory, ledger)
             if action in {"accept", "retake"}:
                 ledger = studio.review_action(ledger, "accept" if action == "accept" else "reroll", candidate_id)

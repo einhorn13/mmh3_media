@@ -2,7 +2,7 @@ import { app } from "/scripts/app.js";
 import { api } from "/scripts/api.js";
 import { openProjectManager } from "./mmh3_project_manager.js";
 
-const HELP = "Load an identity image and the full soundtrack, pick the four model files, then Generate drafts. Every scene is drafted in one run. Watch the takes, Retake weak scenes and Generate again, then Assemble (it keeps the selected or latest take of each scene).";
+const HELP = "Load an identity image and the full soundtrack, then Generate drafts (models are found automatically; an optional shot_list sets one prompt per scene). Every scene is drafted in one run. Watch the takes, Retake weak scenes and Generate again, then Assemble (it keeps the selected or latest take of each scene).";
 
 export function takeLabel(take) {
     const state = take.accepted ? "accepted" : take.scene_state;

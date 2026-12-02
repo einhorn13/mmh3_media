@@ -34,7 +34,7 @@ Connect a **Load Audio** node to the `source_audio` input of **H3 Generate**, th
 Use this for a full song or voice track. It needs the **H3 Ref2VA** model.
 
 1. Open [Long video](example_workflows/mmh3_long_video.json). Load a character image and the full audio track.
-2. In **MMH3 Long Video Studio**, select your four model files, name the project and set `scene_seconds` (5 to 15.1).
+2. In **MMH3 Long Video Studio**, name the project and set `scene_seconds` (5 to 15.1). The models are found automatically when the project is created; to pick other files, connect an **H3 Engine** to `engine`. Optional `shot_list`: one scene per paragraph, and `[6s]` at its start or end sets its length; the audio track still sets the total length.
 3. Run with `action` on `generate` (the **Generate drafts** button): every scene gets a draft in one run. A scene that fails is skipped and retried by the next `generate`. Pause in **MMH3 Runs** or cancel in ComfyUI to stop after the current scene.
 4. Watch the drafts. Select a weak take, run `retake` for that scene and `generate` again; `accept` keeps a specific take. Then run `assemble`: each scene uses its accepted take, otherwise its latest one, and the status names those scenes. The video and the `.mmh3` file appear in `output/<project>`.
 

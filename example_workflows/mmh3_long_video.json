@@ -176,38 +176,6 @@
           }
         },
         {
-          "name": "model_name",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "model_name"
-          }
-        },
-        {
-          "name": "clip_name",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "clip_name"
-          }
-        },
-        {
-          "name": "video_vae_name",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "video_vae_name"
-          }
-        },
-        {
-          "name": "audio_vae_name",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "audio_vae_name"
-          }
-        },
-        {
           "name": "width",
           "type": "INT",
           "link": null,
@@ -224,14 +192,6 @@
           }
         },
         {
-          "name": "steps",
-          "type": "INT",
-          "link": null,
-          "widget": {
-            "name": "steps"
-          }
-        },
-        {
           "name": "scene_seconds",
           "type": "FLOAT",
           "link": null,
@@ -245,6 +205,22 @@
           "link": null,
           "widget": {
             "name": "context_seconds"
+          }
+        },
+        {
+          "name": "shot_list",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "shot_list"
+          }
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "steps"
           }
         },
         {
@@ -277,6 +253,11 @@
           "name": "references",
           "type": "MMH3_MEDIA",
           "link": null
+        },
+        {
+          "name": "engine",
+          "type": "STRING",
+          "link": null
         }
       ],
       "outputs": [
@@ -300,15 +281,12 @@
         "mmh3_studio/my_video",
         "generate",
         "Use <Picture 1> as the identity reference. Follow @master_audio exactly for singing timing and mouth articulation. Stable identity, natural motion.",
-        "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
-        "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-        "minimax_h3_video_vae_int8_convrot.safetensors",
-        "minimax_h3_audio_vae_fp32.safetensors",
         768,
         448,
-        20,
         8.0,
         0.5,
+        "",
+        20,
         "fixed",
         ""
       ]
@@ -337,7 +315,7 @@
       ],
       "outputs": [],
       "widgets_values": [
-        "# Long video to your own soundtrack\n\n1. Load one character image and the full audio track. The track sets the length of the video.\n2. In **MMH3 Long Video Studio**, pick the four model files installed on your machine: H3 Ref2VA, the Qwen3-VL text encoder, the H3 video VAE and the H3 audio VAE. The names saved in this example may differ from yours; if ComfyUI reports `Value not in list`, choose your files in these four fields.\n3. Set a project name, the prompt, the size and `scene_seconds` (5 to 15.1).\n4. Click **Generate drafts** (or run with `action` on `generate`). One run drafts every scene; a scene that fails is skipped and retried on the next generate.\n5. Watch the takes. Pick a weak one and click **Retake scene**, then **Generate drafts** again. **Accept take** keeps a specific take.\n6. Click **Assemble**. Scenes without an accepted take use their latest one, and the status lists them. The final MP4 and the `.mmh3` archive appear in `output/<project>`.\n\nThe project name is the save slot. Run **Generate drafts** again with the same name to continue after a restart; finished drafts and accepted takes stay. Sources, models and size stay as they were on the first run. Use a new name for a different image, track or settings. Stop with the ComfyUI cancel button or pause the project in MMH3 Runs; **Refresh** shows the current state."
+        "# Long video to your own soundtrack\n\n1. Load one character image and the full audio track. The track sets the length of the video.\n2. In **MMH3 Long Video Studio**, set a project name, the prompt, the size and `scene_seconds` (5 to 15.1). The models (H3 Ref2VA, the Qwen3-VL text encoder and both H3 VAEs) are found automatically; to use other files, connect an **H3 Engine** to `engine`.\n3. Optional: paste a shot list into `shot_list` (advanced inputs): one scene per paragraph, or per line. Each scene adds its text to the prompt; start or end it with `[6s]` to set its length.\n4. Click **Generate drafts** (or run with `action` on `generate`). One run drafts every scene; a scene that fails is skipped and retried on the next generate.\n5. Watch the takes. Pick a weak one and click **Retake scene**, then **Generate drafts** again. **Accept take** keeps a specific take.\n6. Click **Assemble**. Scenes without an accepted take use their latest one, and the status lists them. The final MP4 and the `.mmh3` archive appear in `output/<project>`.\n\nThe project name is the save slot. Run **Generate drafts** again with the same name to continue after a restart; finished drafts and accepted takes stay. Sources, models and size stay as they were on the first run. Use a new name for a different image, track or settings. Stop with the ComfyUI cancel button or pause the project in MMH3 Runs; **Refresh** shows the current state."
       ]
     }
   ],
@@ -347,7 +325,7 @@
       1,
       0,
       3,
-      14,
+      11,
       "IMAGE"
     ],
     [
@@ -355,7 +333,7 @@
       2,
       0,
       3,
-      15,
+      12,
       "AUDIO"
     ]
   ],

@@ -6,6 +6,12 @@ export function renderStudioProject(container, data, {request, run, update, gene
     container.append(el("p","Accepted scenes are locked. Saving a reviewed scene creates a new settings revision and prepares another take. Duration changes reflow only never-rendered scenes."));
     const controls=el("div");controls.className="mmh3-project-toolbar";
     controls.append(button("Generate drafts",()=>run(()=>generate("generate"))),button("Assemble",()=>run(()=>generate("assemble"))));container.append(controls);
+    const shots=el("details");shots.append(el("summary","Paste a shot list"),el("p","One scene per paragraph (or per line). Each adds its text to the project prompt; [6s] at the start or end sets its length. Pasting the same list again changes nothing."));
+    const shotText=el("textarea");shotText.setAttribute("aria-label","Shot list");shotText.style.cssText="width:100%;box-sizing:border-box;min-height:120px";
+    shots.append(shotText,button("Apply shot list",()=>run(async()=>{
+        if(drafts.size)throw new Error("Save or discard scene edits before applying a shot list.");
+        update(await request("studio_shot_list",{text:shotText.value}));
+    })));container.append(shots);
     const track=el("div");track.style.cssText="display:flex;gap:4px;overflow:auto;min-height:60px;margin:12px 0";
     for(const scene of data.scenes){const b=button(`${scene.index+1} · ${scene.status}\n${scene.duration_seconds.toFixed(2)} s`,()=>container.querySelector(`[data-studio-scene="${scene.id}"]`)?.scrollIntoView({block:"nearest"}));
         b.style.cssText=`min-width:${Math.max(100,scene.duration_seconds*24)}px;white-space:pre-wrap`;track.append(b);}container.append(track);

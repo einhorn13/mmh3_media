@@ -95,8 +95,12 @@ def state(output_root, project_id):
             "final_path": ledger["studio"].get("final_path", ""), "timeline": {"slots": scenes, "duration_seconds": ledger["plan"]["total_frames"] / 24}}
 
 
-def _reflow(ledger, entry, duration):
-    """Replan only never-rendered suffixes, preserving accepted ownership and proofs."""
+def _reflow(ledger, entry, durations):
+    """Replan only never-rendered suffixes, preserving accepted ownership and proofs.
+
+    ``durations`` gives the delivered seconds of ``entry`` and the scenes after it;
+    later scenes keep their length, then the default scene length fills the rest.
+    """
     from .automation import _build_h3_audio_try_chunk
     from .automation_execution import create_execution_ledger, _canonical_hash, _validate_ledger
     from .automation_lipsync import _job_settings, _settings_with_hash
@@ -110,8 +114,8 @@ def _reflow(ledger, entry, duration):
     chunks = list(plan["chunks"][:index])
     offset = 0
     while start < plan["total_frames"]:
-        if offset == 0:
-            seconds = duration
+        if offset < len(durations):
+            seconds = durations[offset]
         elif offset < len(suffix):
             job = suffix[offset]["job"]
             seconds = (job["write_end_frame"] - job["write_start_frame"]) / 24
@@ -162,13 +166,87 @@ def edit(output_root, project_id, expected, job_id, prompt, duration, references
         revision = ledger["revision"]
         actual = (entry["job"]["write_end_frame"] - entry["job"]["write_start_frame"]) / 24
         if abs(seconds - actual) > 1 / 48:
-            _reflow(ledger, entry, seconds)
+            _reflow(ledger, entry, [seconds])
         elif entry["state"] == "review":
             ledger = studio.review_action(ledger, "reroll", job_id=job_id)
         ledger["studio"].setdefault("scenes", {})[index] = {"prompt": prompt, "references": references, "revision": current["revision"] + 1}
         ledger["studio"].pop("final_path", None)
         ledger["revision"] = revision + 1
         studio.store(path, ledger)
+    return state(output_root, project_id)
+
+
+def scene_prompt(ledger, shot_prompt):
+    """A shot adds its action to the project prompt (identity and @master_audio rules)."""
+    shared = str(ledger["studio"].get("render", {}).get("prompt", "")).strip()
+    return f"{shared}\n\n{shot_prompt}" if shared else shot_prompt
+
+
+def apply_shot_list(ledger, text):
+    """Set scene prompts and durations from a shot list; returns ``(ledger, changed)``.
+
+    Pasting the same list again changes nothing. A scene whose prompt changes gets a
+    new settings revision; durations can change only on never-rendered scenes. The
+    master audio sets the video length; the note stored with the list says how the
+    list covers it (and that its timing replaces audio_aware cuts).
+    """
+    from .shot_list import allocate_frames, coverage_note, parse_shot_list
+    shots = parse_shot_list(text)
+    frames = allocate_frames(shots, ledger["plan"]["total_frames"])
+    jobs = ledger["jobs"]
+    owned = [j["job"]["write_end_frame"] - j["job"]["write_start_frame"] for j in jobs]
+    first = next((i for i, value in enumerate(frames) if i >= len(owned) or owned[i] != value), None)
+    prompts = [scene_prompt(ledger, shot.prompt) for shot in shots]
+    stale = [i for i, prompt in enumerate(prompts) if first is not None and i >= first
+             or scene_settings(ledger, jobs[i])["prompt"] != prompt]
+    if first is None and not stale:
+        return ledger, False
+    note = coverage_note(shots, frames, ledger["plan"]["total_frames"])
+    if first is not None and ledger["plan"]["settings"].get("boundary_mode") == "audio_aware":
+        note += " Its scene lengths replace the audio_aware cuts from scene " + str(first + 1) + " on."
+    if any(e["state"] == "running" for e in jobs):
+        raise MMH3ResourceError("Finish the running scene before applying a shot list")
+    if first is not None:
+        try:
+            _reflow(ledger, jobs[first], [value / 24 for value in frames[first:]])
+        except MMH3ResourceError as exc:
+            raise MMH3ResourceError(f"Shot list line {shots[first].line}: scene {first + 1} changes length, "
+                                    f"but it or a later scene already has a take. {exc}") from exc
+    for i in stale:
+        entry = ledger["jobs"][i]
+        current = scene_settings(ledger, entry)
+        if current["prompt"] == prompts[i]:
+            continue
+        if entry["state"] not in {"pending", "failed", "review"}:
+            raise MMH3ResourceError(f"Shot list line {shots[i].line}: scene {i + 1} is {entry['state']}; retake it before changing its prompt")
+        if entry["state"] == "review":
+            ledger = studio.review_action(ledger, "reroll", job_id=entry["job_id"])
+        ledger["studio"].setdefault("scenes", {})[str(entry["job"]["index"])] = {
+            "prompt": prompts[i], "references": current["references"], "revision": current["revision"] + 1}
+    ledger["studio"]["shot_list"] = {"sha256": shot_list_digest(text), "note": note}
+    ledger["studio"].pop("final_path", None)
+    ledger["revision"] += 1
+    return ledger, True
+
+
+def shot_list_digest(text):
+    return hashlib.sha256(str(text).replace("\r\n", "\n").strip().encode("utf-8")).hexdigest()
+
+
+def shot_list_is_new(ledger, text):
+    """The node reapplies its widget only when the text changed, so Project Manager edits made after it stay."""
+    return ledger["studio"].get("shot_list", {}).get("sha256") != shot_list_digest(text)
+
+
+def paste_shot_list(output_root, project_id, expected, text):
+    path = directory(output_root, project_id)
+    with studio.lock_project(path):
+        ledger = studio.read(path)
+        if expected != digest(ledger):
+            raise ProjectStateConflict("Studio changed; refresh before applying the shot list")
+        ledger, changed = apply_shot_list(ledger, text)
+        if changed:
+            studio.store(path, ledger)
     return state(output_root, project_id)
 
 
