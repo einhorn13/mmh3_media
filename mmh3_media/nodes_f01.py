@@ -196,6 +196,23 @@ def _summary(engine, label=""):
     return " · ".join(part for part in (label, engine.family.upper(), name, profile, note) if part)
 
 
+def _with_lint(summary, prompt, mode=None):
+    """The node summary plus at most one H3 prompt-format hint line; the prompt and the run are unchanged."""
+    from .prompt_lint import lint_prompt, lint_summary
+    note = lint_summary(lint_prompt(prompt, mode=mode))
+    return f"{summary}\n{note}" if note else summary
+
+
+def _packet_prompt_mode(packet):
+    """The H3 mode of a packet's own keyframes and references, as the resolver detects it."""
+    from .h3_resource_semantics import context_usage
+    from .resolution import _keyframe_mode
+    usages = {context_usage(ref.descriptor) for ref in packet.filter_resource_refs(role="context")}
+    if packet.filter_resource_refs(role="reference"):
+        return "ref2va"
+    return _keyframe_mode("first_frame" in usages, "last_frame" in usages)
+
+
 def _retimed(prompt, context_frames, frames, mode="new_part"):
     """Prompt time codes moved past the repeated context, and the summary note; blank keeps the source prompt."""
     from .prompt_timing import prompt_timing_summary, retime_prompt
@@ -394,7 +411,9 @@ class MMH3F01Generate(_EngineInput, io.ComfyNode):
                                          operation="generate", mode=condition.out(4), status=condition.out(5),
                                          info=condition.out(6), settings=settings, options=options, control_info=control)
         from .node_support import ui
-        return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(_summary(engine)))
+        prompt = options.get("prompt_override") or overrides.get("prompt") or generation.get("prompt") or ""
+        text = _with_lint(_summary(engine), prompt, _packet_prompt_mode(packet))
+        return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(text))
 
 
 class MMH3F01Save(io.ComfyNode):
@@ -694,7 +713,7 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
         result, video = _decode_and_pack(graph, engine_graph, packet=prepared.out(1), latent=finished.out(0), audio=finished.out(1),
                                          operation=operation, mode=mode, status=status, info=info, settings=settings, options=options,
                                          control_info=control)
-        return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(_summary(engine_graph, summary)))
+        return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(_with_lint(_summary(engine_graph, summary), prompts)))
 
 
 _CONTEXT_TOOLTIP = "Protected context frames: 39, 90, 141, ... (exact H3 AV boundaries)."

@@ -6,7 +6,7 @@ const PROMPT_HEIGHT = 180;
 const MIN_NODE_WIDTH = 360;
 const EDITOR_HINT = "F2 or right-click › Open prompt editor for a large editor. Type < to insert a reference tag.";
 
-// ---- H3 prompt format: port of mmh3_media/prompt_lint.py and prompt_structure.py ----
+// ---- H3 prompt format: port of mmh3_media/prompt_lint.py and tests/prompt_structure.py ----
 // Warnings only: the text is never changed except by an explicit "Insert H3 structure".
 // tests/test_prompt_lint.py runs both versions on the same prompts and compares the results.
 const LINT_BASE = "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md";
@@ -397,28 +397,6 @@ function lintStatus(issues) {
     return `H3 format: ${issues[0].message} (line ${issues[0].line})` + (issues.length > 1 ? ` · +${issues.length - 1} more` : "");
 }
 
-// Replace the widget text with the structured prompt: an explicit menu action, undoable as one change.
-function applyStructure(node, widget, mode) {
-    const text = insertStructure(widget.value, mode);
-    if (openEditor?.widget === widget) return openEditor.replace(text);
-    node.graph?.beforeChange?.();
-    widget.value = text;
-    const inline = promptTextarea(widget);
-    if (inline && inline.value !== text) inline.value = text;
-    widget.callback?.(text);
-    node.graph?.afterChange?.();
-    node.graph?.setDirtyCanvas(true, true);
-}
-
-function structureMenu(node, widget, label) {
-    const detected = promptMode(node);
-    const options = PROMPT_MODES.map(([mode, title]) => ({
-        content: mode === detected ? `${title} (connected frames)` : title,
-        callback: () => applyStructure(node, widget, mode),
-    }));
-    return {content: label, has_submenu: true, submenu: {options}};
-}
-
 function promptTextarea(widget) {
     const element = widget?.inputEl ?? widget?.element;
     if (element?.tagName === "TEXTAREA") return element;
@@ -611,7 +589,7 @@ function openPromptEditor(node, widget, prompts = [widget]) {
     refresh();
     editor.focus();
     editor.setSelectionRange(editor.value.length, editor.value.length);
-    openEditor = {close: dismiss, widget, replace};
+    openEditor = {close: dismiss};
 }
 
 function enhancePrompt(node, widget, prompts, attempt = 0) {
@@ -638,10 +616,10 @@ app.registerExtension({
     getNodeMenuItems(node) {
         const prompts = promptWidgets(node);
         const suffix = widget => prompts.length > 1 ? ` (${widget.label || widget.name})` : "";
-        return prompts.flatMap(widget => [{
+        return prompts.map(widget => ({
             content: `Open prompt editor${suffix(widget)}`,
             callback: () => openPromptEditor(node, widget, prompts),
-        }, structureMenu(node, widget, `Insert H3 structure${suffix(widget)}`)]);
+        }));
     },
     async nodeCreated(node) {
         if (node.comfyClass === NODE_CLASS) {
