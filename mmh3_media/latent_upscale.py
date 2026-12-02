@@ -1,20 +1,17 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
-import torch
-
 from .archive import get_resource_payload
-from .constants import AUDIO_SAMPLE_RATE, DIT_SPATIAL_PATCH, FPS, LATENT_SPATIAL_DIVISOR
+from .constants import DIT_SPATIAL_PATCH, LATENT_SPATIAL_DIVISOR
 from .core import MMH3Media
 from .errors import MMH3ResourceError
-from .decoded_continuation import _default_audio_resampler, _normalize_canvas, _resample_frames, _stereo_waveform
 from .h3_contract import h3_latent_contract_from_resource
-from .h3 import H3LatentInfo, concat_h3_av_latent, fit_h3_audio_encode_input, split_h3_av_latent, validate_h3_av_latent
+from .h3 import H3LatentInfo, split_h3_av_latent, validate_h3_av_latent
 from .lora_provenance import normalize_generation_loras
-from .spatial_tiles import SpatialTilePlan, SpatialTileRunResult, validate_masked_spatial_tile_run_report, validate_spatial_tile_plan_report, validate_spatial_tile_run_report
+from .spatial_tiles import SpatialTilePlan, SpatialTileRunResult, validate_spatial_tile_plan_report, validate_spatial_tile_run_report
 from .tile_backend import TileBackendFinalizeResult, validate_external_tile_finalize_report
 from .util import deep_copy_json
 
@@ -78,7 +75,6 @@ class PreparedLatentUpscale:
     audio_latent: dict[str, Any]
     plan: LatentUpscalePlan
     source_resource_id: str
-    source_adapter: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -260,116 +256,6 @@ def _same_recorded_resource_content(recorded: Any, current: Any) -> bool:
     return not (recorded_digest and current_digest and recorded_digest != current_digest)
 
 
-def prepare_decoded_packet_latent_upscale(
-    packet: MMH3Media,
-    *,
-    video_vae: Any,
-    audio_vae: Any,
-    missing_audio_policy: str = "error",
-    geometry_mode: str = "target_megapixels",
-    scale: float = 2.0,
-    target_width: int = 0,
-    target_height: int = 0,
-    target_megapixels: float = 2.1,
-    align: int = 32,
-    enable_chunking: bool = True,
-) -> PreparedLatentUpscale:
-    """Encode primary decoded AV as an F07 source before learned latent upscale.
-
-    The decoded timeline is normalized to 24 FPS and trimmed to the largest
-    complete H3 17n+5 grid. Audio is stereo/32 kHz and duration-locked before
-    VAE encoding. This is intentionally a lossy ``vae_encoded`` entry path.
-    """
-    if not isinstance(packet, MMH3Media):
-        raise MMH3ResourceError("Expected an MMH3_MEDIA packet")
-    if missing_audio_policy not in {"error", "silence"}:
-        raise MMH3ResourceError("missing_audio_policy must be 'error' or 'silence'")
-    video_resource = packet.get_primary("video")
-    if video_resource is None or video_resource.get("kind") != "video":
-        raise MMH3ResourceError("F07 decoded upscale requires a primary decoded video")
-    video = get_resource_payload(packet, video_resource)
-    if not hasattr(video, "get_components"):
-        raise MMH3ResourceError("Decoded video does not expose get_components()")
-    components = video.get_components()
-    frames = getattr(components, "images", None)
-    try:
-        source_fps = float(getattr(components, "frame_rate", None))
-    except (TypeError, ValueError) as exc:
-        raise MMH3ResourceError("Decoded video has an invalid frame rate") from exc
-    normalized = _resample_frames(frames, source_fps, float(FPS))
-    available_frames = int(normalized.shape[0])
-    if available_frames < 5:
-        raise MMH3ResourceError("F07 decoded upscale requires at least 5 frames at 24 FPS")
-    h3_frames = 5 + 17 * ((available_frames - 5) // 17)
-    source_h, source_w = int(normalized.shape[1]), int(normalized.shape[2])
-    canvas_width = max(32, (source_w // 32) * 32)
-    canvas_height = max(32, (source_h // 32) * 32)
-    normalized_frames = _normalize_canvas(normalized[:h3_frames], canvas_width, canvas_height)
-
-    audio_resource = packet.get_primary("audio")
-    selected_audio = get_resource_payload(packet, audio_resource) if audio_resource is not None else getattr(components, "audio", None)
-    required_samples = h3_frames * AUDIO_SAMPLE_RATE // FPS
-    used_silence = False
-    source_audio_rate: int | None = None
-    if selected_audio is None:
-        if missing_audio_policy == "error":
-            raise MMH3ResourceError("F07 decoded upscale requires audio or explicit silence policy")
-        waveform = normalized_frames.new_zeros((1, 2, required_samples))
-        used_silence = True
-    else:
-        waveform, source_audio_rate = _stereo_waveform(selected_audio)
-        if source_audio_rate != AUDIO_SAMPLE_RATE:
-            waveform = _default_audio_resampler(waveform, source_audio_rate, AUDIO_SAMPLE_RATE)
-        if int(waveform.shape[-1]) < required_samples:
-            if missing_audio_policy == "error":
-                raise MMH3ResourceError("Decoded audio is too short for the normalized F07 timeline")
-            waveform = torch.nn.functional.pad(waveform, (0, required_samples - int(waveform.shape[-1])))
-            used_silence = True
-        waveform = waveform[..., :required_samples]
-
-    audio_vae_rate = int(getattr(audio_vae, "audio_sample_rate", AUDIO_SAMPLE_RATE))
-    if audio_vae_rate != AUDIO_SAMPLE_RATE:
-        raise MMH3ResourceError(f"F07 decoded upscale requires a 32 kHz audio VAE; got {audio_vae_rate}")
-    video_latent = {"samples": video_vae.encode(normalized_frames)}
-    from .audio_vae import preserve_h3_audio_onset
-    audio_latent = {"samples": preserve_h3_audio_onset(audio_vae).encode(fit_h3_audio_encode_input(waveform, h3_frames).movedim(1, -1))}
-    joint = concat_h3_av_latent(video_latent, audio_latent)
-    info = validate_h3_av_latent(joint, strict_audio_length=True)
-    plan = plan_latent_upscale_geometry(
-        info,
-        geometry_mode=geometry_mode,
-        scale=scale,
-        target_width=target_width,
-        target_height=target_height,
-        target_megapixels=target_megapixels,
-        align=align,
-        enable_chunking=enable_chunking,
-    )
-    warnings = list(plan.warnings)
-    if h3_frames != available_frames:
-        warnings.append(f"Decoded timeline trimmed from {available_frames} to {h3_frames} frames for the H3 17n+5 grid.")
-        plan = replace(plan, warnings=tuple(warnings))
-    source_adapter = {
-        "version": 1,
-        "contract": "mmh3_f07_decoded_upscale_source_v1",
-        "latent_origin": "vae_encoded",
-        "source_resource_ids": {
-            "video": video_resource["id"],
-            **({"audio": audio_resource["id"]} if audio_resource is not None else {}),
-        },
-        "source_fps": source_fps,
-        "normalized_fps": FPS,
-        "source_frames": available_frames,
-        "frames": h3_frames,
-        "canvas": {"width": canvas_width, "height": canvas_height},
-        "audio_source": "packet_audio" if audio_resource is not None else ("embedded_audio" if selected_audio is not None else "silence"),
-        "source_audio_sample_rate": source_audio_rate,
-        "audio_samples": required_samples,
-        "used_silence": used_silence,
-    }
-    return PreparedLatentUpscale(packet, video_latent, audio_latent, plan, video_resource["id"], source_adapter)
-
-
 def build_latent_upscale_process_report(
     geometry_report: Mapping[str, Any],
     source_lora_report: Mapping[str, Any],
@@ -470,10 +356,7 @@ def build_latent_upscale_process_report(
         }
         if tile_run_report is not None:
             raw_run_report = tile_run_report.report if isinstance(tile_run_report, SpatialTileRunResult) else tile_run_report
-            if raw_run_report.get("contract") == "mmh3_spatial_masked_tile_run_v1":
-                tile_policy["run"] = validate_masked_spatial_tile_run_report(raw_run_report, plan=tile_policy["plan"])
-            else:
-                tile_policy["run"] = validate_spatial_tile_run_report(raw_run_report, plan=tile_policy["plan"])
+            tile_policy["run"] = validate_spatial_tile_run_report(raw_run_report, plan=tile_policy["plan"])
         if native_tile_adapter_report is not None:
             if "run" not in tile_policy:
                 raise MMH3ResourceError("F07 native tile adapter report requires a completed tile run")

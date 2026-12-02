@@ -13,7 +13,6 @@ TILE_TRAVERSALS = ("row_major", "snake")
 TILE_OVERLAP_MODES = ("context_only", "reprocess")
 TILE_BLEND_MODES = ("hard", "linear", "half_cosine")
 TILE_CONTEXT_SOURCES = ("original", "composited")
-TILE_MASK_RESIZE_MODES = ("nearest", "bilinear")
 
 
 @dataclass(frozen=True)
@@ -526,86 +525,4 @@ def validate_spatial_tile_run_report(
         raise MMH3ResourceError('Tone correction requires a spatial tile run report v2')
     if canonical_value != _tile_run_report_from_plan(embedded_plan):
         raise MMH3ResourceError("Spatial tile run report does not match its canonical plan and observed accounting")
-    return value
-
-
-def validate_masked_spatial_tile_run_report(
-    report: Mapping[str, Any],
-    *,
-    plan: SpatialTilePlan | Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    value = deep_copy_json(dict(report))
-    if value.get("version") != 1 or value.get("contract") != "mmh3_spatial_masked_tile_run_v1":
-        raise MMH3ResourceError("Expected an MMH3 masked spatial tile run report v1")
-    if value.get("operation") != "masked_spatial_video_tile_callback_composite":
-        raise MMH3ResourceError("Masked spatial tile run report has an unsupported operation")
-    embedded_plan = validate_spatial_tile_plan_report(value.get("plan", {}))
-    if plan is not None:
-        expected_plan = plan.to_dict() if isinstance(plan, SpatialTilePlan) else validate_spatial_tile_plan_report(plan)
-        if embedded_plan != expected_plan:
-            raise MMH3ResourceError("Masked spatial tile run report does not match the owning tile plan")
-    mask = value.get("region_mask")
-    observed = value.get("observed")
-    if not isinstance(mask, dict) or not isinstance(observed, dict):
-        raise MMH3ResourceError("Masked spatial tile run report is missing mask or observed facts")
-    expected_mask_keys = {
-        "source_shape",
-        "target_shape",
-        "resize_mode",
-        "resized",
-        "active_spatial_pixels",
-        "empty_write_tile_action",
-        "write_ownership",
-        "timeline_semantics",
-    }
-    if set(mask) != expected_mask_keys:
-        raise MMH3ResourceError("Masked spatial tile run report has a non-canonical region-mask schema")
-    target = embedded_plan["target"]
-    target_shape = [target["height"], target["width"]]
-    source_shape = mask["source_shape"]
-    if (
-        not isinstance(source_shape, list)
-        or len(source_shape) not in {2, 3}
-        or any(not isinstance(item, int) or item <= 0 for item in source_shape)
-        or (len(source_shape) == 3 and source_shape[0] != 1)
-    ):
-        raise MMH3ResourceError("Masked spatial tile run report has an invalid source mask shape")
-    if mask["target_shape"] != target_shape or mask["resize_mode"] not in TILE_MASK_RESIZE_MODES:
-        raise MMH3ResourceError("Masked spatial tile run report has invalid target or resize facts")
-    if mask["resized"] is not (source_shape[-2:] != target_shape):
-        raise MMH3ResourceError("Masked spatial tile run report resize fact is inconsistent")
-    active_pixels = mask["active_spatial_pixels"]
-    if not isinstance(active_pixels, int) or not 0 <= active_pixels <= target["width"] * target["height"]:
-        raise MMH3ResourceError("Masked spatial tile run report has invalid active pixel accounting")
-    if mask["empty_write_tile_action"] != "skip_callback":
-        raise MMH3ResourceError("Masked spatial tile run report has unsupported empty-tile behavior")
-    if mask["write_ownership"] != "mask_gates_composite_and_claimed_pixels":
-        raise MMH3ResourceError("Masked spatial tile run report has unsupported mask ownership")
-    if mask["timeline_semantics"] != "single_spatial_plane_shared_by_all_frames":
-        raise MMH3ResourceError("Masked spatial tile run report must not treat mask planes as a timeline batch")
-    processed = observed.get("tiles_processed")
-    skipped = observed.get("tiles_skipped_empty_mask")
-    sample_elements = observed.get("max_sample_tensor_elements")
-    result_elements = observed.get("max_result_tensor_elements")
-    if not all(isinstance(item, int) and item >= 0 for item in (processed, skipped, sample_elements, result_elements)):
-        raise MMH3ResourceError("Masked spatial tile run report has invalid observed accounting")
-    if processed + skipped != len(embedded_plan["tiles"]):
-        raise MMH3ResourceError("Masked spatial tile processed/skipped counts do not cover the plan")
-    planned_max = embedded_plan["memory_accounting"]["max_sample_spatial_pixels"] * target["frames"] * 3
-    if sample_elements != result_elements or sample_elements > planned_max or (processed == 0) != (sample_elements == 0):
-        raise MMH3ResourceError("Masked spatial tile tensor accounting is inconsistent")
-    canonical = _tile_run_report_from_plan(embedded_plan)
-    canonical["contract"] = "mmh3_spatial_masked_tile_run_v1"
-    canonical["operation"] = "masked_spatial_video_tile_callback_composite"
-    canonical["region_mask"] = deep_copy_json(mask)
-    canonical["observed"].update(
-        {
-            "tiles_processed": processed,
-            "tiles_skipped_empty_mask": skipped,
-            "max_sample_tensor_elements": sample_elements,
-            "max_result_tensor_elements": result_elements,
-        }
-    )
-    if value != canonical:
-        raise MMH3ResourceError("Masked spatial tile run report does not match canonical ownership and accounting")
     return value

@@ -417,17 +417,7 @@ def acquire_next_execution_job(
 
 def _validate_saved_execution_packet(ledger, entry, saved_packet) -> None:
     """Apply the same operation proof to direct commits and reviewed candidates."""
-    if ledger.get("operation") == "long_video_upscale":
-        from .automation_upscale import validate_upscale_chunk_artifact
-
-        extensions = saved_packet.manifest.get("extensions", {})
-        namespace = extensions.get("mmh3_media", {}) if isinstance(extensions, Mapping) else {}
-        last_process = namespace.get("last_process", {}) if isinstance(namespace, Mapping) else {}
-        process_info = last_process.get("info") if isinstance(last_process, Mapping) else None
-        if not isinstance(process_info, Mapping):
-            raise MMH3ResourceError("Upscale artifact has no MMH3 last_process.info proof")
-        validate_upscale_chunk_artifact(ledger["effective_settings"], process_info)
-    elif ledger.get("operation") in {"long_video_lipsync", "long_video_audio_driven"}:
+    if ledger.get("operation") in {"long_video_lipsync", "long_video_audio_driven"}:
         from .automation_lipsync import validate_lipsync_chunk_proof
 
         extensions = saved_packet.manifest.get("extensions", {})
