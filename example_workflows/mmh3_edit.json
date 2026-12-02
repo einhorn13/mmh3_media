@@ -273,59 +273,27 @@
           }
         },
         {
-          "name": "mode.video_policy",
+          "name": "mode.picture",
           "type": "COMBO",
           "link": null,
           "widget": {
-            "name": "mode.video_policy"
+            "name": "mode.picture"
           }
         },
         {
-          "name": "mode.preserve_audio",
-          "type": "BOOLEAN",
+          "name": "mode.sound",
+          "type": "COMFY_DYNAMICCOMBO_V3",
           "link": null,
           "widget": {
-            "name": "mode.preserve_audio"
+            "name": "mode.sound"
           }
         },
         {
-          "name": "mode.audio_policy",
+          "name": "mode.sound.delivery_audio",
           "type": "COMBO",
           "link": null,
           "widget": {
-            "name": "mode.audio_policy"
-          }
-        },
-        {
-          "name": "mode.audio_intervals_json",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "mode.audio_intervals_json"
-          }
-        },
-        {
-          "name": "mode.delivery_policy",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "mode.delivery_policy"
-          }
-        },
-        {
-          "name": "mode.audio_fit",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "mode.audio_fit"
-          }
-        },
-        {
-          "name": "mode.audio_source",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "mode.audio_source"
+            "name": "mode.sound.delivery_audio"
           }
         },
         {
@@ -386,13 +354,9 @@
       ],
       "widgets_values": [
         "Video and audio",
-        "all",
-        true,
-        "preserve",
-        "[]",
-        "original_when_preserved",
-        "cut",
-        "auto",
+        "Regenerate",
+        "Keep",
+        "source PCM",
         "",
         -1,
         "fixed",
@@ -551,7 +515,7 @@
       ],
       "outputs": [],
       "widgets_values": [
-        "The default regenerates the picture and keeps the source sound.\n\nTo regenerate the sound instead, set **video_policy** to **preserve** and turn **Keep source audio** off. A blank prompt keeps the source prompt. Seed **-1** keeps the source seed; set another seed for a new take."
+        "The default regenerates the picture and keeps the source sound.\n\nTo regenerate the sound instead, set **picture** to **Keep** and **sound** to **Regenerate**. Connect a video mask to redraw only that area. A blank prompt keeps the source prompt. Seed **-1** keeps the source seed; set another seed for a new take."
       ]
     }
   ],
@@ -569,7 +533,7 @@
       2,
       0,
       3,
-      12,
+      8,
       "STRING"
     ],
     [

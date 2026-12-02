@@ -562,102 +562,6 @@
           }
         },
         {
-          "name": "options.context_frames",
-          "type": "INT",
-          "link": null,
-          "widget": {
-            "name": "options.context_frames"
-          }
-        },
-        {
-          "name": "options.task_family",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "options.task_family"
-          }
-        },
-        {
-          "name": "options.video_timing",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "options.video_timing"
-          }
-        },
-        {
-          "name": "options.video_start_seconds",
-          "type": "FLOAT",
-          "link": null,
-          "widget": {
-            "name": "options.video_start_seconds"
-          }
-        },
-        {
-          "name": "options.missing_audio",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "options.missing_audio"
-          }
-        },
-        {
-          "name": "options.prompt_timing",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "options.prompt_timing"
-          }
-        },
-        {
-          "name": "options.keystone",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "options.keystone"
-          }
-        },
-        {
-          "name": "options.continue_from",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "options.continue_from"
-          }
-        },
-        {
-          "name": "options.continue_from_seconds",
-          "type": "FLOAT",
-          "link": null,
-          "widget": {
-            "name": "options.continue_from_seconds"
-          }
-        },
-        {
-          "name": "options.decode_mode",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "options.decode_mode"
-          }
-        },
-        {
-          "name": "options.trt_decoder",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "options.trt_decoder"
-          }
-        },
-        {
-          "name": "options.streaming",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "options.streaming"
-          }
-        },
-        {
           "name": "engine",
           "type": "STRING",
           "link": 5
@@ -678,7 +582,7 @@
           "link": null
         },
         {
-          "name": "new_audio",
+          "name": "source_audio",
           "type": "AUDIO",
           "link": null
         }
@@ -706,19 +610,7 @@
         "fixed",
         "Continue source",
         "",
-        "Advanced",
-        39,
-        "ref2va",
-        "keep",
-        -1.0,
-        "error",
-        "auto",
-        "Off",
-        "end",
-        0.0,
-        "vae",
-        "auto",
-        "auto"
+        "Default"
       ]
     },
     {
@@ -945,7 +837,7 @@
       5,
       0,
       6,
-      19,
+      7,
       "STRING"
     ],
     [

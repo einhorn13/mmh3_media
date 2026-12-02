@@ -15,7 +15,8 @@ function syncSegmentHelpers(node) {
     // User-created/shared input branches are never muted automatically.
     for (const [input, role, enabled] of [
         ["chain_packet", "reroll_chain", action === "Reroll accepted"],
-        ["reanchor_image", "reanchor_image", action === "Reanchor"],
+        // H3 Continue reanchors through New scene when an image is connected.
+        ["reanchor_image", "reanchor_image", action === (node.comfyClass === "MMH3F02Continue" ? "New scene" : "Reanchor")],
     ]) {
         const helper = upstream(node, input);
         if (helper?.properties?.mmh3_segment_helper !== role) continue;

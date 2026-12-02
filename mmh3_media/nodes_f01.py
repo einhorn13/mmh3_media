@@ -9,7 +9,6 @@ from .errors import MMH3ResourceError
 from .node_support import CATEGORY, MMH3, _packet, folder_paths, io
 from .engine_selection import (engine_config, model_family_note, parse_engine_config, resolve_engine_assets, select_asset,
                                select_control_checkpoint, warn_model_family)
-from .segment_plan import SEGMENT_ACTIONS
 from .validation_policy import ValidationPolicyFingerprint
 from .h3_fun_model_patch import available_h3_fun_checkpoints
 
@@ -390,6 +389,7 @@ class MMH3F01Generate(_EngineInput, io.ComfyNode):
             source = auto_source_geometry(packet)
             width, height = adapt_h3_canvas(source["width"], source["height"])
         frames = int(overrides.get("frames") or generation.get("frames") or 73)
+        packet, tail = _reframe_tail(packet, frames)
         graph = GraphBuilder()
         engine = _build_engine(graph, config, task)
         if engine.fast and (engine.family == "ref2va" or preserve):
@@ -410,10 +410,38 @@ class MMH3F01Generate(_EngineInput, io.ComfyNode):
         result, video = _decode_and_pack(graph, engine, packet=protected.out(1), latent=finished.out(0), audio=finished.out(1),
                                          operation="generate", mode=condition.out(4), status=condition.out(5),
                                          info=condition.out(6), settings=settings, options=options, control_info=control)
+        label = ""
+        if tail is not None:
+            # The packet keeps the sampled H3 timeline as primary; the delivered video ends where the source did.
+            delivered = graph.node("MMH3BridgeMiddle", video=video, bridge_info_json=json.dumps(tail), packet=result)
+            video, result = delivered.out(0), delivered.out(1)
+            label = f"Reframe · {tail['gap_frames']} frames delivered, {frames - tail['gap_frames']} held tail frames dropped"
         from .node_support import ui
         prompt = options.get("prompt_override") or overrides.get("prompt") or generation.get("prompt") or ""
-        text = _with_lint(_summary(engine), prompt, _packet_prompt_mode(packet))
+        text = _with_lint(_summary(engine, label), prompt, _packet_prompt_mode(packet))
         return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(text))
+
+
+def _reframe_tail(packet, frames):
+    """H3 Reframe held its last frame to reach the 17k+5 grid: (packet recording the drop, delivery report) or (packet, None).
+
+    The delivery report is a Bridge report keeping frames [0, frames - held), so MMH3BridgeMiddle cuts the
+    decoded video and its PCM at pcm_boundary(frames - held) as it does for a bridge middle.
+    """
+    record = packet.manifest.get("extensions", {}).get("mmh3_media", {}).get("reframe")
+    held = int(((record or {}).get("canvas") or {}).get("held_tail_frames") or 0)
+    if held <= 0:
+        return packet, None
+    canvas = int(record["canvas"].get("frames") or 0)
+    if canvas != frames or held >= frames:
+        LOGGER.warning("H3 Generate: Reframe held %d tail frames of a %d-frame canvas, but this run has %d frames; "
+                       "the tail is kept", held, canvas, frames)
+        return packet, None
+    kept = frames - held
+    packet = packet.set_extension_value("mmh3_media", "reframe", {
+        **record, "delivery": {"frames": kept, "dropped_tail_frames": held, "by": "H3 Generate"}})
+    return packet, {"contract": "mmh3_two_clip_av_bridge_v1", "mode": "bridge", "frames": frames, "gap_frames": kept,
+                    "assembly": {"bridge_keep_frames": [0, kept]}}
 
 
 class MMH3F01Save(io.ComfyNode):
@@ -530,18 +558,61 @@ class MMH3H3LatentCheckpoint(io.ComfyNode):
 _DECODED_ACTION = "Continue from video"
 
 
+def _continue_action(action, source, *, reanchor_image=None, chain_packet=None, source_context="auto"):
+    """The internal segment action the connected inputs select; raises before any model loads."""
+    if action not in ("Continue", "New scene", "Reroll accepted"):
+        raise MMH3ResourceError(f"H3 Continue: unknown action {action!r}; choose Continue, New scene or Reroll accepted")
+    if action == "Reroll accepted":
+        if chain_packet is None:
+            raise MMH3ResourceError("H3 Continue · Reroll accepted needs chain_packet: connect the latest accepted chain "
+                                    "and load the rerolled segment's parent as Source.")
+        return action
+    if action == "New scene":
+        return "Reanchor" if reanchor_image is not None else "New scene"
+    if reanchor_image is not None:
+        raise MMH3ResourceError("H3 Continue · Continue: reanchor_image starts a fresh scene from that frame. "
+                                "Choose New scene, or disconnect the image.")
+    has_video = source.get_primary("video") is not None
+    if source_context == "decoded video" and not has_video:
+        raise MMH3ResourceError("H3 Continue · Continue from decoded video: the source has no decoded video. "
+                                "Set Source context to auto to continue the saved H3 latent.")
+    if source_context != "decoded video" and source.get_primary("latent") is not None:
+        return "Continue"
+    if has_video:
+        if chain_packet is not None:
+            raise MMH3ResourceError("H3 Continue · Continue from decoded video does not extend an accepted chain, so "
+                                    "chain_packet would be ignored. Disconnect it, or continue the saved H3 latent.")
+        return _DECODED_ACTION
+    if source.manifest.get("extensions", {}).get("mmh3_media", {}).get("chain", {}).get("head_segment_id"):
+        raise MMH3ResourceError("H3 Continue · Continue: the source has neither an H3 latent nor a decoded video. "
+                                "Load the accepted .mmh3 saved with Save archive on.")
+    return "First segment"
+
+
+def _continue_task(source, family):
+    """auto: Ref2VA when the source has enabled references, otherwise the task the source was generated with."""
+    task = source.manifest.get("generation", {}).get("task") or "fl2va"
+    if family != "auto":
+        return family
+    from .resolution import resolve_reference_set
+    return "ref2va" if resolve_reference_set(source, preset="all").resources else task
+
+
 class MMH3F02Continue(_EngineInput, io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="MMH3F02Continue", display_name="H3 Continue", category=CATEGORY + "/Continue",
-            essentials_category="MMH3", search_aliases=["continue video", "extend video", "next segment", "reroll", "new scene"],
-            description="Extend a saved result, reroll an accepted segment, start a new scene or reanchor on an image. "
-                        "Continue from video uses the decoded tail of any packet video. Review H3 Segment accepts the result.",
+            essentials_category="MMH3", search_aliases=["continue video", "extend video", "next segment", "reroll", "new scene",
+                                                         "reanchor", "continue from video"],
+            description="Extend a saved result, reroll an accepted segment, or start a new scene (reanchored on an image when "
+                        "one is connected). A source without an H3 latent continues from its decoded video; one with neither "
+                        "starts the first segment. Review H3 Segment accepts the result.",
             inputs=[MMH3.Input("packet", display_name="Source"),
                 io.String.Input("engine", force_input=True, optional=True, tooltip=_ENGINE_TOOLTIP),
-                io.Combo.Input("action", options=list(SEGMENT_ACTIONS) + [_DECODED_ACTION], default="Continue",
-                               tooltip="Continue keeps the exact AV prefix. Reroll accepted needs the chain loader; Reanchor needs an image. "
-                                       "Continue from video re-encodes the decoded tail, for sources without a sampler latent."),
+                io.Combo.Input("action", options=["Continue", "New scene", "Reroll accepted"], default="Continue",
+                               tooltip="Continue keeps the exact AV prefix of the saved latent, or re-encodes the decoded tail when "
+                                       "the source has no latent. New scene starts fresh; with reanchor_image connected it starts "
+                                       "from that frame. Reroll accepted needs chain_packet."),
                 io.String.Input("prompts", default="", multiline=True, dynamic_prompts=False,
                                 tooltip="Separate segment prompts with a line containing ---. Blank inherits the saved plan."),
                 io.Int.Input("seed", default=-1, min=-1, max=0xFFFFFFFFFFFFFFFF, tooltip="-1 inherits the saved seed. Change it to try another draft."),
@@ -549,7 +620,7 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
                     io.DynamicCombo.Option("Generate", []),
                     io.DynamicCombo.Option("Continue source", []),
                     io.DynamicCombo.Option("New audio", [
-                        io.Combo.Input("new_audio_fit", display_name="New audio fit", options=["cut", "stretch"], default="cut"),
+                        io.Combo.Input("audio_fit", display_name="Audio fit", options=["cut", "stretch"], default="cut"),
                         io.String.Input("audio_source", display_name="New audio source", default="auto", advanced=True),
                         io.Float.Input("new_audio_offset_seconds", display_name="New audio start (s)", default=0.0,
                                        min=0.0, max=86400.0, step=0.01, advanced=True),
@@ -562,7 +633,12 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
                         io.Int.Input("context_frames", default=39, min=39, max=3600, step=51,
                                      tooltip="Exact synchronized boundaries are 39, 90, 141, ... frames."),
                         io.Combo.Input("task_family", options=["auto", "fl2va", "ref2va"], default="auto",
-                                       tooltip="Future conditioning. Auto follows the source task."),
+                                       tooltip="Model family. auto uses Ref2VA when the source has enabled references, "
+                                               "otherwise the source task."),
+                        io.Combo.Input("source_context", options=["auto", "decoded video"], default="auto",
+                                       tooltip="Continue: auto keeps the saved H3 latent and uses the decoded video only for "
+                                               "sources without one; decoded video re-encodes the video tail even when a "
+                                               "latent exists, for example after a pixel upscale."),
                         io.Combo.Input("video_timing", options=["keep", "full", "follow_timeline"], default="keep",
                                        tooltip="Video references: keep the stored timing, use the whole clip, or follow the clip from the start below."),
                         io.Float.Input("video_start_seconds", default=-1.0, min=-1.0, max=86400.0, step=0.01,
@@ -586,14 +662,16 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
                     ] + _decode_inputs()),
                 ]),
                 MMH3.Input("chain_packet", optional=True, tooltip="Reroll only: latest accepted chain. Source must be the target's parent."),
-                io.Image.Input("reanchor_image", optional=True, tooltip="Reanchor only: first frame of a fresh scene."),
+                io.Image.Input("reanchor_image", optional=True,
+                               tooltip="New scene: first frame of the fresh scene (reanchor). Reroll accepted: required again "
+                                       "for a reanchored segment."),
                 io.Image.Input("last_frame", display_name="End frame", optional=True, tooltip="Optional endpoint for a latent continuation."),
-                io.Audio.Input("new_audio", optional=True, tooltip="New audio mode: the track to introduce."),
+                io.Audio.Input("source_audio", optional=True, tooltip="New audio mode: the track to introduce."),
             ], outputs=[MMH3.Output("packet"), io.Video.Output("video")], enable_expand=True)
 
     @classmethod
     def execute(cls, packet, engine=None, action="Continue", prompts="", seed=-1, sound="Generate", target_segment_id="",
-                options="Default", chain_packet=None, reanchor_image=None, last_frame=None, new_audio=None):
+                options="Default", chain_packet=None, reanchor_image=None, last_frame=None, source_audio=None):
         from comfy_execution.graph_utils import GraphBuilder
         from .lora_provenance import get_generation_loras
         from .node_support import ui
@@ -606,12 +684,13 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
         if video_timing != "keep" or video_start != -1:
             source = apply_video_reference_settings(source, video_timing, video_start)
         generation = source.manifest.get("generation", {})
+        selected = _continue_action(action, source, reanchor_image=reanchor_image, chain_packet=chain_packet,
+                                    source_context=options.get("source_context", "auto"))
         settings, overrides = _generation_settings(source)
         # Zero keeps the source canvas, as Video Settings · Source does.
         width, height = int(overrides.get("width") or 0), int(overrides.get("height") or 0)
         frames = int(overrides.get("frames") or generation.get("frames") or 124)
-        family = options.get("task_family", "auto")
-        task = (generation.get("task") if family == "auto" else family) or "fl2va"
+        task = _continue_task(source, options.get("task_family", "auto"))
         recorded = get_generation_loras(source)
         if recorded is None:
             LOGGER.warning("H3 Continue: the source does not record its LoRAs; using the H3 Engine selection only")
@@ -619,7 +698,7 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
         engine_graph = _build_engine(graph, config, task, source_packet=source if recorded else None)
         clip, video_vae, audio_vae = engine_graph.clip, engine_graph.video_vae, engine_graph.audio_vae
         audio_mode = sound.get("sound", "Generate")
-        if action == _DECODED_ACTION:
+        if selected == _DECODED_ACTION:
             prefix = int(options.get("context_frames", 39))
             timing = options.get("prompt_timing", "auto")
             prompt, timing_note = _retimed(prompts, prefix, frames, "new_part" if timing == "auto" else timing)
@@ -640,11 +719,14 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
                 LOGGER.warning("H3 Continue: end frame, audio modes and Continue from apply to latent continuations only")
         else:
             from .segment_plan import prepare_segment
-            plan = prepare_segment(source, action=action, prompts=prompts, seed=seed, frames=frames,
+            plan = prepare_segment(source, action=selected, prompts=prompts, seed=seed, frames=frames,
                                    context_frames=int(options.get("context_frames", 39)),
                                    chain_packet=_packet(chain_packet) if chain_packet is not None else None,
                                    target_segment_id=target_segment_id, reanchor_image=reanchor_image,
                                    prompt_timing=None if options.get("prompt_timing", "auto") == "auto" else options["prompt_timing"])
+            if selected == "Reroll accepted" and reanchor_image is not None and plan.info["preparation_action"] != "Reanchor":
+                raise MMH3ResourceError("H3 Continue · Reroll accepted: the rerolled segment did not start from an image, "
+                                        "so reanchor_image would be ignored. Disconnect it.")
             if plan.info["operation"] == "continuation":
                 # Cut after planning: the chain head is checked against the saved, uncut source.
                 from .latent_cut import cut_continuation_source
@@ -661,11 +743,11 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
                     info = {**plan.info, "latent_cut": cut}
                     plan = type(plan)(cut_packet.set_extension_value("mmh3_media", "segment_plan", info), info)
             elif options.get("continue_from", "end") != "end":
-                LOGGER.warning("H3 Continue: %s starts a fresh timeline; Continue from applies to continuations", action)
+                LOGGER.warning("H3 Continue: %s starts a fresh timeline; Continue from applies to continuations", selected)
             generated = plan.info["timing"]["generated_frames"]
             common = dict(packet=plan.packet, prompt_override="", seed_override=-1, clip=clip, video_vae=video_vae,
                           audio_vae=audio_vae, width_override=width, height_override=height, frames_override=generated)
-            operation, summary = plan.info["operation"], plan.summary
+            operation, summary = plan.info["operation"], f"{selected} · {plan.summary}"
             if plan.info.get("latent_cut"):
                 summary += f" · from {plan.info['latent_cut']['seconds']:.2f}s"
             if operation == "continuation":
@@ -683,14 +765,14 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
                                           video_vae=video_vae, last_frame=last_frame).out(0)
                 audio_args = dict(packet=condition.out(2), latent=handover.out(1), audio_vae=audio_vae,
                                   handover_info_json=handover.out(3), audio_mode=audio_mode,
-                                  new_audio_fit=sound.get("new_audio_fit", "cut"), audio_source=sound.get("audio_source", "auto"),
+                                  new_audio_fit=sound.get("audio_fit", "cut"), audio_source=sound.get("audio_source", "auto"),
                                   new_audio_offset_seconds=sound.get("new_audio_offset_seconds", 0.0))
-                if new_audio is not None:
-                    audio_args["new_audio"] = new_audio
+                if source_audio is not None:
+                    audio_args["new_audio"] = source_audio
                 prepared = graph.node("MMH3H3AudioContinuationPrepare", **audio_args)
             else:
                 if audio_mode != "Generate" or last_frame is not None:
-                    LOGGER.warning("H3 Continue: %s starts a fresh timeline; end frame and audio modes apply to continuations", action)
+                    LOGGER.warning("H3 Continue: %s starts a fresh timeline; end frame and audio modes apply to continuations", selected)
                 condition = graph.node("MMH3H3AutoCondition", **common)
                 positive, seed_link, outputs = condition.out(0), condition.out(2), [condition.out(i) for i in (4, 5, 6)]
                 controlled = (plan.packet, condition.out(3), generated)
@@ -713,6 +795,8 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
         result, video = _decode_and_pack(graph, engine_graph, packet=prepared.out(1), latent=finished.out(0), audio=finished.out(1),
                                          operation=operation, mode=mode, status=status, info=info, settings=settings, options=options,
                                          control_info=control)
+        if task == "ref2va" and options.get("task_family", "auto") == "auto" and generation.get("task") != "ref2va":
+            summary += " · Ref2VA for the source references"
         return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(_with_lint(_summary(engine_graph, summary), prompts)))
 
 
@@ -721,6 +805,54 @@ _GAP_TOOLTIP = "Generated frames; rounded up to the H3 frame grid."
 _MISSING_AUDIO_TOOLTIP = "A source without sound: error stops, silence uses silent context, generate lets H3 create it."
 _PROMPT_TIMING_TOOLTIP = ("Prompt time codes such as [0s-2s]: new_part counts from the first bridge frame, "
                           "whole_window from the window start, Source A context included.")
+
+
+_EDIT_AUDIO_POLICIES = {"Keep": "preserve", "Regenerate": "all", "Follow mask": "follow_video", "Intervals": "intervals"}
+
+
+def _edit_policy(mode, *, video_mask=None, donor=False):
+    """Video and audio: the MMH3AVEditPolicy values that Picture, Sound and the connected inputs select."""
+    action = "H3 Edit · Video and audio"
+    sound = mode.get("sound", "Keep")
+    sound = sound if isinstance(sound, dict) else {"sound": sound}
+    picture, audio = mode.get("picture", "Regenerate"), sound.get("sound", "Keep")
+    if picture not in ("Regenerate", "Keep") or audio not in _EDIT_AUDIO_POLICIES:
+        raise MMH3ResourceError(f"{action}: unknown Picture {picture!r} or Sound {audio!r}")
+    if picture == "Keep" and video_mask is not None:
+        raise MMH3ResourceError(f"{action}: Picture Keep ignores the connected video_mask. Set Picture to Regenerate "
+                                "to redraw the masked area, or disconnect the mask.")
+    if picture == "Keep" and audio in ("Keep", "Follow mask"):
+        raise MMH3ResourceError(f"{action}: Picture Keep with Sound {audio} regenerates nothing. Set Sound to Regenerate "
+                                "or Intervals, or Picture to Regenerate.")
+    if audio == "Follow mask" and video_mask is None:
+        raise MMH3ResourceError(f"{action}: Sound Follow mask needs a connected video_mask; Regenerate redraws all sound.")
+    if donor and audio == "Regenerate":
+        raise MMH3ResourceError(f"{action}: Sound Regenerate replaces Source B's sound. Set Sound to Keep, Follow mask "
+                                "or Intervals, or disconnect Source B.")
+    intervals = sound.get("audio_intervals_json", "[]") if audio == "Intervals" else "[]"
+    if audio == "Intervals":
+        try:
+            parsed = json.loads(intervals)
+        except (TypeError, ValueError) as error:
+            raise MMH3ResourceError(f"{action}: Sound Intervals needs JSON like [[0, 24]]: {error}") from error
+        if not parsed:
+            raise MMH3ResourceError(f"{action}: Sound Intervals lists no interval; add [[start_frame, end_frame]] at 24 FPS.")
+    video_policy = "preserve" if picture == "Keep" else "mask" if video_mask is not None else "all"
+    delivery = "decoded_latent" if sound.get("delivery_audio") == "decoded latent" else "original_when_preserved"
+    label = f"picture {'kept' if picture == 'Keep' else 'in mask' if video_mask is not None else 'regenerated'} · sound " + (
+        {"Keep": "from Source B" if donor else "kept", "Regenerate": "regenerated", "Follow mask": "follows mask",
+         "Intervals": "intervals regenerated"}[audio])
+    return dict(video_policy=video_policy, audio_policy=_EDIT_AUDIO_POLICIES[audio], audio_intervals_json=intervals,
+                preserve_audio=audio == "Keep"), delivery, label
+
+
+def _edit_delivery_fit(source):
+    """The fit the kept soundtrack was protected with: a re-fit of the recorded original must match the latent."""
+    saved = source.manifest.get("extensions", {}).get("minimax_h3", {}).get("audio_preservation", {})
+    primary = source.get_primary("audio")
+    if saved.get("enabled") and primary and primary["id"] == saved.get("output_resource_id") and saved.get("fit") in ("cut", "stretch"):
+        return saved["fit"]
+    return "cut"
 
 
 class MMH3H3Edit(_EngineInput, io.ComfyNode):
@@ -736,21 +868,23 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                 io.String.Input("engine", force_input=True, optional=True, tooltip=_ENGINE_TOOLTIP),
                 io.DynamicCombo.Input("mode", display_name="Edit", options=[
                     io.DynamicCombo.Option("Video and audio", [
-                        io.Combo.Input("video_policy", options=["mask", "all", "preserve"], default="all",
-                                       tooltip="all regenerates the picture; mask only the connected video mask; preserve keeps it."),
-                        io.Boolean.Input("preserve_audio", display_name="Keep source audio", default=True,
-                                         tooltip="Keep the source PCM exactly; only the picture is regenerated."),
-                        io.Combo.Input("audio_policy", options=["preserve", "all", "intervals", "follow_video"], default="preserve",
-                                       advanced=True, tooltip="Used when Keep source audio is off."),
-                        io.String.Input("audio_intervals_json", default="[]", multiline=True, advanced=True,
-                                        tooltip="audio_policy intervals: [[start_frame, end_frame], ...] at 24 FPS to regenerate."),
-                        io.Combo.Input("delivery_policy", display_name="Delivery audio", options=["original_when_preserved", "decoded_latent"],
-                                       default="original_when_preserved", advanced=True,
-                                       tooltip="original_when_preserved delivers the source PCM; decoded_latent delivers the decoded H3 audio."),
-                        io.Combo.Input("audio_fit", options=["cut", "stretch"], default="cut", advanced=True,
-                                       tooltip="cut trims or pads the delivered track with silence; stretch fits it without changing pitch."),
-                        io.String.Input("audio_source", default="auto", advanced=True,
-                                        tooltip="auto, audio:0, video:0 or a resource ID of the packet."),
+                        io.Combo.Input("picture", options=["Regenerate", "Keep"], default="Regenerate",
+                                       tooltip="Regenerate redraws the picture, only inside video_mask when one is connected; "
+                                               "Keep restores it exactly."),
+                        io.DynamicCombo.Input("sound", options=[
+                            io.DynamicCombo.Option("Keep", [
+                                io.Combo.Input("delivery_audio", options=["source PCM", "decoded latent"], default="source PCM",
+                                               advanced=True, tooltip="source PCM delivers the kept track exactly, fitted as the "
+                                                                      "source recorded it; decoded latent delivers the decoded H3 audio."),
+                            ]),
+                            io.DynamicCombo.Option("Regenerate", []),
+                            io.DynamicCombo.Option("Follow mask", []),
+                            io.DynamicCombo.Option("Intervals", [
+                                io.String.Input("audio_intervals_json", default="[]", multiline=True,
+                                                tooltip="[[start_frame, end_frame], ...] at 24 FPS to regenerate; the rest is kept."),
+                            ]),
+                        ], tooltip="Keep keeps the source PCM exactly, or Source B's sound when Source B is connected. "
+                                   "Follow mask regenerates sound in the frames the video mask touches."),
                     ]),
                     io.DynamicCombo.Option("Bridge two clips", [
                         io.Int.Input("context_a", default=39, min=1, max=1000, tooltip=_CONTEXT_TOOLTIP + " Taken from the end of Source A."),
@@ -790,7 +924,8 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                 io.DynamicCombo.Input("options", display_name="Decoding", options=[
                     io.DynamicCombo.Option("Default", []), io.DynamicCombo.Option("Advanced", _decode_inputs())],
                     tooltip="Advanced exposes the video decoder and streaming."),
-                io.Mask.Input("video_mask", optional=True, tooltip="Area to regenerate with video policy mask."),
+                io.Mask.Input("video_mask", optional=True,
+                              tooltip="Video and audio: Regenerate redraws only this area; Follow mask also regenerates its sound."),
                 MMH3.Input("packet_b", display_name="Source B", optional=True,
                            tooltip="Bridge two clips: the clip after the bridge. Video and audio: another take of this shot, at "
                                    "least as long as A, whose sound (H3 audio and PCM) to keep under a new picture."),
@@ -804,10 +939,19 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
         options = options if isinstance(options, dict) else {"options": options}
         config = parse_engine_config(engine)
         source = _packet(packet)
+        selected = mode.get("mode")
+        donor = selected == "Video and audio" and packet_b is not None
+        if selected == "Video and audio":
+            av_policy, delivery_policy, edit_label = _edit_policy(mode, video_mask=video_mask, donor=donor)
+        if selected == "Bridge two clips" and packet_b is None:
+            raise MMH3ResourceError("H3 Edit · Bridge two clips needs Source B: connect the clip that plays after the bridge, "
+                                    "or choose Loop or Prepend to work with Source A alone.")
+        if selected in ("Video and audio", "Repair interval") and source.get_primary("latent") is None:
+            raise MMH3ResourceError(f"H3 Edit · {selected}: this packet has no H3 latent. Load an .mmh3 saved with Save "
+                                    "archive on, or use Loop or Prepend, which work from the decoded video.")
         graph = GraphBuilder()
         engine_graph = _build_engine(graph, config, source.manifest.get("generation", {}).get("task", "t2va"))
         video_vae, audio_vae = engine_graph.video_vae, engine_graph.audio_vae
-        selected = mode.get("mode")
         operations = {"Bridge two clips": "two_clip_av_bridge", "Loop": "av_loop", "Prepend": "av_prepend"}
         bridge = selected in operations
         repair = selected == "Repair interval"
@@ -820,13 +964,9 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                 source = manager.bind_repair_draft(source, json.loads(mode["project_binding"]), prompt, seed)
             else:
                 source = source.edit_metadata(prompt=prompt, seed=seed)
-        donor = selected == "Video and audio" and packet_b is not None
         if packet_b is not None and selected not in ("Bridge two clips", "Video and audio"):
             LOGGER.warning("H3 Edit: Source B is used only by Bridge two clips and Video and audio")
         if bridge:
-            if selected == "Bridge two clips" and packet_b is None:
-                raise MMH3ResourceError("Bridge two clips needs Source B: connect the clip that plays after the bridge, "
-                                        "or choose Loop or Prepend to work with Source A alone.")
             context = mode.get("context_frames", 39)
             # Loop bridges the clip's end to its own head; Prepend uses no A context, only the clip's head.
             context_a, context_b = {"Loop": (context, context), "Prepend": (0, context)}.get(
@@ -840,28 +980,20 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
                                   loop=selected == "Loop")
             geometry = dict(width_override=prepared.out(4), height_override=prepared.out(5), frames_override=prepared.out(3))
         else:
-            resource = source.primary("latent")
-            if resource is None:
-                raise MMH3ResourceError("This packet has no H3 latent. Load an .mmh3 saved with Save archive on, "
-                                        "or use Loop or Prepend, which work from the decoded video.")
-            latent = resource.materialize()
+            latent = source.primary("latent").materialize()
             donor_audio = ""
+            delivery_fit = "cut" if repair or donor else _edit_delivery_fit(source)
             if donor:
                 from .av_edit import transplant_packet_audio
-                # Keep source audio off turns audio_policy preserve into all (MMH3AVEditPolicy).
-                if not mode.get("preserve_audio", True) and mode.get("audio_policy", "preserve") in ("preserve", "all"):
-                    LOGGER.warning("H3 Edit: audio is regenerated, so Source B's sound is replaced; turn Keep source audio on")
                 source, latent, donor_audio = transplant_packet_audio(source, latent, _packet(packet_b))
-            policy = dict(packet=source, latent=latent, video_policy=mode.get("video_policy", "all"),
-                          audio_policy=mode.get("audio_policy", "preserve"), audio_intervals_json=mode.get("audio_intervals_json", "[]"),
-                          preserve_audio=mode.get("preserve_audio", True))
-            if video_mask is not None:
-                policy["video_mask"] = video_mask
             if repair:
                 prepared = graph.node("MMH3RepairSegmentPlan", packet=source, latent=latent,
                     mode="replace", start_seconds=mode["start_seconds"], end_seconds=mode["end_seconds"],
                     audio="preserve" if mode.get("keep_audio", True) else "regenerate", seam_width_frames=16)
             else:
+                policy = dict(packet=source, latent=latent, **av_policy)
+                if video_mask is not None:
+                    policy["video_mask"] = video_mask
                 prepared = graph.node("MMH3AVEditPolicy", **policy)
             generation = source.manifest.get("generation", {})
             geometry = {}
@@ -880,9 +1012,8 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
         if not bridge:
             soundtrack = (source.get_primary("audio") or source.get_primary("video")) if repair else None
             delivered = graph.node("MMH3AVEditAudio", packet=prepared.out(0), decoded_audio=audio,
-                                   delivery_policy="repair_interval" if repair else mode.get("delivery_policy", "original_when_preserved"),
-                                   audio_fit=mode.get("audio_fit", "cut"),
-                                   audio_source=soundtrack["id"] if soundtrack else donor_audio or mode.get("audio_source", "auto"))
+                                   delivery_policy="repair_interval" if repair else delivery_policy, audio_fit=delivery_fit,
+                                   audio_source=soundtrack["id"] if soundtrack else donor_audio or "auto")
             audio, result_packet = delivered.out(0), delivered.out(1)
         operation = operations.get(selected, "independent_av_edit")
         origin = "derived"
@@ -900,7 +1031,10 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
             delivered = graph.node("MMH3BridgeMiddle", video=video, bridge_info_json=prepared.out(2), packet=result,
                                    **({"source": source} if selected != "Bridge two clips" else {}))
             video, result = delivered.out(0), delivered.out(1)
-        label = ("Bridge" if selected == "Bridge two clips" else selected) if bridge else "Edit · sound from Source B" if donor else "Edit"
+        label = ("Bridge" if selected == "Bridge two clips" else selected) if bridge else "Repair interval" if repair else (
+            "Edit · " + edit_label + (" · stretched to the clip" if delivery_fit == "stretch" and av_policy["preserve_audio"]
+                                      and delivery_policy != "decoded_latent" else "")
+            + (" · decoded H3 audio" if delivery_policy == "decoded_latent" else ""))
         if bridge and timing_note:
             label += " · " + timing_note
         return io.NodeOutput(result, video, expand=graph.finalize(), ui=ui.PreviewText(_summary(engine_graph, label)))
