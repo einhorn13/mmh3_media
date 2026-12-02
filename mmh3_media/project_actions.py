@@ -10,7 +10,6 @@ import hashlib
 import hmac
 import os
 import re
-import shutil
 import tempfile
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -21,8 +20,9 @@ from .archive import _durable_replace, load_archive, save_archive
 from .chain import inspect_chain_reroll, validate_chain
 from .core import MMH3Media
 from .errors import MMH3ResourceError
+from .project_index import file_lock, link_or_copy
 from .project_review import ReviewCandidateBinding, build_project_review_state
-from .segment_plan import SegmentPlan, prepare_segment, review_segment
+from .segment_plan import SegmentPlan, _ledger_digest, prepare_segment, review_segment
 from .util import deep_copy_json, sha256_file, utc_now_iso
 
 
@@ -128,6 +128,98 @@ def prepare_project_reopen(
         context_frames=context_frames, reanchor_image=reanchor_image)
 
 
+def take_binding(candidate_packet: MMH3Media) -> dict[str, Any] | None:
+    """The parent revision and chain slot a draft was rendered for, from its own preparation ledger.
+
+    Preparation proved the draft's source against that ledger (head manifest for an
+    append, validate_reroll_source for a reroll), so its recorded parent state is the
+    context the take continues. None when the draft carries no consistent ledger.
+    """
+    namespace = candidate_packet.manifest.get("extensions", {}).get("mmh3_media", {})
+    plan, chain = namespace.get("segment_plan"), namespace.get("chain")
+    if (not isinstance(plan, dict) or plan.get("state") != "draft" or not isinstance(chain, dict)
+            or not isinstance(chain.get("segments"), list) or _ledger_digest(chain) != plan.get("ledger_sha256")):
+        return None
+    segments = [item for item in chain["segments"] if isinstance(item, dict)]
+    action = plan.get("action")
+    if action == "reroll":
+        target = next((item for item in segments if item.get("segment_id") == plan.get("target_segment_id")), None)
+        if target is None:
+            return None
+        index, handover, parent_id = target.get("index"), target.get("handover"), target.get("parent_segment_id") or ""
+    elif action in {"append", "reanchor"}:
+        index = max((int(item.get("index", -1)) for item in segments), default=-1) + 1
+        handover = "reanchor" if action == "reanchor" else "continuation" if segments else "initial"
+        parent_id = chain.get("head_segment_id") or ""
+    else:
+        return None
+    parent = next((item for item in segments if item.get("segment_id") == parent_id), None) if parent_id else chain.get("root_state")
+    if not isinstance(parent, dict) or not parent.get("packet_state_fingerprint"):
+        return None
+    return {"chain_id": chain.get("chain_id"), "index": index, "handover": handover,
+            "parent_segment_id": parent_id, "parent_revision": parent.get("revision"),
+            "parent_state": parent["packet_state_fingerprint"]}
+
+
+def take_segment(chain: Mapping[str, Any], binding: Mapping[str, Any] | None) -> str:
+    """Active segment a bound take can replace now, or "" when its context changed."""
+    if not binding or chain.get("chain_id") != binding.get("chain_id"):
+        return ""
+    segments = chain.get("segments") or []
+    target = next((item for item in segments if item.get("status") == "active" and item.get("index") == binding["index"]
+                   and (item.get("parent_segment_id") or "") == binding["parent_segment_id"]
+                   and item.get("handover") == binding["handover"]), None)
+    parent_id = binding["parent_segment_id"]
+    parent = next((item for item in segments if item.get("segment_id") == parent_id), None) if parent_id else chain.get("root_state")
+    if (target is None or not isinstance(parent, dict) or parent.get("revision") != binding["parent_revision"]
+            or parent.get("packet_state_fingerprint") != binding["parent_state"]
+            or (parent_id and parent.get("status") != "active")):
+        return ""
+    return target["segment_id"]
+
+
+def _replaced_parent_reason(chain: Mapping[str, Any], binding: Mapping[str, Any] | None) -> str:
+    """Why a take cannot replace anything: the take it continues is no longer accepted."""
+    if not binding or chain.get("chain_id") != binding.get("chain_id") or not binding.get("parent_segment_id"):
+        return ""
+    parent = next((s for s in chain.get("segments") or [] if s.get("segment_id") == binding["parent_segment_id"]), None)
+    if parent is None or (parent.get("status") == "active" and parent.get("revision") == binding["parent_revision"]
+                          and parent.get("packet_state_fingerprint") == binding["parent_state"]):
+        return ""
+    return (f"This take continues revision {binding['parent_revision']} of segment {int(parent.get('index', 0)) + 1}, "
+            "which is no longer the accepted take there. Use that take for that segment again, or render this one again.")
+
+
+def rebind_take(chain_packet: MMH3Media, candidate_packet: MMH3Media) -> MMH3Media:
+    """Turn an already rendered take into a reroll of the segment its parent now has.
+
+    A sibling of the accepted take (same parent revision, same slot) becomes a
+    replacement for that segment without rendering. A take whose parent take is no
+    longer accepted is refused with that reason; any other draft is returned unchanged
+    and fails its usual ledger check. The draft's own ledger is kept.
+    """
+    chain = chain_packet.manifest.get("extensions", {}).get("mmh3_media", {}).get("chain")
+    plan = candidate_packet.manifest.get("extensions", {}).get("mmh3_media", {}).get("segment_plan")
+    if not isinstance(chain, dict) or not isinstance(plan, dict) or plan.get("state") != "draft":
+        return candidate_packet
+    ledger = _ledger_digest(chain)
+    if plan.get("ledger_sha256") == ledger:
+        return candidate_packet
+    binding = take_binding(candidate_packet)
+    segment_id = take_segment(chain, binding)
+    if not segment_id:
+        reason = _replaced_parent_reason(chain, binding)
+        if reason:
+            raise MMH3ResourceError(reason)
+        return candidate_packet
+    target = next(item for item in chain["segments"] if item["segment_id"] == segment_id)
+    rebound = {**deep_copy_json(plan), "action": "reroll", "target_segment_id": segment_id,
+               "parent_segment_id": target.get("parent_segment_id") or "", "ledger_sha256": ledger,
+               "prepared_ledger_sha256": plan.get("prepared_ledger_sha256") or plan["ledger_sha256"]}
+    return (candidate_packet.set_extension_value("mmh3_media", "chain", deep_copy_json(chain))
+            .set_extension_value("mmh3_media", "segment_plan", rebound))
+
+
 def accept_project_segment(
     chain_packet: MMH3Media, candidate_packet: MMH3Media, *, expected_state_digest: str,
     execution_ledger: Mapping[str, Any] | None = None,
@@ -135,6 +227,8 @@ def accept_project_segment(
 ) -> ProjectSegmentAcceptance:
     """Validate and accept an interactive draft in memory; neither input is mutated.
 
+    A take rendered for a slot that has since been accepted with a sibling is
+    accepted as a reroll of that segment (see rebind_take).
     The returned packet is not yet published. Call publish_project_segment for a
     serialized, crash-safe disk boundary. This function does not accept F18 jobs.
     """
@@ -142,6 +236,7 @@ def accept_project_segment(
     _require_digest(state.state_digest, expected_state_digest)
     if not state.head_state_matches:
         raise MMH3ResourceError("Authoritative packet does not match its chain head")
+    candidate_packet = rebind_take(chain_packet, candidate_packet)
     namespace = candidate_packet.manifest.get("extensions", {}).get("mmh3_media", {})
     plan = namespace.get("segment_plan")
     if not isinstance(plan, dict) or plan.get("state") != "draft":
@@ -157,30 +252,10 @@ def accept_project_segment(
 
 
 @contextmanager
-def _publication_lock(path: Path):
-    """Nonblocking OS lock, released by process exit; keep the lock inode stable."""
-    with path.open("a+b") as handle:
-        if handle.seek(0, os.SEEK_END) == 0:
-            handle.write(b"\0")
-            handle.flush()
-        handle.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            raise ProjectPublicationBusy("Another project publication is in progress") from exc
-        try:
-            yield
-        finally:
-            handle.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+def _publication_lock(path: Path, timeout: float = 0.0):
+    """OS lock released by process exit; waits up to ``timeout`` s, re-entry fails at once."""
+    with file_lock(path, timeout, busy=ProjectPublicationBusy):
+        yield
 
 
 def _managed_directory(parent: Path, name: str) -> Path:
@@ -210,7 +285,8 @@ def project_archive_lock(target: Path):
     lock_path = project_history_directory(target) / "publication.lock"
     if lock_path.is_symlink():
         raise MMH3ResourceError("Project lock must not be a symlink")
-    with _publication_lock(lock_path):
+    # Writers wait for each other (an export or accept takes seconds); HTTP routes run this in a thread.
+    with _publication_lock(lock_path, 30.0):
         yield
 
 
@@ -272,6 +348,13 @@ def publish_project_segment(
             selected = next((item for item in managed_candidates if item.get("id") == candidate_sha), None)
             if selected is None or selected.get("status") != "review" or not selected.get("selected"):
                 raise MMH3ResourceError("Select an active project candidate before accepting it")
+            for item in managed_candidates:
+                # The take this one replaces stays reviewable, so the switch can be undone without rendering.
+                if (item is not selected and item.get("status") == "accepted"
+                        and item.get("accepted_segment_id") == acceptance.segment_id):
+                    item.setdefault("accepted_history", []).append(
+                        {"segment_id": item.pop("accepted_segment_id"), "revision": item.pop("accepted_revision", None)})
+                    item.update(status="review", selected=False)
             selected.update(status="accepted", selected=False, accepted_segment_id=acceptance.segment_id,
                             accepted_revision=acceptance.revision)
         previous_name = f"{current_sha}.mmh3"
@@ -295,12 +378,10 @@ def publish_project_segment(
                 if sha256_file(previous_path)[0] != current_sha:
                     raise MMH3ResourceError("Previous snapshot hash mismatch")
             else:
-                backup = stage / "previous.mmh3"
-                shutil.copyfile(target, backup)
-                if sha256_file(backup)[0] != current_sha:
-                    raise ProjectStateConflict("Authoritative archive changed while preserving its snapshot")
-                load_archive(backup, verify="full")
-                _durable_replace(backup, previous_path)
+                # The authoritative archive is only ever replaced (new inode), never rewritten,
+                # so its predecessor can share its bytes; link_or_copy verifies the digest.
+                link_or_copy(target, previous_path, current_sha)
+                load_archive(previous_path, verify="full")
             prepared, _ = save_archive(accepted, stage / "accepted.mmh3")
             prepared = load_archive(prepared.source_archive, verify="full")
             report = validate_chain(prepared, require_head_state=True)
@@ -320,4 +401,5 @@ __all__ = [
     "ChainMutationPreview", "ProjectSegmentAcceptance", "ProjectPublication",
     "ProjectStateConflict", "ProjectPublicationBusy", "preview_chain_mutation",
     "prepare_project_reopen", "accept_project_segment", "publish_project_segment",
+    "take_binding", "take_segment", "rebind_take",
 ]

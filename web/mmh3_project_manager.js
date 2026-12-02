@@ -1,7 +1,7 @@
 import { mountComparison } from "./mmh3_project_compare.js";
 import { app } from "/scripts/app.js";
 import { api } from "/scripts/api.js";
-import { formatTime, takesForSegment, timelineLayout } from "./mmh3_project_view.js";
+import { formatTime, timelineLayout } from "./mmh3_project_view.js";
 import { renderStudioProject } from "./mmh3_studio_view.js";
 import { button, chainMethod, el, findUpstream, findWidget, setWidgetValue, upstream } from "./mmh3_ui_common.js";
 
@@ -28,6 +28,48 @@ export async function pollOnce({idle, current, fetch, apply}) {
     if (!idle() || current() !== before) return false;
     apply(fresh);
     return true;
+}
+
+// The server places each take under the segment it can fill now: a sibling of the accepted take sits under that segment.
+export function takesOf(candidates, target) {
+    return candidates.filter(c => (c.segment_id ?? (c.status === "accepted" ? c.accepted_segment_id : c.target_segment_id) ?? "") === target);
+}
+
+// Acceptance text; later segments rendered from the replaced take are named, not silently invalidated.
+export function acceptanceNotice(impact, segments) {
+    const diverged = impact.diverged ?? impact.invalidated_segment_ids.map(segment_id => ({segment_id}));
+    if (!diverged.length) return impact.action === "reroll"
+        ? "This replaces the accepted take of this segment. The previous take stays available and can be used again."
+        : "This publishes the selected candidate as the accepted head. The previous archive is preserved.";
+    const index = id => segments.find(s => s.segment_id === id)?.index;
+    const names = diverged.map(d => `segment ${(d.index ?? index(d.segment_id) ?? 0) + 1}`).join(", ");
+    return `Warning: ${names} continued the take being replaced and will no longer match it. ` +
+        "They are marked invalidated, not re-rendered, and switching this take back later does not reactivate them; " +
+        "their archives are preserved. Render them again from the new take.";
+}
+
+// Optional export outputs, both off by default; the request always names both flags.
+export const EXPORT_OPTIONS = [["editor_package","Editor package (clips, WAV, EDL/OTIO)"],["subtitles","Subtitles (.srt/.vtt)"]];
+export function exportOptions(make = el) {
+    const boxes = EXPORT_OPTIONS.map(([key,text]) => {
+        const input = make("input"); input.type = "checkbox"; input.checked = false; input.dataset.exportOption = key;
+        const label = make("label"); label.append(input, " " + text);
+        return [key,input,label];
+    });
+    return {labels: boxes.map(([, , label]) => label), values: () => Object.fromEntries(boxes.map(([key,input]) => [key,Boolean(input.checked)]))};
+}
+
+// Storage cleanup from a report: trash is reversible; emptying it deletes exactly the listed takes after confirm().
+export function cleanupPlan(report) {
+    const mib = bytes => `${((bytes ?? 0)/1048576).toFixed(2)} MiB`;
+    const rejected = report.rejected_ids ?? [], trash = report.trash_ids ?? [];
+    return {
+        trash: rejected.length ? {ids:[...rejected], label:`Move ${rejected.length} rejected take(s) to trash`} : null,
+        empty: trash.length ? {ids:[...trash], label:`Empty trash: delete ${trash.length} take(s), frees ${mib(report.reclaimable_bytes)}`,
+            question:`Permanently delete ${trash.length} take(s) from the project trash and free ${mib(report.reclaimable_bytes)}? ` +
+                "This cannot be undone. Takes still saved in output/ keep their files there."} : null,
+        freed: mib,
+    };
 }
 
 export async function projectRequest(fetchApi, body, signal) {
@@ -204,6 +246,27 @@ export async function openProjectManager(origin, initialFile = "") {
         const play = button("Play saved video", () => pane.loadSavedVideo());
         pane.append(el("h3",label),media,play); return pane;
     }
+    // Shared by "Accept selected candidate" and "Use this take"; runs inside run().
+    async function confirmAccept(take) {
+        const impact = await request("impact",{candidate_id:take.id});
+        const expected = data.state.state_digest;
+        confirmation?.remove(); confirmation = el("section",null,"mmh3-project-confirm");
+        const notice = el("p",acceptanceNotice(impact,data.state.segments));
+        if (impact.invalidated_segment_ids.length) notice.className = "mmh3-project-error";
+        confirmation.append(el("strong",impact.action === "reroll" ? "Confirm take replacement" : "Confirm acceptance"),notice);
+        confirmation.append(button("Confirm acceptance",() => run(async () => {
+            const key = data.id + expected + take.id;
+            if (!operations.has(key)) operations.set(key,crypto.randomUUID());
+            data = await request("accept",{candidate_id:take.id,expected_state_digest:expected,operation_id:operations.get(key)});
+            const segment = impact.action === "reroll" ? impact.target_segment_id : "";
+            compose.target=segment; compose.prompts=""; compose.seed=Math.floor(Math.random()*4294967295);
+            render(); message(impact.invalidated_segment_ids.length
+                ? `Take accepted. ${impact.invalidated_segment_ids.length} later segment(s) are invalidated and need rendering again.`
+                : segment ? "Take replaced. The previous take stays under this segment and can be used again." : "Candidate accepted. The workflow can now continue from this head.");
+        })),button("Cancel",() => { confirmation.remove(); confirmation = null; }));
+        (content.querySelector("[data-take-detail]") || content).append(confirmation);
+        confirmation.scrollIntoView?.({block:"nearest"});
+    }
     function render() {
         disposeComparison?.(); disposeComparison = null;
         content.querySelectorAll("video").forEach(v=>v.pause());
@@ -224,7 +287,7 @@ export async function openProjectManager(origin, initialFile = "") {
             return;
         }
         if (compose.target && !data.state.segments.some(s=>s.segment_id===compose.target && s.status==="accepted")) compose.target="";
-        const grid = el("div",null,"mmh3-project-grid"), timeline = el("section"), detail = el("div");
+        const grid = el("div",null,"mmh3-project-grid"), timeline = el("section"), detail = el("div"); detail.dataset.takeDetail = "";
         timeline.setAttribute("aria-label","Visual segment timeline");
         const timelineTools=el("div",null,"mmh3-project-toolbar");
         const zoom=el("input"); zoom.type="range"; zoom.min="16"; zoom.max="96"; zoom.value=String(view.zoom); zoom.setAttribute("aria-label","Timeline zoom");
@@ -234,7 +297,7 @@ export async function openProjectManager(origin, initialFile = "") {
         track.setAttribute("role","group");track.setAttribute("aria-label","Segments in order");
         const slots=timelineLayout(data.timeline?.slots || data.state.segments.map(s=>({...s,revision:s.active_revision})),view.zoom);
         for(const s of slots){
-            const active=s.status==="accepted", count=takesForSegment(data.candidates,s.segment_id).filter(c=>!c.stale && c.status==="review").length;
+            const active=s.status==="accepted", count=takesOf(data.candidates,s.segment_id).filter(c=>!c.stale && c.status==="review").length;
             const clip=button("",()=>{if(active)focusSegment(s.segment_id);else message("This segment was invalidated by a replacement. Its archives remain available in project storage.");});
             clip.className=`mmh3-timeline-clip ${active?"":"invalidated"} ${s.timingKnown?"":"unknown"}`;clip.style.width=`${s.width}px`;
             clip.dataset.segmentId=s.segment_id;clip.setAttribute("aria-pressed",String(compose.target===s.segment_id));
@@ -253,7 +316,7 @@ export async function openProjectManager(origin, initialFile = "") {
             if (s.status === "accepted") target.add(new Option(`Reopen segment ${s.index + 1}`,s.segment_id));
         }
         target.value=compose.target; target.onchange=()=>focusSegment(target.value);
-        const scoped=takesForSegment(data.candidates,compose.target);
+        const scoped=takesOf(data.candidates,compose.target);
         view.compare=view.compare.filter(id=>scoped.some(c=>c.id===id && c.status!=="trashed"));
         const selected = scoped.find(c => c.selected && c.status === "review" && !c.stale);
         const inspected = scoped.find(c=>c.id===view.preview && c.status!=="trashed") || selected;
@@ -295,9 +358,18 @@ export async function openProjectManager(origin, initialFile = "") {
         for (const c of visible) {
             const card=el("article",null,`mmh3-take-card${c.selected?" selected":""}${view.compare.includes(c.id)?" comparing":""}`);card.dataset.candidateId=c.id;
             if(c.status!=="trashed")card.append(thumbnail(c.id,"",c.name));
-            card.append(el("h4",c.name),el("span",`${c.selected?"Selected · ":""}${c.stale?"Stale · ":""}${c.status} · seed ${c.seed}`,"mmh3-take-badge"),el("p",c.prompt||"Inherited prompt","mmh3-take-prompt"));
+            const history=(c.accepted_history||[]).map(h=>`r${h.revision}`).join(", ");
+            card.append(el("h4",c.name),el("span",`${c.selected?"Selected · ":""}${c.stale?"Stale · ":""}${c.status}${history?` · was accepted ${history}`:""} · seed ${c.seed}`,"mmh3-take-badge"),el("p",c.prompt||"Inherited prompt","mmh3-take-prompt"));
             const row = el("div",null,"mmh3-project-toolbar");
             if(c.status!=="trashed")row.append(button("Preview",()=>{view.preview=c.id;view.compare=[];render();}),button(view.compare.includes(c.id)?"Unpin A/B":"Pin A/B",()=>{view.compare=view.compare.includes(c.id)?view.compare.filter(id=>id!==c.id):[...view.compare.slice(-1),c.id];render();}));
+            if (c.switchable && c.status !== "trashed") {
+                const use = button("Use this take",() => run(async () => {
+                    if (!c.selected || c.status !== "review") data = await request("select",{candidate_id:c.id});
+                    view.preview=c.id; view.compare=[]; render();
+                    await confirmAccept(data.candidates.find(take=>take.id===c.id));
+                }));
+                use.className="mmh3-primary"; use.title="Accept this already rendered take for its segment. No rendering."; row.append(use);
+            }
             if (!c.stale && !["accepted","trashed"].includes(c.status)) {
                 const choose = button(c.selected ? "Selected" : "Select",() => run(async () => { data = await request("select",{candidate_id:c.id});view.preview=c.id;view.compare=[]; render(); }));
                 choose.className="mmh3-primary"; row.append(choose);
@@ -328,20 +400,7 @@ export async function openProjectManager(origin, initialFile = "") {
                 })),button("Cancel",() => { confirmation.remove(); confirmation = null; }));
             detail.append(confirmation);
         })));
-        if (selected) detail.append(button("Accept selected candidate",() => run(async () => {
-            const impact = await request("impact",{candidate_id:selected.id});
-            confirmation?.remove(); confirmation = el("section",null,"mmh3-project-confirm");
-            confirmation.append(el("strong","Confirm acceptance"),el("p",impact.invalidated_segment_ids.length
-                ? `This replaces the selected segment and invalidates ${impact.invalidated_segment_ids.length} later segment(s). Their archives are preserved.`
-                : "This publishes the selected candidate as the accepted head. The previous archive is preserved."));
-            confirmation.append(button("Confirm acceptance",() => run(async () => {
-                const key = data.id + data.state.state_digest + selected.id;
-                if (!operations.has(key)) operations.set(key,crypto.randomUUID());
-                data = await request("accept",{candidate_id:selected.id,operation_id:operations.get(key)});
-                compose.target=""; compose.prompts=""; compose.seed=Math.floor(Math.random()*4294967295);
-                render(); message("Candidate accepted. The workflow can now continue from this head.");
-            })),button("Cancel",() => { confirmation.remove(); confirmation = null; })); detail.append(confirmation);
-        })));
+        if (selected) detail.append(button("Accept selected candidate",() => run(() => confirmAccept(selected))));
         const prompt = el("textarea"); prompt.setAttribute("aria-label","Segment prompts"); prompt.placeholder = "Blank inherits the saved prompt plan";
         prompt.value=compose.prompts; prompt.oninput=()=>{compose.prompts=prompt.value;};
         const seed = el("input"); seed.type = "number"; seed.min = "0"; seed.max = "4294967295"; seed.value = String(compose.seed); seed.setAttribute("aria-label","Seed");
@@ -371,9 +430,10 @@ export async function openProjectManager(origin, initialFile = "") {
                 confirmation.append(el("strong",`${plan.segments.length} accepted segment(s) · ${plan.duration_seconds.toFixed(2)} seconds`),el("p",plan.policy));
                 for(const segment of plan.segments)confirmation.append(el("div",`Segment ${segment.index+1} · r${segment.revision} · ${segment.owned_frames} frames · remove ${segment.video_trim_start_frame} context frames`));
                 for(const error of plan.errors)confirmation.append(el("p",error,"mmh3-project-error"));
-                if(plan.ready)confirmation.append(button("Assemble and save MP4",()=>run(async()=>{
+                const extras=exportOptions();
+                if(plan.ready)confirmation.append(...extras.labels,button("Assemble and save MP4",()=>run(async()=>{
                     message("Assembling accepted video and audio. Encoding may take several minutes.");
-                    const result=await request("export",{expected_state_digest:plan.state_digest,assembly_digest:plan.assembly_digest});
+                    const result=await request("export",{expected_state_digest:plan.state_digest,assembly_digest:plan.assembly_digest,...extras.values()});
                     const link=el("a","Download final video");link.style.color="#8ac9ff";
                     const url="/mmh3_media/project_export?"+new URLSearchParams({project_id:data.id,export_id:result.export_id});
                     link.href=api.apiURL?.(url)??url;link.download="final.mp4";
@@ -395,7 +455,7 @@ export async function openProjectManager(origin, initialFile = "") {
             for (const [kind,bytes] of Object.entries(report.bytes)) confirmation.append(el("div",`${kind}: ${(bytes/1048576).toFixed(2)} MiB`));
             for (const item of report.candidates) {
                 const row = el("div",null,"mmh3-project-toolbar");
-                row.append(el("span",`${item.name}: ${(item.bytes/1048576).toFixed(2)} MiB${item.protected ? " · protected by acceptance or snapshot" : ""}${!item.integrity_ok ? " · missing or changed file" : ""}`));
+                row.append(el("span",`${item.name}: ${(item.bytes/1048576).toFixed(2)} MiB${item.protected ? " · protected by acceptance or snapshot" : ""}${item.linked_outside ? " · same file as its save in output/" : ""}${!item.integrity_ok ? " · missing file" : ""}`));
                 if (item.can_trash || item.can_restore) row.append(button(item.can_restore ? "Restore rejected candidate" : "Move rejected candidate to trash",() => run(async () => {
                     data = await request(item.can_restore ? "restore" : "trash",{candidate_id:item.id,
                         expected_state_digest:report.state_digest,storage_digest:report.storage_digest});
@@ -403,6 +463,16 @@ export async function openProjectManager(origin, initialFile = "") {
                 })));
                 confirmation.append(row);
             }
+            const cleanup = cleanupPlan(report), digests = {expected_state_digest:report.state_digest,storage_digest:report.storage_digest};
+            if (cleanup.trash) confirmation.append(button(cleanup.trash.label,() => run(async () => {
+                data = await request("trash_rejected",digests);
+                render(); message("Rejected takes moved to trash. They can be restored; disk usage is unchanged.");
+            })));
+            if (cleanup.empty) confirmation.append(button(cleanup.empty.label,() => run(async () => {
+                if (!window.confirm(cleanup.empty.question)) return;
+                const result = await request("empty_trash",{...digests,candidate_ids:cleanup.empty.ids});
+                data = result; render(); message(`Deleted ${result.deleted_ids.length} take(s) from the trash; freed ${cleanup.freed(result.freed_bytes)}.`);
+            })));
             detail.append(confirmation);
         })));
         grid.append(timeline,detail); content.append(grid);

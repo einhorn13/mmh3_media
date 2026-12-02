@@ -12,7 +12,7 @@ from .archive import load_archive, materialize_resource_file
 from .compare import compare_takes
 from .project_frame_timing import video_frame_timing
 from .archive_preview import read_archive_preview
-from .project_storage import storage_report, move_candidate
+from .project_storage import empty_trash, move_candidate, storage_report, trash_rejected
 from .project_timeline import project_timeline, assembly_preview, export_project, export_path, segment_media_path
 from . import studio_projects
 
@@ -44,6 +44,11 @@ def register_project_routes(routes, input_root, output_root):
     async def call(fn, *args, **kwargs):
         async with slots:
             return await asyncio.to_thread(fn, *args, **kwargs)
+
+    async def write(fn, *args, **kwargs):
+        # Project writers wait up to 30 s for the project lock in their thread; they skip the
+        # read slots so previews and state polls are not queued behind a waiting writer.
+        return await asyncio.to_thread(fn, *args, **kwargs)
 
     cross_origin = is_cross_origin_mutation
 
@@ -79,13 +84,13 @@ def register_project_routes(routes, input_root, output_root):
             elif operation == "state":
                 result = await call(manager.state, project_id)
             elif operation == "add":
-                result = await call(manager.add_candidate, project_id, body.get("file"), expected)
+                result = await write(manager.add_candidate, project_id, body.get("file"), expected)
             elif operation in {"select", "reject"}:
-                result = await call(manager.choose, project_id, body.get("candidate_id"), expected, operation)
+                result = await write(manager.choose, project_id, body.get("candidate_id"), expected, operation)
             elif operation == "impact":
                 result = await call(manager.impact, project_id, body.get("candidate_id"), expected)
             elif operation == "accept":
-                result = await call(manager.accept, project_id, body.get("candidate_id"), expected, body.get("operation_id"))
+                result = await write(manager.accept, project_id, body.get("candidate_id"), expected, body.get("operation_id"))
             elif operation == "handoff":
                 result = await call(manager.handoff, project_id, expected, body.get("target_segment_id", ""),
                     body.get("parent_file", ""), body.get("prompts", ""), body.get("seed", 0))
@@ -93,7 +98,7 @@ def register_project_routes(routes, input_root, output_root):
                 result = await call(manager.branch_preview, project_id, expected,
                     body.get("candidate_id", ""), body.get("source_file", ""))
             elif operation == "branch":
-                result = await call(manager.branch, project_id, expected, body.get("source_sha256"),
+                result = await write(manager.branch, project_id, expected, body.get("source_sha256"),
                     body.get("operation_id"), body.get("candidate_id", ""), body.get("source_file", ""), body.get("name", ""))
             elif operation == "repair_preview":
                 result = await call(manager.repair_preview, project_id, expected, body)
@@ -102,17 +107,23 @@ def register_project_routes(routes, input_root, output_root):
             elif operation == "timeline":
                 result = await call(project_timeline, manager, project_id)
             elif operation == "attach_segment":
-                result = await call(manager.attach_segment, project_id, body.get("file"), expected)
+                result = await write(manager.attach_segment, project_id, body.get("file"), expected)
             elif operation == "assembly_preview":
                 result = await call(assembly_preview, manager, project_id, expected)
             elif operation == "export":
-                result = await call(export_project, manager, project_id, expected, body.get("assembly_digest"),
+                result = await write(export_project, manager, project_id, expected, body.get("assembly_digest"),
                     editor_package=body.get("editor_package") is True, subtitles=body.get("subtitles") is True)
             elif operation == "snapshot":
-                result = await call(manager.snapshot, project_id, expected)
+                result = await write(manager.snapshot, project_id, expected)
             elif operation in {"trash", "restore"}:
-                result = await call(move_candidate, manager, project_id, body.get("candidate_id"), expected,
+                result = await write(move_candidate, manager, project_id, body.get("candidate_id"), expected,
                     body.get("storage_digest"), restore=operation == "restore")
+            elif operation == "trash_rejected":
+                result = await write(trash_rejected, manager, project_id, expected, body.get("storage_digest"))
+            elif operation == "empty_trash":
+                # Permanent: only the take IDs the user confirmed, against the inventory they saw.
+                result = await write(empty_trash, manager, project_id, body.get("candidate_ids"), expected,
+                    body.get("storage_digest"))
             else:
                 raise ValueError("Unknown project action")
             return web.json_response(result, headers={"Cache-Control": "no-store"})

@@ -4,21 +4,20 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import shutil
 import tempfile
 import uuid
 from pathlib import Path
 
-from .archive import _durable_replace, load_archive, save_archive
+from .archive import load_archive, save_archive
 from .chain import validate_chain
 from .branching import build_project_branch
 from .errors import MMH3Error, MMH3ResourceError
 from .project_actions import (
     _managed_directory, _require_digest, accept_project_segment, project_archive_lock,
-    prepare_project_reopen, preview_chain_mutation, publish_project_segment,
+    prepare_project_reopen, preview_chain_mutation, publish_project_segment, rebind_take, take_binding, take_segment,
 )
 from .project_review import build_project_review_state
-from .project_index import load_project_archive, save_project_index
+from .project_index import link_or_copy, load_project_archive, save_project_index
 from .segment_plan import _ledger_digest, prepare_segment
 from .util import deep_copy_json, json_dumps_canonical, sha256_file
 
@@ -111,6 +110,18 @@ class ProjectManager:
             raise MMH3ResourceError("Candidate file is missing or unsafe")
         return path
 
+    def verified_candidate(self, project_id, candidate_id):
+        """Take path whose bytes still hash to its ID; checked before a take is used.
+
+        A managed take may be a hard link to its saved file in output/. MMH3 Save replaces
+        files (new inode), but a program that rewrites that file in place changes both names.
+        """
+        path = self.candidate(project_id, candidate_id)
+        if sha256_file(path)[0] != candidate_id:
+            raise MMH3ResourceError("This take's file changed on disk after it was added (for example, its saved "
+                                    "file in output/ was overwritten in place). Reject it and add the take again.")
+        return path
+
     def state(self, project_id):
         packet = load_project_archive(self.current(project_id), verify="manifest")
         view = build_project_review_state(packet).to_dict()
@@ -118,10 +129,17 @@ class ProjectManager:
         chain_hash = hashlib.sha256(json_dumps_canonical(chain).encode()).hexdigest()
         records = self._records(packet)
         for item in records:
-            item["stale"] = item["ledger_sha256"] != chain_hash and item["status"] != "accepted"
-            if item["status"] == "accepted" and not any(s["segment_id"] == item.get("accepted_segment_id")
-                    and s["revision"] == item.get("accepted_revision") and s["status"] == "active" for s in chain["segments"]):
-                item["stale"] = True
+            if item["status"] == "accepted":
+                item["segment_id"] = item.get("accepted_segment_id", "")
+                item["stale"] = not any(s["segment_id"] == item["segment_id"] and s["revision"] == item.get("accepted_revision")
+                                        and s["status"] == "active" for s in chain["segments"])
+                item["switchable"] = False
+                continue
+            current = item["ledger_sha256"] == chain_hash
+            # A take rendered for a slot that a sibling now holds can replace it without rendering.
+            slot = "" if current or item["status"] == "trashed" else take_segment(chain, self._binding(project_id, item))
+            item.update(segment_id=slot or item.get("target_segment_id", ""), switchable=bool(slot),
+                        stale=not current and not slot)
         from .project_timeline import project_timeline
         return {"id": project_id, "state": view, "candidates": records,
                 "timeline": project_timeline(self, project_id, packet=packet),
@@ -151,16 +169,9 @@ class ProjectManager:
             if destination.is_symlink():
                 raise MMH3ResourceError("Unsafe candidate destination")
             if not destination.exists():
-                temporary = directory / (uuid.uuid4().hex + ".tmp")
-                try:
-                    with temporary.open("xb") as output, source.open("rb") as input_file:
-                        shutil.copyfileobj(input_file, output, 8 * 1024 * 1024)
-                    if sha256_file(temporary)[0] != digest:
-                        raise MMH3ResourceError("Candidate changed while copying")
-                    _durable_replace(temporary, destination)
-                finally:
-                    temporary.unlink(missing_ok=True)
-            if sha256_file(destination)[0] != digest or sha256_file(source)[0] != digest:
+                # Hard link to the saved take (copy across volumes); link_or_copy verifies the bytes.
+                link_or_copy(source, destination, digest)
+            elif sha256_file(destination)[0] != digest or sha256_file(source)[0] != digest:
                 raise MMH3ResourceError("Candidate changed while importing; add it again")
             if any(item["id"] == digest for item in records):
                 return
@@ -168,8 +179,17 @@ class ProjectManager:
             records.append({"id": digest, "name": source.stem, "status": "review", "selected": False,
                 "ledger_sha256": plan["ledger_sha256"], "target_segment_id": plan["target_segment_id"],
                 "action": plan["action"], "prompt": plan.get("source_prompt", plan["prompt"]), "seed": plan["seed"],
+                "binding": take_binding(candidate),
                 **({"repair_id": plan["repair_id"]} if plan.get("repair_id") else {})})
         return self._edit(project_id, expected, edit)
+
+    def _binding(self, project_id, item):
+        if "binding" in item:
+            return item["binding"]
+        try:  # Records imported before bindings were recorded: read the take's own ledger once.
+            return take_binding(load_archive(self.candidate(project_id, item["id"]), verify="manifest"))
+        except (MMH3Error, OSError):
+            return None
 
     def _repair_source(self, project_id, candidate_id, segment_id):
         from .project_timeline import segment_media_path
@@ -180,7 +200,7 @@ class ProjectManager:
             record = next((r for r in self._records(current) if r["id"] == candidate_id), None)
             if not record or record["status"] == "trashed":
                 raise MMH3ResourceError("This take is no longer available")
-            path = self.candidate(project_id, candidate_id)
+            path = self.verified_candidate(project_id, candidate_id)
             segment_id = record.get("accepted_segment_id") if record["status"] == "accepted" else None
             if not segment_id and record["ledger_sha256"] != _ledger_digest(chain):
                 raise MMH3ResourceError("This draft belongs to an older chain. Choose a current take.")
@@ -254,9 +274,9 @@ class ProjectManager:
         def edit(packet, records):
             item = next(item for item in records if item["id"] == candidate_id)
             if item["status"] == "accepted":
-                raise MMH3ResourceError("Accepted revisions cannot be rejected or switched; reopen the segment")
+                raise MMH3ResourceError("This take is accepted. To replace it, use another take of this segment")
             if action == "select":
-                candidate = load_archive(self.candidate(project_id, candidate_id), verify="manifest")
+                candidate = load_archive(self.verified_candidate(project_id, candidate_id), verify="manifest")
                 accept_project_segment(packet, candidate, expected_state_digest=expected)
                 for record in records:
                     record["selected"] = record["id"] == candidate_id
@@ -268,7 +288,7 @@ class ProjectManager:
         return self._edit(project_id, expected, edit)
 
     def accept(self, project_id, candidate_id, expected, operation_id):
-        candidate = self.candidate(project_id, candidate_id)
+        candidate = self.verified_candidate(project_id, candidate_id)
         publish_project_segment(self.current(project_id), candidate,
             expected_state_digest=expected, expected_candidate_sha256=candidate_id, operation_id=operation_id)
         return self.state(project_id)
@@ -276,12 +296,18 @@ class ProjectManager:
     def impact(self, project_id, candidate_id, expected):
         packet = load_project_archive(self.current(project_id), verify="manifest")
         _require_digest(build_project_review_state(packet).state_digest, expected)
-        candidate = load_archive(self.candidate(project_id, candidate_id), verify="manifest")
+        candidate = rebind_take(packet, load_archive(self.verified_candidate(project_id, candidate_id), verify="manifest"))
         accept_project_segment(packet, candidate, expected_state_digest=expected)
         plan = candidate.manifest["extensions"]["mmh3_media"]["segment_plan"]
-        if plan["action"] == "reroll":
-            return preview_chain_mutation(packet, target_segment_id=plan["target_segment_id"]).to_dict()
-        return {"action": plan["action"], "affected_segment_ids": [], "invalidated_segment_ids": []}
+        if plan["action"] != "reroll":
+            return {"action": plan["action"], "affected_segment_ids": [], "invalidated_segment_ids": [], "diverged": []}
+        impact = preview_chain_mutation(packet, target_segment_id=plan["target_segment_id"]).to_dict()
+        # Later segments were rendered from the take being replaced; they are named, never re-rendered here.
+        segments = {s["segment_id"]: s for s in packet.manifest["extensions"]["mmh3_media"]["chain"]["segments"]}
+        impact["diverged"] = [{"segment_id": sid, "index": segments[sid]["index"], "scene_id": segments[sid]["scene_id"],
+                               "continues_replaced_take": segments[sid].get("parent_segment_id") == plan["target_segment_id"]}
+                              for sid in impact["invalidated_segment_ids"]]
+        return impact
 
     def handoff(self, project_id, expected, target_segment_id="", parent_file="", prompts="", seed=0):
         packet = load_project_archive(self.current(project_id), verify="manifest")
@@ -317,12 +343,9 @@ class ProjectManager:
             if destination.resolve() != destination:
                 raise MMH3ResourceError("Unsafe segment destination")
             if not destination.exists():
-                with tempfile.TemporaryDirectory(prefix=".attach_", dir=directory) as temporary:
-                    staged = Path(temporary) / "segment.mmh3"
-                    shutil.copyfile(source, staged)
-                    _require_digest(sha256_file(staged)[0], digest, "Saved segment")
-                    _durable_replace(staged, destination)
-            _require_digest(sha256_file(destination)[0], digest, "Saved segment")
+                link_or_copy(source, destination, digest)
+            else:
+                _require_digest(sha256_file(destination)[0], digest, "Saved segment")
             refs = packet.manifest["extensions"]["mmh3_media"].get("project_segment_sources", [])
             packet = packet.set_extension_value("mmh3_media", "project_segment_sources", list(dict.fromkeys([*refs, digest])))
             save_project_index(self.current(project_id), packet)
