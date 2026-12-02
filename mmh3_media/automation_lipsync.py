@@ -12,6 +12,8 @@ SETTINGS_CONTRACT = "mmh3_long_video_audio_sync_settings_v2"
 MODES = ("audio_driven", "lipsync")
 SOURCE_MODES = ("auto", "video_reference", "image_reference")
 AUDIO_OUTPUT_MODES = ("master_only", "master_plus_generated", "generated_only")
+# Peak at or below this (about -100 dBFS) counts as digital silence in a drive stem.
+DRIVE_SILENCE_PEAK = 1e-5
 
 
 def _normalize_tracks(tracks: Sequence[Mapping[str, Any]], total_frames: int) -> list[dict[str, Any]]:
@@ -51,6 +53,74 @@ def validate_audio_sync_source(packet: Any, settings: Mapping[str, Any]) -> None
     revision = str(content.get("revision") or content.get("digest") or "unknown")
     if revision != str(expected.get("revision") or "unknown"):
         raise MMH3ResourceError("H3 audio-sync source audio revision changed")
+    drive = settings.get("drive_audio")
+    if drive:
+        resource = packet.get_by_id(str(drive.get("resource_id") or ""))
+        if resource is None or resource.get("kind") != "audio":
+            raise MMH3ResourceError("H3 audio-sync drive stem resource is missing from the source packet")
+        content = resource.get("content") or {}
+        if str(content.get("revision") or content.get("digest") or "unknown") != str(drive.get("revision") or "unknown"):
+            raise MMH3ResourceError("H3 audio-sync drive stem revision changed")
+
+
+def drive_audio_resource_id(settings: Mapping[str, Any] | None) -> str:
+    """Resource ID of the optional drive stem that conditions chunks; '' means the master drives."""
+    drive = (settings or {}).get("drive_audio")
+    return str(drive.get("resource_id") or "") if isinstance(drive, Mapping) else ""
+
+
+def _validated_drive_audio(
+    *, resource_id: str, revision: str, channels: int, samples: int, sample_rate: int,
+    master_resource_id: str, master_samples: int, master_sample_rate: int,
+) -> dict[str, Any] | None:
+    rid = str(resource_id or "").strip()
+    if not rid:
+        return None
+    if rid == str(master_resource_id):
+        raise MMH3ResourceError("The drive stem must be a separate audio resource, not the master mix")
+    if int(channels or 0) not in {0, 1, 2}:
+        raise MMH3ResourceError("H3 audio-sync drive stem must be mono or stereo; downmix it before adding it")
+    # Rate first: a 48 kHz export of the same take would otherwise read as a length mismatch.
+    rate, master_rate = int(sample_rate or 0), int(master_sample_rate or 0)
+    if rate <= 0 or master_rate <= 0:
+        raise MMH3ResourceError("Drive stem and master mix need known sample rates to prove alignment")
+    if rate != master_rate:
+        raise MMH3ResourceError(
+            f"Drive stem rate {rate} Hz differs from master mix {master_rate} Hz; "
+            f"resample the stem to {master_rate} Hz before adding it"
+        )
+    samples, master_samples = int(samples or 0), int(master_samples or 0)
+    if samples <= 0 or master_samples <= 0:
+        raise MMH3ResourceError("Drive stem and master mix need known sample counts to prove alignment")
+    if samples != master_samples:
+        raise MMH3ResourceError(
+            f"Drive stem length {samples} samples differs from master mix {master_samples}; "
+            "export both from the same session start (no implicit offset or time-stretch)"
+        )
+    return {
+        "resource_id": rid,
+        "revision": str(revision or "unknown"),
+        "channels": int(channels or 0),
+        "samples": samples,
+        "offset_samples": 0,
+        "role": "lipsync_drive_stem",
+    }
+
+
+def drive_silence_warnings(settings: Mapping[str, Any], waveform: Any, *, peak: float = DRIVE_SILENCE_PEAK) -> list[str]:
+    """Warn about speaker jobs whose owned drive-stem samples are digital silence.
+
+    ``waveform`` is the drive stem PCM ``[..., samples]`` on the master timeline.
+    """
+    warnings = []
+    for job in settings.get("jobs") or []:
+        if not job.get("speaker_track_ids"):
+            continue
+        start, end = (int(value) for value in job["audio_ownership"])
+        block = waveform[..., start:end]
+        if int(block.shape[-1]) and float(abs(block).max()) <= peak:
+            warnings.append(f"drive stem is digital silence in speaker job {job['job_id']} (samples {start}-{end})")
+    return warnings
 
 
 def _settings_with_hash(settings: Mapping[str, Any]) -> dict[str, Any]:
@@ -150,6 +220,12 @@ def build_long_video_audio_sync_settings(
     master_gain_db: float = 0.0,
     generated_gain_db: float = -18.0,
     peak_limit: bool = True,
+    drive_audio_resource_id: str = "",
+    drive_audio_revision: str = "",
+    drive_channels: int = 0,
+    drive_audio_samples: int = 0,
+    drive_sample_rate: int = 0,
+    source_sample_rate: int = 0,
 ) -> dict[str, Any]:
     if chunk_plan.get("contract") != "mmh3_long_video_chunk_plan_v1" or str(chunk_plan.get("source_id")) != str(source_id):
         raise MMH3ResourceError("Audio-sync settings require a matching long-video chunk plan")
@@ -179,6 +255,12 @@ def build_long_video_audio_sync_settings(
     planned_samples = int((chunk_plan.get("settings") or {}).get("master_audio_samples") or 0)
     if samples and planned_samples and samples != planned_samples:
         raise MMH3ResourceError("H3 audio-master plan no longer matches the immutable source audio length")
+    drive_audio = _validated_drive_audio(
+        resource_id=drive_audio_resource_id, revision=drive_audio_revision, channels=drive_channels,
+        samples=drive_audio_samples, sample_rate=drive_sample_rate,
+        master_resource_id=source_audio_resource_id, master_samples=samples or planned_samples,
+        master_sample_rate=source_sample_rate or int(chunk_plan.get("audio_sample_rate") or 0),
+    )
 
     normalized = _normalize_tracks(tracks, int(chunk_plan["total_frames"]))
     if mode == "lipsync" and not normalized:
@@ -243,6 +325,9 @@ def build_long_video_audio_sync_settings(
         "multi_speaker_note": "H3 accepts stereo natively, but independent channel-to-face speaker binding is not guaranteed.",
         "delivery_policy": delivery_policy,
     }
+    if drive_audio is not None:
+        # Conditioning reads the drive stem; delivery still reloads source_audio untouched.
+        settings["drive_audio"] = drive_audio
     return _settings_with_hash(settings)
 
 
@@ -256,7 +341,14 @@ def build_h3_audio_sync_chunk_proof(settings: Mapping[str, Any], job: Mapping[st
         raise MMH3ResourceError("H3 audio-sync job is not present in frozen settings")
     mode = str(settings.get("mode") or "")
     h3_mode = settings.get("h3", {}).get(mode, {}) if isinstance(settings.get("h3"), Mapping) else {}
+    drive = settings.get("drive_audio") if isinstance(settings.get("drive_audio"), Mapping) else None
+    drive_fields = {
+        "conditioning_audio": "drive_stem",
+        "drive_audio_resource_id": drive["resource_id"],
+        "drive_audio_revision": drive["revision"],
+    } if drive else {}
     return {
+        **drive_fields,
         "contract": PROOF_CONTRACT,
         "job_id": str(job.get("job_id") or ""),
         "mode": mode,
@@ -292,12 +384,16 @@ def validate_lipsync_chunk_proof(settings: Mapping[str, Any], job: Mapping[str, 
     ):
         if key not in proof or proof[key] != expected[key]:
             raise MMH3ResourceError(f"H3 audio-sync proof field {key!r} differs from frozen settings")
+    for key in ("conditioning_audio", "drive_audio_resource_id", "drive_audio_revision"):
+        if proof.get(key) != expected.get(key):
+            raise MMH3ResourceError(f"H3 audio-sync proof field {key!r} differs from frozen settings")
     if settings.get("generated_audio_capture") and proof.get("artifact_audio_role") != expected.get("artifact_audio_role"):
         raise MMH3ResourceError("H3 audio-sync proof field 'artifact_audio_role' differs from frozen settings")
 
 
 __all__ = [
-    "MODES", "SOURCE_MODES", "AUDIO_OUTPUT_MODES", "PROOF_CONTRACT", "SETTINGS_CONTRACT",
+    "MODES", "SOURCE_MODES", "AUDIO_OUTPUT_MODES", "DRIVE_SILENCE_PEAK", "PROOF_CONTRACT", "SETTINGS_CONTRACT",
     "build_h3_audio_sync_chunk_proof", "build_long_video_audio_sync_settings",
+    "drive_audio_resource_id", "drive_silence_warnings",
     "extend_long_video_audio_sync_settings", "update_audio_delivery_policy", "validate_lipsync_chunk_proof",
 ]
