@@ -126,7 +126,6 @@ def job_workflow(ledger, lease):
     template = json.loads((ROOT / "example_workflows/automation/mmh3_f18_image_lipsync_api.json").read_text(encoding="utf-8"))
     workflow = materialize_job_workflow(template, ledger, lease)
     settings = ledger["studio"]["render"]
-    workflow["1"]["inputs"]["path_override"] = ledger["effective_settings"]["source_archive"]
     for key, input_name, setting in (("6", "clip_name", "clip_name"), ("7", "vae_name", "video_vae_name"), ("8", "vae_name", "audio_vae_name"), ("10", "unet_name", "model_name")):
         workflow[key]["inputs"][input_name] = settings[setting]
     workflow["9"]["inputs"].update(prompt_override=settings["prompt"], width_override=settings["width"], height_override=settings["height"])

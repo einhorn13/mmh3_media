@@ -25,15 +25,11 @@ from .util import deep_copy_json
 
 
 class RemoteJobFailed(MMH3ResourceError):
-    """History proves the remote execution is terminal."""
+    """The Jobs API proves the remote execution is terminal."""
 
 
 class RunnerCancelled(MMH3ResourceError):
     """The owned prompt has left the remote queue after targeted cancellation."""
-
-
-class RemoteStateUncertain(MMH3ResourceError):
-    """A dispatched request must not become retryable after a local failure."""
 
 
 class QueueHTTPError(MMH3ResourceError):
@@ -79,7 +75,8 @@ def materialize_job_workflow(template: Mapping[str, Any], ledger: Mapping[str, A
                 selected: Any = ledger.get("effective_settings", {})
                 for part in match.group(1).split("."):
                     if not isinstance(selected, Mapping) or part not in selected:
-                        raise MMH3ResourceError(f"Ledger effective settings have no {match.group(1)!r}")
+                        raise MMH3ResourceError(f"Workflow template needs ledger setting {match.group(1)!r}, "
+                                                "but the ledger effective settings do not define it")
                     selected = selected[part]
                 return deep_copy_json(selected)
         return value
@@ -114,23 +111,87 @@ def materialize_assembly_workflow(template: Mapping[str, Any], ledger: Mapping[s
     return result
 
 
+_TEMPLATE_ROOT = Path(__file__).resolve().parents[1] / "example_workflows" / "automation"
+_F18_TEMPLATES = {  # (operation, source_mode) -> (chunk template, assembly template)
+    ("long_video_lipsync", "image_reference"): ("mmh3_f18_image_lipsync_api.json", "mmh3_f18_long_video_lipsync_assembly_api.json"),
+    ("long_video_lipsync", "video_reference"): ("mmh3_f18_long_video_lipsync_api.json", "mmh3_f18_long_video_lipsync_assembly_api.json"),
+    ("long_video_audio_driven", "video_reference"): ("mmh3_f18_long_video_audio_driven_api.json", "mmh3_f18_long_video_audio_driven_assembly_api.json"),
+}
+
+
+def default_templates(ledger: Mapping[str, Any]) -> tuple[Path, Path] | None:
+    """Shipped chunk and assembly API templates for an F18 ledger, or None."""
+    names = _F18_TEMPLATES.get((ledger.get("operation"), (ledger.get("effective_settings") or {}).get("source_mode")))
+    return (_TEMPLATE_ROOT / names[0], _TEMPLATE_ROOT / names[1]) if names else None
+
+
+def _single_save_node(workflow: Mapping[str, Any]) -> str:
+    ids = [key for key, node in workflow.items() if isinstance(node, Mapping) and node.get("class_type") == "MMH3Save"]
+    return ids[0] if len(ids) == 1 else ""
+
+
 def run_final_assembly(
     ledger: Mapping[str, Any],
     workflow_template: Mapping[str, Any],
     *,
     client: Any,
+    checkpoint_path: str | Path,
     save_node_id: str = "",
+    output_root: str | Path | None = None,
     poll_seconds: float = 1.0,
     timeout_seconds: float = 86400.0,
     on_event: Callable[[str], None] = print,
 ) -> str:
-    workflow = materialize_assembly_workflow(workflow_template, ledger)
-    on_event("QUEUE final_assembly")
-    prompt_id = client.queue(workflow)
-    history = client.wait(prompt_id, poll_seconds=poll_seconds, timeout_seconds=timeout_seconds)
-    packet_path = find_saved_mmh3(history, save_node_id)
-    on_event(f"DONE final_assembly -> {packet_path}")
-    return packet_path
+    """Queue the final assembly once per completed job set; resume by receipt, never re-queue."""
+    from .project_actions import _publication_lock
+    path = Path(checkpoint_path).resolve()
+    with _publication_lock(path.with_name(path.name + ".runner.lock")):
+        current = load_execution_ledger(path) if path.exists() else deep_copy_json(dict(ledger))
+        jobs_hash = _canonical_hash({"jobs": current["jobs"]})
+        submission = dict(current.get("assembly") or {})
+
+        def record():
+            current["assembly"] = deep_copy_json(submission)
+            current["revision"] += 1
+            save_execution_ledger(current, path)
+
+        fresh = not submission or "error" in submission or submission.get("jobs_sha256") != jobs_hash
+        if not fresh and submission.get("artifact_path"):
+            return submission["artifact_path"]
+        if fresh:
+            workflow = materialize_assembly_workflow(workflow_template, {k: v for k, v in current.items() if k != "assembly"})
+            save_id = save_node_id or _single_save_node(workflow)
+            submission = {"prompt_id": str(uuid.uuid4()), "token": uuid.uuid4().hex, "server": client.server,
+                "jobs_sha256": jobs_hash, "save_node_id": save_id,
+                "filename_prefix": str(workflow.get(save_id, {}).get("inputs", {}).get("filename_prefix", ""))}
+            submission["receipt"] = {"token": submission["token"], "assembly": True, "jobs_sha256": jobs_hash,
+                "plan_sha256": current["plan_sha256"], "settings_sha256": current["effective_settings_sha256"]}
+            workflow = stamp_submission_workflow(workflow, submission["receipt"])
+            record()  # Durable intent precedes POST.
+        elif submission.get("server") != client.server:
+            raise MMH3ResourceError("Checkpoint assembly belongs to another ComfyUI server")
+        elif client.job(submission["prompt_id"]) is None:
+            artifact = recover_saved_artifact(output_root, submission) if output_root else None
+            if not artifact:
+                raise MMH3ResourceError("RECONCILE final_assembly: ComfyUI has no job and no receipt-stamped "
+                                        "artifact; no duplicate was submitted")
+            submission["artifact_path"] = artifact
+            record()
+            return artifact
+        try:
+            if fresh:
+                on_event("QUEUE final_assembly")
+                client.queue_owned(workflow, submission)
+            on_event(f"WAIT final_assembly prompt={submission['prompt_id']}")
+            job = client.wait(submission["prompt_id"], poll_seconds=poll_seconds, timeout_seconds=timeout_seconds)
+        except (RemoteJobFailed, RunnerCancelled) as exc:
+            submission["error"] = f"{type(exc).__name__}: {exc}"  # Terminal: the next run may queue again.
+            record()
+            raise
+        submission["artifact_path"] = find_saved_mmh3(job, submission["save_node_id"])
+        record()
+    on_event(f"DONE final_assembly -> {submission['artifact_path']}")
+    return submission["artifact_path"]
 
 
 def find_saved_mmh3(history_entry: Mapping[str, Any], save_node_id: str = "") -> str:
@@ -147,8 +208,8 @@ def find_saved_mmh3(history_entry: Mapping[str, Any], save_node_id: str = "") ->
         elif isinstance(value, list):
             for item in value:
                 visit(item)
-        elif isinstance(value, str) and value.casefold().endswith(".mmh3"):
-            matches.append(value)
+        elif isinstance(value, str) and value.casefold().endswith(".mmh3") and "::" not in value:
+            matches.append(value)  # MMH3Save also reports an "output::..." selector for the same file.
 
     for root in roots:
         if root is not None:
@@ -222,92 +283,55 @@ class ComfyQueueClient:
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise MMH3ResourceError(f"ComfyUI request failed for {path}: {exc}") from exc
 
-    def queue(self, workflow: Mapping[str, Any]) -> str:
-        response = self._json("/prompt", {"prompt": workflow, "client_id": self.client_id})
-        prompt_id = response.get("prompt_id") if isinstance(response, Mapping) else None
-        if not prompt_id:
-            raise MMH3ResourceError(f"ComfyUI rejected prompt: {response}")
-        return str(prompt_id)
-
     def queue_owned(self, workflow, submission):
+        """POST under the client-chosen prompt_id; ComfyUI keeps it verbatim or rejects the request."""
         try:
             response = self._json("/prompt", {"prompt": workflow, "client_id": self.client_id,
-                "prompt_id": submission["prompt_id"], "extra_data": {"mmh3_submission": submission["token"]}})
+                                              "prompt_id": submission["prompt_id"]})
         except QueueHTTPError as exc:
             if 400 <= exc.status < 500 and exc.status not in {408, 429}:
                 raise RemoteJobFailed(str(exc)) from exc
             raise
+        except MMH3ResourceError as exc:
+            reason = getattr(exc.__cause__, "reason", None)
+            if isinstance(reason, ConnectionRefusedError):  # No connection, so no request was sent.
+                raise RemoteJobFailed(f"ComfyUI at {self.server} refused the connection; nothing was queued") from exc
+            raise
         if not isinstance(response, Mapping) or not response.get("prompt_id"):
             raise RemoteJobFailed(f"ComfyUI rejected prompt: {response}")
-        return str(response["prompt_id"])
+        if response["prompt_id"] != submission["prompt_id"]:
+            raise MMH3ResourceError("ComfyUI replaced the client prompt_id; this host cannot be reconciled")
 
-    def locate_submission(self, submission):
-        if submission.get("server") != self.server:
-            raise MMH3ResourceError("Checkpoint belongs to another ComfyUI server")
-        # Queue tuples and history both retain extra_data. The intent token survives
-        # a lost POST response even on hosts that assign their own prompt IDs.
-        queue = self._json("/queue")
-        items = [("running", item) for item in queue.get("queue_running", [])]
-        items += [("pending", item) for item in queue.get("queue_pending", [])]
-        history = self._json("/history")
-        items += [("history", entry.get("prompt")) for entry in history.values() if isinstance(entry, Mapping)]
-        matches = [(state, str(item[1])) for state, item in items
-                   if isinstance(item, (list, tuple)) and len(item) > 3
-                   and isinstance(item[3], Mapping) and item[3].get("mmh3_submission") == submission["token"]]
-        ids = {pid for _, pid in matches}
-        if len(ids) > 1:
-            raise MMH3ResourceError("Multiple remote prompts match this attempt; refusing automatic retry")
-        if matches:
-            state, pid = matches[0]
-            return state, pid
-        return "missing", submission["prompt_id"]
+    def job(self, prompt_id: str) -> Mapping[str, Any] | None:
+        """One Jobs API snapshot (status, execution_error, outputs); None when the server has no such job."""
+        try:
+            return self._json(f"/api/jobs/{prompt_id}")
+        except QueueHTTPError as exc:
+            if exc.status == 404:
+                return None
+            raise
 
-    def wait_owned(self, submission, *, poll_seconds, timeout_seconds, control=None):
+    def wait(self, prompt_id, *, poll_seconds, timeout_seconds, control=None, cancelling=False):
         deadline = time.monotonic() + timeout_seconds
-        cancelling = bool(submission.get("cancel_requested"))
-        prompt_id = submission["prompt_id"]
-        while time.monotonic() < deadline:
-            response = self._json(f"/history/{prompt_id}")
-            entry = response.get(prompt_id)
-            if entry is not None:
-                status = entry.get("status", {})
-                # Completed output wins a cancellation race and is preserved.
-                if status.get("status_str") == "error" or status.get("completed") is False:
-                    if cancelling:
-                        raise RunnerCancelled("Owned prompt cancelled")
-                    raise RemoteJobFailed(f"ComfyUI job failed: {status}")
-                return entry
+        while True:
+            job = self.job(prompt_id)
+            status = job.get("status") if job is not None else None
+            if status == "completed":  # Completed output wins a cancellation race and is preserved.
+                return job
+            if job is None and not cancelling:
+                raise MMH3ResourceError("ComfyUI has no record of this prompt; keep checkpoint for reconciliation")
+            if job is None or status == "cancelled" or (status == "failed" and cancelling):
+                raise RunnerCancelled(f"Owned prompt {status or 'removed from queue'}")
+            if status == "failed":
+                raise RemoteJobFailed(f"ComfyUI job failed: {job.get('execution_error') or status}")
+            if time.monotonic() >= deadline:
+                raise MMH3ResourceError(f"Remote state retained after {timeout_seconds:g}s timeout; resume this checkpoint")
             if control and control() == "cancel":
                 cancelling = True
             if cancelling:
-                # Never use global /interrupt: old hosts could cancel another project.
+                # Never use global /interrupt: it could cancel another project.
                 self._json(f"/api/jobs/{prompt_id}/cancel", {})
-            queue = self._json("/queue")
-            present = any(isinstance(item, (list, tuple)) and len(item) > 1 and str(item[1]) == prompt_id
-                          for key in ("queue_running", "queue_pending") for item in queue.get(key, []))
-            if not present:
-                # Recheck history after the queue snapshot to cover completion races.
-                response = self._json(f"/history/{prompt_id}")
-                if prompt_id in response:
-                    continue
-                if cancelling:
-                    raise RunnerCancelled("Owned prompt removed from queue")
-                raise MMH3ResourceError("Prompt is absent from queue/history; keep checkpoint for reconciliation")
             time.sleep(max(0.1, poll_seconds))
-        raise MMH3ResourceError(f"Remote state retained after {timeout_seconds:g}s timeout; resume this checkpoint")
-
-    def wait(self, prompt_id: str, *, poll_seconds: float, timeout_seconds: float) -> Mapping[str, Any]:
-        deadline = time.monotonic() + timeout_seconds
-        while time.monotonic() < deadline:
-            response = self._json(f"/history/{prompt_id}")
-            if isinstance(response, Mapping) and prompt_id in response:
-                entry = response[prompt_id]
-                status = entry.get("status", {}) if isinstance(entry, Mapping) else {}
-                if status.get("status_str") == "error" or status.get("completed") is False:
-                    raise MMH3ResourceError(f"ComfyUI job failed: {status}")
-                return entry
-            time.sleep(max(0.1, poll_seconds))
-        raise MMH3ResourceError(f"ComfyUI job timed out after {timeout_seconds:g}s")
 
 
 def _check_workflow_template(ledger, template_hash):
@@ -350,7 +374,7 @@ def run_execution_ledger(
         _check_workflow_template(ledger, template_hash)
         ledger = {**ledger, "workflow_template_sha256": template_hash}
         return _run_execution_ledger(ledger, workflow_template, checkpoint_path=path, client=client,
-            save_node_id=save_node_id, resume_mode=resume_mode, continue_on_error=continue_on_error,
+            save_node_id=save_node_id or _single_save_node(workflow_template), resume_mode=resume_mode, continue_on_error=continue_on_error,
             poll_seconds=poll_seconds, timeout_seconds=timeout_seconds, on_event=on_event, control=control,
             output_root=output_root)
 
@@ -410,30 +434,21 @@ def _run_execution_ledger(ledger, workflow_template, *, checkpoint_path, client,
         try:
             if recovering and submission.get("server") != client.server:
                 raise MMH3ResourceError("Checkpoint belongs to another ComfyUI server")
-            if recovering and not submission.get("artifact_path"):
-                state, prompt_id = client.locate_submission(submission)
-                if state == "missing":
-                    artifact = (recover_saved_artifact(output_root, submission)
-                                if output_root and submission.get("receipt") else None)
-                    if not artifact:
-                        on_event(f"RECONCILE {job_id}: remote queue/history has no receipt; no duplicate was submitted")
-                        return current
-                    submission["artifact_path"] = artifact
-                else:
-                    submission["prompt_id"] = prompt_id
+            if recovering and not submission.get("artifact_path") and client.job(submission["prompt_id"]) is None:
+                artifact = (recover_saved_artifact(output_root, submission)
+                            if output_root and submission.get("receipt") else None)
+                if not artifact:
+                    on_event(f"RECONCILE {job_id}: ComfyUI has no job {submission['prompt_id']} and no "
+                             "receipt-stamped artifact; no duplicate was submitted")
+                    return current
+                submission["artifact_path"] = artifact
                 record(job_id, submission)
-                on_event(f"RESUME {job_id} prompt={prompt_id}")
-            elif not recovering:
+            if recovering:
+                on_event(f"RESUME {job_id} prompt={submission['prompt_id']}")
+            else:
                 on_event(f"QUEUE {job_id} attempt={lease['attempt']}")
                 dispatched = True  # A lost response is not evidence of rejection.
-                submission["prompt_id"] = client.queue_owned(workflow, submission)
-                # Persist outside failure handling: a disk error must keep a running
-                # intent, never mark an already queued prompt as retryable.
-                try:
-                    record(job_id, submission)
-                except Exception:
-                    on_event(f"RECONCILE {job_id}: queue receipt could not be persisted")
-                    raise RemoteStateUncertain("Queue receipt persistence failed after dispatch")
+                client.queue_owned(workflow, submission)
             if submission.get("artifact_path"):
                 packet_path = submission["artifact_path"]
             else:
@@ -443,9 +458,9 @@ def _run_execution_ledger(ledger, workflow_template, *, checkpoint_path, client,
                         submission["cancel_requested"] = True
                         record(job_id, submission)
                     return action
-                history = client.wait_owned(submission, poll_seconds=poll_seconds, timeout_seconds=timeout_seconds,
-                                            control=check_control)
-                packet_path = find_saved_mmh3(history, save_node_id)
+                job = client.wait(submission["prompt_id"], poll_seconds=poll_seconds, timeout_seconds=timeout_seconds,
+                                  control=check_control, cancelling=bool(submission.get("cancel_requested")))
+                packet_path = find_saved_mmh3(job, save_node_id)
                 submission["artifact_path"] = packet_path
                 record(job_id, submission)
             if (current.get("effective_settings") or {}).get("review_policy") == "candidate_required":
@@ -457,7 +472,7 @@ def _run_execution_ledger(ledger, workflow_template, *, checkpoint_path, client,
                     current, job_id, lease_id=lease["lease_id"], packet_path=packet_path
                 )
         except (Exception, KeyboardInterrupt) as exc:
-            if isinstance(exc, (KeyboardInterrupt, RemoteStateUncertain)) or (dispatched
+            if isinstance(exc, KeyboardInterrupt) or (dispatched
                     and not isinstance(exc, (RemoteJobFailed, RunnerCancelled))):
                 # Network errors, timeout, disk failure and process interruption are
                 # uncertainty, not remote failure. Never blindly queue another attempt.
@@ -516,6 +531,7 @@ def summarize_execution_ledger(ledger: Mapping[str, Any]) -> tuple[dict[str, Any
 __all__ = [
     "ComfyQueueClient",
     "PLACEHOLDERS",
+    "default_templates",
     "find_saved_mmh3",
     "format_execution_summary",
     "materialize_assembly_workflow",

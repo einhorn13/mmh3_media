@@ -4,7 +4,7 @@
     "inputs": {
       "file": "(none)",
       "verify": "on_access",
-      "path_override": ""
+      "path_override": "__MMH3_SETTING_source_archive__"
     }
   },
   "2": {
