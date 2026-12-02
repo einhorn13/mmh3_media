@@ -427,7 +427,9 @@ class MMH3F01Generate(_EngineInput, io.ComfyNode):
                               sampled=sampled, audio_vae=engine.audio_vae)
         result, video = _decode_and_pack(graph, engine, packet=protected.out(1), latent=finished.out(0), audio=finished.out(1),
                                          operation="generate", mode=condition.out(4), status=condition.out(5),
-                                         info=condition.out(6), settings=settings, options=options, control_info=control)
+                                         info=condition.out(6), settings=settings, control_info=control,
+                                         # MMH3BridgeMiddle cuts decoded frames: it needs the full IMAGE batch.
+                                         options={**(options or {}), "streaming": "off"} if tail is not None else options)
         label = ""
         if tail is not None:
             # The packet keeps the sampled H3 timeline as primary; the delivered video ends where the source did.
@@ -1058,7 +1060,9 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
             if h3_latent_contract_from_resource(source.get_primary("latent"))["origin"] == "sampler_output":
                 origin = "sampler_output"
         result, video = _decode_and_pack(graph, engine_graph, packet=result_packet, latent=restored.out(0), audio=audio,
-                                         operation=operation, info=prepared.out(2), options=options, latent_origin=origin)
+                                         operation=operation, info=prepared.out(2), latent_origin=origin,
+                                         # MMH3BridgeMiddle recomposes decoded frames: it needs the full IMAGE batch.
+                                         options={**(options or {}), "streaming": "off"} if bridge else options)
         if bridge:
             # Bridge delivers the middle, Loop clip + middle, Prepend middle + clip. The packet keeps the
             # bridge timeline as primary and stores the delivered video so Save can write it.
