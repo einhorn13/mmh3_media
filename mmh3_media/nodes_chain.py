@@ -9,6 +9,7 @@ from .errors import MMH3ResourceError
 from .process_result import pack_h3_result, unpack_primary
 from .stitch import inspect_stitch_packets
 from .streaming_stitch import build_streaming_stitch, materialize_streaming_segment
+from .nodes_delivery import LOUDNESS_OPTIONS, LOUDNESS_TOOLTIP
 
 class MMH3VideoStitch(io.ComfyNode):
     @classmethod
@@ -37,6 +38,8 @@ class MMH3VideoStitch(io.ComfyNode):
                 io.Float.Input("color_match_strength", default=0.85, min=0.0, max=1.0, step=0.05, advanced=True),
                 io.Int.Input("color_match_decay_frames", default=24, min=0, max=240, advanced=True,
                              tooltip="Fade color/exposure correction back to the source look over this many frames."),
+                io.Combo.Input("loudness", options=LOUDNESS_OPTIONS, default="off", advanced=True, optional=True,
+                               tooltip=LOUDNESS_TOOLTIP),
             ],
             outputs=[
                 MMH3.Output("packet"),
@@ -56,6 +59,7 @@ class MMH3VideoStitch(io.ComfyNode):
         color_match: str,
         color_match_strength: float,
         color_match_decay_frames: int,
+        loudness: str = "off",
     ) -> io.NodeOutput:
         packets = []
         for key in sorted(segments or {}, key=lambda name: int(name.rsplit("_", 1)[-1])):
@@ -105,6 +109,13 @@ class MMH3VideoStitch(io.ComfyNode):
         from .nodes_delivery import node_progress
         video.on_frame = node_progress()
         report = result.plan.to_dict()
+        delivered_audio = result.audio
+        if loudness != "off":
+            # Delivery only: the video file and the audio output get the gain, the packed PCM stays as assembled.
+            from .nodes_delivery import delivery_audio
+            delivered_audio, report["loudness"] = delivery_audio(result.audio, loudness)
+            video.audio = delivered_audio
+            video.mmh3_delivery_loudness = report["loudness"]  # Save Video must not apply it again
         report["audio_mix"] = {"mode": audio_mode, "seam_smoothing": result.seam_smoothing}
         report["compatibility"] = compatibility.to_dict()
         report["assembly_mode"] = "streaming_decoded"
@@ -134,7 +145,7 @@ class MMH3VideoStitch(io.ComfyNode):
             base, video=video, audio=result.audio, operation="video_stitch",
             mode=f"{video_mode}+{audio_mode}", status=result.plan.summary(), process_info=report)
         out = packed.packet.set_extension_value("mmh3_media", "assembly", report)
-        return io.NodeOutput(out, video, result.audio, result.plan.summary(),
+        return io.NodeOutput(out, video, delivered_audio, result.plan.summary(),
                              json.dumps(report, ensure_ascii=False, indent=2))
 
 
