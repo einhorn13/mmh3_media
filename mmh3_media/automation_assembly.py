@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -8,6 +10,7 @@ from typing import Any, Mapping
 import torch
 
 from .archive import get_resource_payload, load_archive
+from .audio_finish import SEAM_CROSSFADE_MS, seam_samples, smooth_pcm_seam
 from .automation_adapters import trim_audio_samples
 from .constants import AUDIO_SAMPLE_RATE, FPS
 from .errors import MMH3ResourceError
@@ -83,6 +86,24 @@ def _normalize_audio_tensor(waveform: torch.Tensor, *, name: str) -> torch.Tenso
     if not finite_pcm(value):
         raise MMH3ResourceError(f"{name} waveform contains NaN or Inf")
     return value
+
+
+def _seam_crossfade_ms(delivery: Mapping[str, Any], assembly_map: Mapping[str, Any]) -> float:
+    """Seam crossfade length: delivery policy, then assembly map, then MMH3_SEAM_CROSSFADE_MS; 0 disables."""
+    raw = delivery.get("seam_crossfade_ms", assembly_map.get(
+        "seam_crossfade_ms", os.environ.get("MMH3_SEAM_CROSSFADE_MS", SEAM_CROSSFADE_MS)))
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = math.nan
+    if not 0.0 <= value <= 100.0:
+        raise MMH3ResourceError(f"seam_crossfade_ms must be between 0 and 100; got {raw!r}")
+    return value
+
+
+def _protected_audio(packet: Any, descriptor: Mapping[str, Any] | None) -> bool:
+    saved = packet.manifest.get("extensions", {}).get("minimax_h3", {}).get("audio_preservation") or {}
+    return bool(saved.get("enabled")) and descriptor is not None and descriptor.get("id") == saved.get("output_resource_id")
 
 
 def _match_audio_channels(waveform: torch.Tensor, target_channels: int) -> torch.Tensor:
@@ -183,6 +204,16 @@ def assemble_chunk_packets(assembly_map: Mapping[str, Any]) -> ChunkAssemblyResu
             for position, block in pcm_blocks(master_waveform):
                 waveform[..., position:position + block.shape[-1]].copy_(block if master_gain == 1.0 else block * master_gain)
     generated_padding_samples = 0
+    # Seams are crossfaded into the incoming chunk's own pre-roll (its context
+    # before audio_trim_start); 0 ms disables. Protected PCM (the immutable
+    # master, a chunk's protected soundtrack) is never rewritten: only generated
+    # audio receives the crossfade delta.
+    seam_ms = _seam_crossfade_ms(delivery, assembly_map)
+    seam_max = seam_samples(AUDIO_SAMPLE_RATE, seam_ms)
+    seams: list[dict[str, Any]] = []
+    segment_start = 0
+    previous_tail = None
+    previous_protected = False
     packets = []
     dimensions: tuple[int, int] | None = None
     report_segments = []
@@ -224,6 +255,19 @@ def assemble_chunk_packets(assembly_map: Mapping[str, Any]) -> ChunkAssemblyResu
             if waveform is None:
                 waveform = allocate_pcm(int(owned.shape[-2]), expected_samples, dtype=owned.dtype)
             copy_pcm(waveform, audio_cursor, owned)
+            protected = _protected_audio(packet, audio_desc)
+            if audio_cursor > 0 and seam_max and (protected or previous_protected):
+                seams.append({"boundary": audio_cursor, "mode": "skipped", "reason": "protected"})
+            elif audio_cursor > 0 and seam_max:
+                trim_start = int(raw["audio_trim_start"])
+                preroll = audio["waveform"][..., max(0, trim_start - seam_max):trim_start]
+                preroll = _normalize_audio_tensor(preroll, name="Chunk audio pre-roll")
+                if preroll.shape[-2] == waveform.shape[-2]:
+                    seams.append(smooth_pcm_seam(waveform, audio_cursor, preroll, max_samples=seam_max, floor=segment_start))
+                else:
+                    seams.append({"boundary": audio_cursor, "mode": "skipped", "reason": "channels"})
+            previous_protected = protected
+            segment_start = audio_cursor
             audio_cursor += owned.shape[-1]
             audio_chunks += 1
         elif lipsync_settings is None and waveform is not None:
@@ -245,6 +289,18 @@ def assemble_chunk_packets(assembly_map: Mapping[str, Any]) -> ChunkAssemblyResu
                 target = waveform[..., start:end]
                 target.copy_(block * generated_gain if audio_output_mode == "generated_only"
                              else target + block * generated_gain)
+            if audio_cursor > 0 and seam_max and previous_tail is not None and generated_gain:
+                trim_start = int(raw["audio_trim_start"])
+                preroll = _match_audio_channels(
+                    generated["waveform"][..., max(0, trim_start - seam_max):trim_start], target_channels
+                )
+                seams.append(smooth_pcm_seam(
+                    waveform, audio_cursor, preroll.to(device="cpu", dtype=waveform.dtype),
+                    max_samples=seam_max, floor=segment_start, outgoing_tail=previous_tail, gain=generated_gain,
+                ))
+            previous_tail = _match_audio_channels(owned_generated[..., -seam_max:] if seam_max else owned_generated[..., :0],
+                                                  target_channels).to(device="cpu", dtype=waveform.dtype)
+            segment_start = audio_cursor
             audio_cursor += owned_generated.shape[-1]
             audio_chunks += 1
 
@@ -292,6 +348,7 @@ def assemble_chunk_packets(assembly_map: Mapping[str, Any]) -> ChunkAssemblyResu
             "limiter_scale": limiter_scale,
             "generated_padding_samples": generated_padding_samples,
             "generated_audio_semantics": delivery.get("generated_audio_semantics") if lipsync_settings is not None else None,
+            "seam_smoothing": {"crossfade_ms": seam_ms, "max_samples": seam_max, "seams": seams},
         },
     })
     from .process_result import prepare_assembly_packet
