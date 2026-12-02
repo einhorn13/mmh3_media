@@ -543,7 +543,7 @@ class MMH3H3DecodeVideo(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id='MMH3H3DecodeVideo', display_name='H3 Decode to Video', category=CATEGORY + "/Generate",
-            description='Final H3 delivery. Auto streams supported TRT/TAEH3/stock H3 VAE videos longer than 72 frames; other decoders use ordinary decode. Audio and the joint AV latent remain unchanged.',
+            description='Final H3 delivery. Auto streams TRT/TAEH3 videos longer than 72 frames; the stock H3 VAE streams only when stream is selected. Audio and the joint AV latent remain unchanged.',
             inputs=[io.Latent.Input('samples'), io.Vae.Input('vae'),
                     io.Combo.Input('decode_mode', options=DECODE_MODES, default='vae'),
                     io.Combo.Input('trt_decoder', options=trt_decoder_options(), default='auto', advanced=True),
@@ -572,7 +572,7 @@ class MMH3H3DecodeVideo(io.ComfyNode):
         supported = kind is not None and z is not None
         if streaming == 'stream' and not supported:
             logging.getLogger(__name__).warning('This decoder does not support streaming; using ordinary decode')
-        active = select_stream(streaming if supported else 'off', frames or 0, supported)
+        active = select_stream(streaming if supported else 'off', frames or 0, supported, kind)
         report.update(frames=frames, streaming='stream' if active else 'off', streaming_requested=streaming)
         if active:
             report['temporal_method'] = {'draft': 'persistent_memblocks', 'native_sol': 'noncausal_blocks'}.get(kind, '7_token_overlap_blend')

@@ -162,7 +162,7 @@ def _decode_inputs():
             io.Combo.Input("trt_decoder", options=trt_decoder_options(), default="auto",
                            tooltip="Compiled TensorRT decoder for the trt decoder. auto needs exactly one installed decoder engine."),
             io.Combo.Input("streaming", options=["auto", "off", "stream"], default="auto",
-                           tooltip="stream decodes window by window to save memory; auto streams clips longer than 72 frames.")]
+                           tooltip="stream decodes window by window to save memory; auto streams draft and trt clips longer than 72 frames.")]
 
 
 def _decode_and_pack(graph, engine, *, packet, latent, audio, operation, mode="", status="", info="", settings=None,
@@ -537,7 +537,7 @@ class MMH3F01Save(io.ComfyNode):
                 if type(exc).__name__ == "InterruptProcessingException":
                     raise  # Comfy reports a cancel as a cancel.
                 raise MMH3ResourceError(f"Saving the video failed ({exc}). The latent is saved: {path}; open it in "
-                                        "H3 Re-decode with streaming stream or the draft decoder.") from exc
+                                        "H3 Re-decode with the draft decoder.") from exc
             preview.update(shown.as_dict())
         if save_archive:
             result, path, card = save_archive_result(result, filename_prefix)
@@ -1191,7 +1191,7 @@ class MMH3H3Redecode(io.ComfyNode):
                     io.Combo.Input("trt_decoder", options=trt_decoder_options(), default="auto", advanced=True,
                                    tooltip="Compiled TensorRT decoder for the trt decoder. auto needs exactly one installed decoder engine."),
                     io.Combo.Input("streaming", options=["auto", "off", "stream"], default="auto", advanced=True,
-                                   tooltip="stream decodes window by window to save memory; auto streams clips longer than 72 frames."),
+                                   tooltip="stream decodes window by window to save memory; auto streams draft and trt clips longer than 72 frames."),
                     io.Audio.Input("audio", optional=True, tooltip="Blank reuses the packet audio, or decodes the latent audio if there is none.")],
             outputs=[MMH3.Output("packet"), io.Video.Output("video")], enable_expand=True)
 

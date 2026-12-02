@@ -55,12 +55,14 @@ def backend_kind(model):
     return native_kind(model)
 
 
-def select_stream(mode, frames, supported):
+def select_stream(mode, frames, supported, kind=None):
+    """``auto`` streams long clips only through TAEH3/TRT: the stock VAE's stream saves RAM, not VRAM, and
+    has no out-of-memory fallback, so it runs only when asked for."""
     if mode not in STREAM_MODES:
         raise MMH3ResourceError(f'Unknown streaming mode {mode!r}')
     if mode == 'stream' and not supported:
         raise MMH3ResourceError('Streaming requires a supported TAEH3, H3VAE_TRT or stock H3 video VAE decoder; use off for ordinary decode')
-    return mode == 'stream' or (mode == 'auto' and supported and frames > AUTO_STREAM_FRAMES)
+    return mode == 'stream' or (mode == 'auto' and supported and kind not in NATIVE_KINDS and frames > AUTO_STREAM_FRAMES)
 
 
 def iter_taeh3(model, z, *, device, dtype):
