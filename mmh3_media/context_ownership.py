@@ -37,17 +37,19 @@ def _claims(packet, frames: int) -> tuple[str, int, int, Any, Any, str]:
         sources = bridge.get("provenance")
         if not (isinstance(keep, list) and len(keep) == 2 and isinstance(sources, list) and len(sources) == 2):
             return "bridge", 0, 0, None, None, "bridge report has no keep range or source provenance"
-        if bridge.get("mode", "bridge") != "bridge":
-            # A tail-only window needs StreamingSegment to trim a source that starts at frame 0.
-            return "bridge", 0, 0, None, None, f"bridge mode {bridge.get('mode')!r} keeps its full timeline"
-        if bridge.get("frames") != frames or not (_positive(keep[0]) and keep[0] < _positive(keep[1]) < frames):
-            return "bridge", 0, 0, None, None, "decoded video no longer matches the recorded bridge timeline"
+        # bridge: A tail + new + B head; loop: A tail + new + A head; prepend: new + B head.
+        mode = bridge.get("mode", "bridge")
+        if mode not in ("bridge", "loop", "prepend"):
+            return "bridge", 0, 0, None, None, f"unknown bridge mode {mode!r}"
+        if (bridge.get("frames") != frames or type(keep[0]) is not int or (keep[0] == 0) != (mode == "prepend")
+                or not 0 <= keep[0] < _positive(keep[1]) < frames):
+            return mode, 0, 0, None, None, "decoded video no longer matches the recorded bridge timeline"
 
         def source(record):
             record = _mapping(record)
             return lambda other: (other.manifest["id"] == record.get("packet_id")
                                   or _mapping(other.get_primary("video")).get("id") == record.get("video_resource_id"))
-        return "bridge", keep[0], frames - keep[1], source(sources[0]), source(sources[1]), ""
+        return mode, keep[0], frames - keep[1], source(sources[0]) if keep[0] else None, source(sources[1]), ""
     if process.get("operation") == "continuation":
         latent = (info.get("source_latent_resource_id"), info.get("source_latent_revision"))
         target = info.get("target_frames")
@@ -67,35 +69,51 @@ def _claims(packet, frames: int) -> tuple[str, int, int, Any, Any, str]:
     return "", 0, 0, None, None, ""
 
 
-def context_stitch_windows(packets: Sequence[Any], frame_counts: Sequence[int], overlap_frames: int = 0) -> list[dict[str, Any]]:
+def context_stitch_windows(packets: Sequence[Any], frame_counts: Sequence[int], overlap_frames: int = 0, *,
+                           tail_trim: bool = False) -> list[dict[str, Any]]:
     """Per-segment source windows that count frames copied from an adjacent source once.
 
     A context is removed only when the adjacent packet is provably the clip it was copied
     from; otherwise the segment keeps its full length and ``note`` says why. A crossfade
     keeps ``overlap_frames`` of each removed context so the transition runs between two
-    renderings of the same frames and the assembled timeline is not shortened.
+    renderings of the same frames and the assembled timeline is not shortened. A Loop as the
+    last segment wraps onto the first one: its copy of the clip head is dropped outright.
+
+    ``tail_trim`` declares that the consumer trims a window starting at frame 0 (a Prepend);
+    streaming_stitch still plays such a source from 0 to its end, so the default refuses it.
     """
     overlap = int(overlap_frames)
     windows = []
     for index, (packet, frames) in enumerate(zip(packets, frame_counts)):
         frames = int(frames)
         kind, left, right, left_source, right_source, note = _claims(packet, frames)
+        wraps = kind == "loop" and index + 1 == len(packets) and index > 0
+        following = 0 if wraps else index + 1
         proven_left = bool(left and index and left_source(packets[index - 1]))
-        proven_right = bool(right and index + 1 < len(packets) and right_source(packets[index + 1]))
-        if left and not note:
-            if left >= frames or not proven_left:
-                note = "context is longer than the clip" if left >= frames else "previous segment is not the recorded source"
-            elif left > int(frame_counts[index - 1]):
+        proven_right = bool(right and following < len(packets) and right_source(packets[following]))
+        if (left or right) and not note:
+            if left + right >= frames:
+                note = "context is longer than the clip"
+            elif left and not proven_left:
+                note = "previous segment is not the recorded source"
+            elif left and left > int(frame_counts[index - 1]):
                 note = "previous segment is shorter than the recorded context"
             elif right and not proven_right:
                 note = "next segment is not the recorded bridge target"
-        applied = bool(left and not note)
-        if applied and overlap >= min(left, right or left):
+            elif right and right > int(frame_counts[following]):
+                note = "next segment is shorter than the recorded context"
+        applied = bool((left or right) and not note)
+        shared = min(n for n in (left, right) if n) if applied else 0
+        if applied and overlap >= shared:
             raise MMH3ResourceError(
-                f"Segment {index} shares {min(left, right or left)} context frames with its source; "
+                f"Segment {index} shares {shared} context frames with its source; "
                 f"the transition ({overlap} frames) must be shorter")
-        start = left - overlap if applied else 0
-        end = frames - right + overlap if applied and right else frames
+        start = left - overlap if applied and left else 0
+        end = frames - right + (0 if wraps else overlap) if applied and right else frames
+        if start == 0 and end < frames and not tail_trim:
+            raise MMH3ResourceError(
+                f"Segment {index} is a Prepend result, and Video Stitch cannot yet drop its copy of the next clip's "
+                "head. Use the H3 Edit video output, which already joins the new frames and the clip.")
         windows.append({"index": index, "kind": kind or None, "applied": applied, "note": note or None,
                         "context_frames": [left, right], "start_frame": start, "end_frame": end})
     # PCM follows the absolute output clock: each slice has exactly the length its output span needs.

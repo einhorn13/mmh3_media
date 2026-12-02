@@ -257,11 +257,6 @@
           "link": 2
         },
         {
-          "name": "engine",
-          "type": "STRING",
-          "link": 3
-        },
-        {
           "name": "width",
           "type": "INT",
           "link": null,
@@ -300,6 +295,11 @@
           "widget": {
             "name": "seed"
           }
+        },
+        {
+          "name": "engine",
+          "type": "STRING",
+          "link": 3
         }
       ],
       "outputs": [
@@ -405,7 +405,7 @@
       3,
       0,
       4,
-      2,
+      7,
       "STRING"
     ],
     [

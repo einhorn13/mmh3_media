@@ -514,11 +514,6 @@
           "link": 4
         },
         {
-          "name": "engine",
-          "type": "STRING",
-          "link": 5
-        },
-        {
           "name": "action",
           "type": "COMBO",
           "link": null,
@@ -607,6 +602,14 @@
           }
         },
         {
+          "name": "options.prompt_timing",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "options.prompt_timing"
+          }
+        },
+        {
           "name": "options.decode_mode",
           "type": "COMBO",
           "link": null,
@@ -629,6 +632,11 @@
           "widget": {
             "name": "options.streaming"
           }
+        },
+        {
+          "name": "engine",
+          "type": "STRING",
+          "link": 5
         },
         {
           "name": "chain_packet",
@@ -680,6 +688,7 @@
         "keep",
         -1.0,
         "error",
+        "auto",
         "vae",
         "auto",
         "auto"
@@ -873,7 +882,7 @@
       5,
       0,
       6,
-      1,
+      16,
       "STRING"
     ],
     [

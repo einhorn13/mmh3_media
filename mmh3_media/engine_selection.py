@@ -63,7 +63,8 @@ def select_checkpoint(requested: str, family: str, files: Iterable[str], *, omni
     candidates = [n for n in files if supported(n) and family in PurePosixPath(n.replace("\\", "/")).name.lower()
                   and not is_fasth3_v2_checkpoint(n)]
     if not candidates:
-        raise MMH3ResourceError(f"No compatible {family} checkpoint found; select a supported H3 safetensors explicitly")
+        raise MMH3ResourceError(f"No MiniMax H3 {family} checkpoint in models/diffusion_models. Install the {family} "
+                                "safetensors listed in the README, or select a checkpoint in H3 Engine.")
     return min(candidates, key=lambda n: ('pruned_int8_convrot' not in n.lower(), n.lower()))
 
 
@@ -74,7 +75,8 @@ def select_asset(folder: str, requested: str, tokens: Iterable[str], exclude: It
     tokens, exclude = tuple(tokens), tuple(exclude)
     choices = catalog(folder, tokens, exclude, list_files=list_files)
     if choices == [NO_MODEL_PLACEHOLDER]:
-        raise MMH3ResourceError(f"No {folder} files found. Install or select a model in H3 Engine.")
+        raise MMH3ResourceError(f"models/{folder} is empty. Install the MiniMax H3 files listed in the README, "
+                                "or select a file in H3 Engine.")
     matches = [n for n in choices if all(t in n.lower() for t in tokens)
                and not any(t in n.lower() for t in exclude)]
     if folder == 'text_encoders':
@@ -84,7 +86,8 @@ def select_asset(folder: str, requested: str, tokens: Iterable[str], exclude: It
             matches = [n for n in choices if all(t in n.lower() for t in tokens if t != 'video') and 'vae' in n.lower() and 'audio' not in n.lower()]
         matches = [n for n in matches if not any(t in n.lower() for t in ('sol', 'taeh', 'lightvae', 'decoder'))]
     if not matches:
-        raise MMH3ResourceError(f"No compatible {folder} asset matches {tokens}; install or select one explicitly")
+        raise MMH3ResourceError(f"No MiniMax H3 file in models/{folder} matches {'/'.join(tokens)}. Install it (see the "
+                                "README) or select one in H3 Engine.")
     result = min(matches, key=lambda n: ('int8_convrot' not in n.lower(), n.lower()))
     LOGGER.info("H3 Engine: Auto selected %s", result)
     return result
@@ -98,18 +101,35 @@ def select_control_checkpoint(requested: str, algorithm: str = "", *, folder_pat
     files = [n for n in available_h3_fun_checkpoints(folder_paths_module or _folder_paths())
              if "fun" in n.lower() or "control" in n.lower()]
     if not files:
-        raise MMH3ResourceError("No H3 Fun Control checkpoint found in models/model_patches or models/controlnet")
+        raise MMH3ResourceError("No H3 Fun Control checkpoint in models/model_patches or models/controlnet. Install one "
+                                "(see the README) or set H3 Control to Off.")
     wanted = "bf16" if algorithm.endswith("_bf16") else "int8"
     return sorted(files, key=lambda n: (wanted not in n.lower(), "h3" not in n.lower(), n.lower()))[0]
 
 
+def engine_config(checkpoint="Auto", clip_name="Auto", video_vae_name="Auto", audio_vae_name="Auto", profile="Auto",
+                  mode="auto", lora_entries_json="[]", speed="Off", decoder_vae_name="Same as encoder",
+                  vae_compute_dtype="default", context_windows="Off") -> dict:
+    """The H3 Engine wire configuration; the defaults are what an unconnected engine input means."""
+    from .turbo_loras import build_lora_selection
+    return {"checkpoint": checkpoint, "clip_name": clip_name, "video_vae_name": video_vae_name,
+            "audio_vae_name": audio_vae_name, "profile": profile, "loras": build_lora_selection(mode, lora_entries_json),
+            "speed": speed, "decoder_vae_name": decoder_vae_name, "vae_compute_dtype": vae_compute_dtype,
+            "context_windows": context_windows}
+
+
 def parse_engine_config(engine: Any) -> dict:
+    """An empty engine input selects Auto, exactly as an H3 Engine node left at its defaults."""
+    if engine is None or (isinstance(engine, str) and not engine.strip()):
+        return engine_config()
     try:
         config = json.loads(engine)
     except (TypeError, ValueError) as exc:
-        raise MMH3ResourceError("Connect an H3 Engine configuration") from exc
+        raise MMH3ResourceError("The engine input is not an H3 Engine configuration. Connect the H3 Engine output, "
+                                "or leave the input empty for Auto.") from exc
     if not isinstance(config, dict):
-        raise MMH3ResourceError("Invalid H3 Engine configuration")
+        raise MMH3ResourceError("The engine input is not an H3 Engine configuration. Connect the H3 Engine output, "
+                                "or leave the input empty for Auto.")
     return config
 
 

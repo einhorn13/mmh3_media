@@ -63,15 +63,17 @@ class MMH3TwoClipAVBridge(io.ComfyNode):
             category=CATEGORY + "/Advanced", is_dev_only=True,
             inputs=[MMH3.Input("packet_a"), MMH3.Input("packet_b"),
                     io.Vae.Input("video_vae"), io.Vae.Input("audio_vae"),
-                    io.Int.Input("context_a", default=39, min=1, max=1000),
+                    io.Int.Input("context_a", default=39, min=0, max=1000, tooltip="0 prepends new frames before clip B."),
                     io.Int.Input("context_b", default=39, min=1, max=1000),
                     io.Int.Input("gap_frames", default=46, min=1, max=3600),
-                    io.Combo.Input("missing_audio", options=["error", "silence", "generate"], default="error")],
+                    io.Combo.Input("missing_audio", options=["error", "silence", "generate"], default="error"),
+                    io.Boolean.Input("loop", default=False, optional=True,
+                                     tooltip="Bridge the end of clip A back to its own start; clip B is ignored.")],
             outputs=[MMH3.Output("packet"), io.Latent.Output("latent"), io.String.Output("info_json"),
                      io.Int.Output("frames"), io.Int.Output("width"), io.Int.Output("height")])
 
     @classmethod
-    def execute(cls, packet_a, packet_b, video_vae, audio_vae, context_a, context_b, gap_frames, missing_audio):
+    def execute(cls, packet_a, packet_b, video_vae, audio_vae, context_a, context_b, gap_frames, missing_audio, loop=False):
         require_joint_masks()
         packets = [_packet(packet_a), _packet(packet_b)]
         videos, provenance = [], []
@@ -92,8 +94,11 @@ class MMH3TwoClipAVBridge(io.ComfyNode):
                                "video_content": packet.ref(descriptor["id"]).descriptor.get("content"),
                                "audio_resource_id": audio["id"] if audio else None,
                                "audio_content": packet.ref(audio["id"]).descriptor.get("content") if audio else None})
+        if loop:
+            # Both contexts come from clip A; the provenance names it for both sides.
+            videos, provenance = [videos[0], None], [provenance[0], provenance[0]]
         prepared = prepare_av_bridge(*videos, context_a=context_a, context_b=context_b,
-                                     gap_frames=gap_frames, missing_audio=missing_audio)
+                                     gap_frames=gap_frames, missing_audio=missing_audio, loop=bool(loop))
         latent, report = encode_av_bridge(prepared, video_vae=video_vae, audio_vae=audio_vae)
         report["provenance"] = provenance
         from .core import MMH3Media
@@ -101,7 +106,8 @@ class MMH3TwoClipAVBridge(io.ComfyNode):
         generation = {"prompt": packets[0].manifest.get("generation", {}).get("prompt", ""),
                       "seed": packets[0].manifest.get("generation", {}).get("seed", 0),
                       "width": width, "height": height, "frames": report["frames"], "fps": 24}
-        packet = MMH3Media.create(name="Two-Clip AV Bridge", generation=generation)
+        name = {"loop": "AV Loop", "prepend": "AV Prepend"}.get(report["mode"], "Two-Clip AV Bridge")
+        packet = MMH3Media.create(name=name, generation=generation)
         packet = packet.set_extension_value("minimax_h3", "av_bridge", report)
         return io.NodeOutput(packet, latent, json.dumps(report, ensure_ascii=False, indent=2), report["frames"], width, height)
 
@@ -172,18 +178,40 @@ class MMH3AVEditAudio(io.ComfyNode):
 class MMH3BridgeMiddle(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return io.Schema(node_id="MMH3BridgeMiddle", display_name="MMH3 Bridge Middle for Assembly",
+        return io.Schema(node_id="MMH3BridgeMiddle", display_name="MMH3 Bridge Delivery",
             category=CATEGORY + "/Advanced", is_dev_only=True,
-            inputs=[io.Video.Input("video"), io.String.Input("bridge_info_json", default="{}", force_input=True)],
-            outputs=[io.Video.Output("video")])
+            description="Deliver a decoded bridge: the middle for Bridge two clips, source + middle for Loop, "
+                        "middle + source for Prepend. Source PCM is kept exactly.",
+            inputs=[io.Video.Input("video"), io.String.Input("bridge_info_json", default="{}", force_input=True),
+                    MMH3.Input("packet", optional=True, tooltip="Result packet; it also stores the delivered video for Save."),
+                    MMH3.Input("source", optional=True, tooltip="Loop and Prepend: the source clip (primary video and audio).")],
+            outputs=[io.Video.Output("video"), MMH3.Output("packet")])
 
     @classmethod
-    def execute(cls, video, bridge_info_json):
-        from comfy_api.latest import InputImpl, Types
-        from .av_bridge import trim_bridge_components
-        images, audio, frame_rate = trim_bridge_components(video.get_components(), json.loads(bridge_info_json))
+    def execute(cls, video, bridge_info_json, packet=None, source=None):
+        from types import SimpleNamespace
+        from .av_bridge import deliver_bridge
+        from .node_support import InputImpl, Types
+        report = json.loads(bridge_info_json)
+        clip = None
+        if source is not None:
+            value = _packet(source)
+            descriptor = value.get_primary("video")
+            if descriptor is None:
+                raise MMH3ResourceError("Loop and Prepend need a source packet with decoded video")
+            clip = value.ref(descriptor["id"]).materialize().get_components()
+            audio = value.get_primary("audio")
+            if audio is not None:
+                # The bridge context used the packet's primary audio too.
+                clip = SimpleNamespace(images=clip.images, frame_rate=clip.frame_rate, audio=value.ref(audio["id"]).materialize())
+        images, audio, frame_rate = deliver_bridge(video.get_components(), report, clip)
         out = InputImpl.VideoFromComponents(Types.VideoComponents(images=images, audio=audio, frame_rate=frame_rate))
-        return io.NodeOutput(out)
+        result = None
+        if packet is not None:
+            # The packet keeps the bridge timeline as primary; the delivery is an extra video Save can bind.
+            result = _packet(packet).put(out, kind="video", role="auxiliary", name=f"{report.get('mode', 'bridge')} delivery",
+                                         tags=["bridge-delivery"])
+        return io.NodeOutput(out, result)
 
 
 class MMH3MaskTimeline(io.ComfyNode):

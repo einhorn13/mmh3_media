@@ -265,11 +265,6 @@
           "link": 1
         },
         {
-          "name": "engine",
-          "type": "STRING",
-          "link": 2
-        },
-        {
           "name": "mode",
           "type": "COMFY_DYNAMICCOMBO_V3",
           "link": null,
@@ -356,6 +351,11 @@
           "widget": {
             "name": "options"
           }
+        },
+        {
+          "name": "engine",
+          "type": "STRING",
+          "link": 2
         },
         {
           "name": "video_mask",
@@ -533,7 +533,7 @@
       2,
       0,
       3,
-      1,
+      12,
       "STRING"
     ],
     [

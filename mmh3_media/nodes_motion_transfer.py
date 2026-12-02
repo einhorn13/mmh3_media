@@ -9,24 +9,25 @@ from .errors import MMH3ResourceError
 from .node_support import CATEGORY, io
 from .h3 import make_nested_tensor, nested_parts
 from .nodes_editing import require_joint_masks
-from .nodes_f01 import _build_engine, _sample
+from .nodes_f01 import _ENGINE_TOOLTIP, _EngineInput, _build_engine, _sample
 from .engine_selection import parse_engine_config
 
 
-class MMH3MotionTransfer(io.ComfyNode):
+class MMH3MotionTransfer(_EngineInput, io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="MMH3MotionTransfer", display_name="H3 Motion Transfer", category=CATEGORY + "/Generate",
-            inputs=[io.Video.Input("source"), io.Image.Input("character"), io.String.Input("engine", force_input=True),
+            inputs=[io.Video.Input("source"), io.Image.Input("character"),
                     io.Int.Input("width", default=512, min=128, max=2048, step=32),
                     io.Int.Input("height", default=512, min=128, max=2048, step=32),
                     io.Int.Input("guide_width", default=512, min=32, max=2048, step=32),
                     io.String.Input("prompt", multiline=True, default="The character in <Picture 1> appears in the right panel and repeats the left actor's movements with the same timing, framing and camera motion."),
-                    io.Int.Input("seed", default=42, min=0, max=0xffffffffffffffff)],
+                    io.Int.Input("seed", default=42, min=0, max=0xffffffffffffffff),
+                    io.String.Input("engine", force_input=True, optional=True, tooltip=_ENGINE_TOOLTIP)],
             outputs=[io.Video.Output("video")], enable_expand=True)
 
     @classmethod
-    def execute(cls, source, character, engine, width, height, guide_width, prompt, seed):
+    def execute(cls, source, character, width, height, guide_width, prompt, seed, engine=None):
         from comfy_execution.graph_utils import GraphBuilder
         from .core import MMH3Media
         from .inpaint_prepare import _temporal_resample_indexes

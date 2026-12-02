@@ -764,11 +764,6 @@
           "link": 12
         },
         {
-          "name": "engine",
-          "type": "STRING",
-          "link": 13
-        },
-        {
           "name": "sound",
           "type": "COMFY_DYNAMICCOMBO_V3",
           "link": null,
@@ -783,6 +778,11 @@
           "widget": {
             "name": "options"
           }
+        },
+        {
+          "name": "engine",
+          "type": "STRING",
+          "link": 13
         },
         {
           "name": "source_audio",
@@ -1000,7 +1000,7 @@
       10,
       0,
       11,
-      1,
+      3,
       "STRING"
     ],
     [
