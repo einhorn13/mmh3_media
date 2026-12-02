@@ -38,18 +38,18 @@ Use this for a full song or voice track. It needs the **H3 Ref2VA** model.
 3. Run with `action` on `generate_next`. Set `action` to `accept` and run to keep the take, or to `reroll` and then `generate_next` for another one. Repeat for each scene.
 4. Set `action` to `assemble` and run. The video and the `.mmh3` file appear in `output/<project>`.
 
-Run again with the same project name to resume after a restart. To render every scene without stopping, turn `review_takes` off and `auto_continue` on before the first run. To extend one shot without a prepared track, use [Continue with references](example_workflows/mmh3_continue_references.json) instead.
+Run again with the same project name to resume after a restart. To render every scene without stopping, turn `review_takes` off and `auto_continue` on before the first run. To extend one shot without a prepared track, use [Continue with references](example_workflows/mmh3_continue.json) instead.
 
 ## Work with a saved clip
 
 | To do this | Start here |
 | --- | --- |
 | Transfer a performance to another character | Open [Single-shot motion transfer](example_workflows/mmh3_motion_transfer.json). Load a source video and a character image. Describe both panels and the movement in **H3 Motion Transfer**. Set **width** and **height** for the output and **guide_width** for the source panel. A narrower guide uses less canvas space and retains the source proportions. The workflow saves only the generated right panel with the source soundtrack and frame rate. |
-| Continue a shot with the same subject | Open [Continue with references](example_workflows/mmh3_continue_references.json). Select the saved `.mmh3` in **Source**, choose an identity image and describe the next shot. Set **Review** to **Accept** when you want to continue from that take. To hold the face and color to the first frame of the scene in static or medium shots, set **Keystone** to **Chain root** in **Advanced**. |
+| Continue a shot with the same subject | Open [Continue with references](example_workflows/mmh3_continue.json). Select the saved `.mmh3` in **Source**, choose an identity image and describe the next shot. Set **Review** to **Accept** when you want to continue from that take. To hold the face and color to the first frame of the scene in static or medium shots, set **Keystone** to **Chain root** in **Advanced**. |
 | Change the picture or sound | Open [Edit](example_workflows/mmh3_edit.json) and select a saved clip. The default regenerates the picture and keeps the sound. |
 | Loop a clip or add frames before it | In [Edit](example_workflows/mmh3_edit.json), set **Edit** to **Loop** or **Prepend**. **Loop** generates **gap_frames** that lead from the last frame back to the first; **Prepend** generates **New frames** that lead into the first frame. The video contains the whole clip and the new frames, with the source sound unchanged. |
 | Repair a few frames | In **Project Manager**, pin two takes and open the frame comparison. Choose **Repair this interval**, select the take and mark the first and last frames. Generate the repair, then review the new draft. |
 | Upscale a clip | Open [Upscale](example_workflows/mmh3_upscale.json) and select a saved clip. It needs H3 latent upscale weights in `models/latent_upscale_models/`. |
-| Join clips | Open [Stitch](example_workflows/mmh3_f05_stitch.json) to join clips with a cut or crossfade. |
+| Join clips | Open [Stitch](example_workflows/mmh3_stitch.json) to join clips with a cut or crossfade. |
 
-The [example workflows](example_workflows) also include pose guidance and inpainting. For batch jobs, use the [API templates](example_workflows/automation) with `python automation_runner.py --help`.
+The [example workflows](example_workflows) also include [pose guidance](example_workflows/mmh3_control.json) and [inpainting](example_workflows/mmh3_inpaint.json). For batch jobs, use the [API templates](example_workflows/automation) with `python automation_runner.py --help`.
