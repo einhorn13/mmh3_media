@@ -15,6 +15,105 @@ export function frameAt(frames, time) {
     return Math.max(0, low - 1);
 }
 
+// Review scores: one request per opened comparison, computed by the server on demand.
+export function compareScoresUrl(panes) {
+    // Same base as the panes' media URL, so ComfyUI's API prefix (if any) is kept.
+    const [base, search = ""] = panes[0].mediaUrl.split("?");
+    const query = new URLSearchParams(search);
+    const params = new URLSearchParams({project_id:query.get("project_id") || "", v:query.get("v") || ""});
+    panes.forEach((pane, i) => {
+        const side = i ? "b" : "a", source = pane.repairSource || {};
+        if (source.candidate_id) params.set(side + "_candidate_id", source.candidate_id);
+        else if (source.segment_id) params.set(side + "_segment_id", source.segment_id);
+    });
+    return base.replace(/project_media$/, "project_compare") + "?" + params;
+}
+
+const fixed = (value, digits = 1) => value == null ? "–" : Number(value).toFixed(digits);
+
+export function scoreLines(take) {
+    const lines = [];
+    const sync = take?.av_sync;
+    if (sync) {
+        lines.push(sync.status === "ok"
+            ? `Sync ${fixed(sync.score, 2)} · offset ${sync.offset_frames > 0 ? "+" : ""}${sync.offset_frames} fr`
+            : `Sync: no data (${String(sync.status).replaceAll("_", " ")})`);
+        if (sync.status === "ok" && sync.review_reasons?.length) lines.push("Check: " + sync.review_reasons.join(", "));
+    }
+    const qc = take?.audio_qc;
+    if (qc) {
+        lines.push(`${fixed(qc.integrated_lufs)} LUFS · peak ${fixed(qc.true_peak_db)} dBTP · DC ${fixed(qc.dc_offset, 3)}`
+            + ` · clip ${fixed(100 * qc.clipping_ratio, 2)}%`);
+        for (const warning of qc.warnings || []) lines.push("⚠ " + warning.message);
+    }
+    for (const [name, reason] of Object.entries(take?.unavailable || {}))
+        lines.push(`Not scored (${name.replaceAll("_", " ")}): ${reason}`);
+    if (!lines.length) lines.push("No sound or saved video to score.");
+    return lines;
+}
+
+// Per canvas column: the largest divergence of each stream in that time slice, 0..1 of the take's peak.
+export function divergenceColumns(divergence, width) {
+    const peak = Math.max(divergence.tolerance || 0, ...divergence.video_curve, ...divergence.audio_curve);
+    const slice = (curve, x) => {
+        const from = Math.floor(x * curve.length / width), to = Math.max(from + 1, Math.floor((x + 1) * curve.length / width));
+        return Math.max(0, ...curve.slice(from, to)) / (peak || 1);
+    };
+    return Array.from({length:width}, (_, x) => ({video:slice(divergence.video_curve, x), audio:slice(divergence.audio_curve, x)}));
+}
+
+// Click position as 0..1 of the strip; just inside the end so the last frame stays reachable.
+export function seekFraction(x, width) {
+    if (!(width > 0) || !Number.isFinite(x)) return 0;
+    return Math.min(1 - 1e-6, Math.max(0, x / width));
+}
+
+function scoreBlock(lines) {
+    const block = el("div", null, "mmh3-project-note");
+    for (const line of lines) block.append(el("div", line));
+    return block;
+}
+
+function divergenceStrip(divergence, seekTime) {
+    const wrap = el("div", null, "mmh3-project-toolbar");
+    wrap.style.flexBasis = "100%";
+    if (!divergence.ready) { wrap.append(el("span", "Divergence: " + divergence.reason)); return wrap; }
+    const canvas = el("canvas");
+    // Backing store in device pixels so the strip stays sharp on high-DPI screens.
+    const ratio = Math.min(4, Math.max(1, globalThis.devicePixelRatio || 1));
+    canvas.width = Math.round(480 * ratio); canvas.height = Math.round(24 * ratio);
+    canvas.style.cssText = "flex:1 1 240px;min-width:0;height:24px;cursor:pointer;background:#222";
+    canvas.setAttribute("aria-label", "Where takes differ: picture top, sound bottom. Click to seek.");
+    const g = canvas.getContext?.("2d");
+    if (g) divergenceColumns(divergence, canvas.width).forEach((column, x) => {
+        g.fillStyle = `rgba(255,170,60,${column.video})`; g.fillRect(x, 0, 1, 11 * ratio);
+        g.fillStyle = `rgba(80,170,255,${column.audio})`; g.fillRect(x, 13 * ratio, 1, 11 * ratio);
+    });
+    const duration = divergence.frames / divergence.fps;
+    canvas.onclick = event => seekTime(seekFraction(event.offsetX, canvas.clientWidth) * duration);
+    const first = divergence.first_divergent_frame;
+    const label = divergence.video_identical && divergence.audio_identical ? "Latents identical"
+        : `First difference: picture ${first.video ?? "none"} · sound ${first.audio ?? "none"} (frame)`;
+    wrap.append(el("span", "Differs"), canvas, el("span", label));
+    return wrap;
+}
+
+function addScores(panes, toolbar, seekTime, signal) {
+    const status = el("span", "Scoring takes…");
+    toolbar.append(status);
+    fetch(compareScoresUrl(panes), {signal}).catch(() => {
+        throw new Error("Take scores unavailable: network error");
+    }).then(async response => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !Array.isArray(data.takes)) throw new Error(data.error || "Take scores unavailable");
+        if (signal.aborted) return;
+        panes.forEach((pane, i) => pane.append(scoreBlock(scoreLines(data.takes[i]))));
+        status.replaceWith(data.divergence ? divergenceStrip(data.divergence, seekTime) : el("span"));
+    }).catch(error => {
+        if (!signal.aborted) status.textContent = error.message;
+    });
+}
+
 function addRepairControls(toolbar, repair, panes, takes, playhead, stop, status, signal) {
     const openRepair = button("Repair this interval…", () => {
         stop();
@@ -229,7 +328,11 @@ export function mountComparison(panes, toolbar, repair) {
         if (repair) addRepairControls(toolbar, repair, panes, takes, () => ticks[index], stop, status, abort.signal);
     }
     void load().catch(error => fail(error.message));
+    // Own controller: a take without playable video still gets its sound scores.
+    const scoring = new AbortController();
+    addScores(panes, toolbar, time => { if (ticks && !abort.signal.aborted) seek(frameAt(ticks, time)); }, scoring.signal);
     return () => {
+        scoring.abort();
         abort.abort();
         stop();
         for (const video of [...videos, ...tracks.filter(Boolean)]) {

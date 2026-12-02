@@ -1,5 +1,6 @@
 """Thin ComfyUI HTTP adapter; blocking archive work stays off the event loop."""
 import asyncio
+import os
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -8,6 +9,7 @@ from .errors import DATA_ERRORS, MMH3Error
 from .project_actions import ProjectPublicationBusy, ProjectStateConflict
 from .project_manager import ProjectManager
 from .archive import load_archive, materialize_resource_file
+from .compare import compare_takes
 from .project_frame_timing import video_frame_timing
 from .archive_preview import read_archive_preview
 from .project_storage import storage_report, move_candidate
@@ -37,6 +39,7 @@ def is_cross_origin_mutation(request) -> bool:
 def register_project_routes(routes, input_root, output_root):
     manager = ProjectManager(input_root, output_root)
     slots = asyncio.Semaphore(2)
+    scoring, scores = asyncio.Semaphore(1), {}
 
     async def call(fn, *args, **kwargs):
         async with slots:
@@ -150,6 +153,38 @@ def register_project_routes(routes, input_root, output_root):
                                 headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
         except (*DATA_ERRORS, OSError):
             return web.json_response({"error": "Preview unavailable; no generation or decoding was performed"}, status=404)
+
+    @routes.get("/mmh3_media/project_compare")
+    async def compare(request):
+        """Review scores of two takes; computed only when a comparison is opened."""
+        try:
+            query, project_id = request.query, request.query.get("project_id")
+
+            async def take_path(side):
+                candidate_id, segment_id = query.get(side + "_candidate_id"), query.get(side + "_segment_id")
+                return (await call(manager.candidate, project_id, candidate_id) if candidate_id else
+                        await call(segment_media_path, manager, project_id, segment_id) if segment_id else
+                        await call(manager.current, project_id))
+
+            paths = [await take_path("a"), await take_path("b")]
+            # A take archive changes only by replacement, so path+mtime+size names its scores.
+            stats = [await call(os.stat, p) for p in paths]
+            key = tuple((str(p), s.st_mtime_ns, s.st_size) for p, s in zip(paths, stats))
+            result = scores.get(key)
+            if result is None:
+                # One scoring at a time and outside the I/O slots: decoding two takes takes
+                # seconds and must not queue the comparison's own media requests behind it.
+                async with scoring:
+                    result = scores.get(key)  # an identical request may have finished meanwhile
+                    if result is None:
+                        result = await asyncio.to_thread(
+                            lambda: compare_takes(*(load_archive(p, verify="on_access") for p in paths)))
+                        scores[key] = result
+                        while len(scores) > 16:
+                            scores.pop(next(iter(scores)))
+            return web.json_response(result, headers={"Cache-Control": "no-store"})
+        except (*DATA_ERRORS, OSError):
+            return web.json_response({"error": "Take scores unavailable"}, status=404)
 
     @routes.get("/mmh3_media/studio_reference")
     async def studio_reference(request):
