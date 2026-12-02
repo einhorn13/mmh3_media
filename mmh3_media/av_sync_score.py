@@ -6,10 +6,8 @@ Pure CPU functions over tensors and PCM; no ComfyUI server, models or GPU.
   envelope plus the best audio/video offset in frames, with review reasons.
 * ``latent_divergence`` - where two takes of one segment differ, per stream,
   along the shared 24 FPS / 40 Hz grid.
-* ``latent_activity_profile`` - per 17-frame block motion in the video latent and
-  RMS of the PCM, flags "dead" chunks (frozen picture, unexpected silence).
 
-Limits (all three are review hints, never automatic rejections):
+Limits (both are review hints, never automatic rejections):
 
 * Sync score measures *co-occurrence of motion and loudness*, not lip shape.
   It cannot tell lips from gestures, head nods or a cut that happens to land on a
@@ -37,7 +35,6 @@ from .h3 import h3_expected_audio_t, nested_parts, validate_h3_av_latent
 
 SYNC_CONTRACT = "mmh3_av_sync_score_v1"
 DIVERGENCE_CONTRACT = "mmh3_latent_divergence_v1"
-ACTIVITY_CONTRACT = "mmh3_activity_profile_v1"
 
 _EPS = 1e-8
 
@@ -114,10 +111,6 @@ def _rms_between(wave: torch.Tensor, start: int, end: int) -> float:
 def _frame_rms(wave: torch.Tensor, sample_rate: int, frames: int, fps: float) -> torch.Tensor:
     edges = [round(i * sample_rate / fps) for i in range(frames + 1)]
     return torch.tensor([_rms_between(wave, edges[i], edges[i + 1]) for i in range(frames)], dtype=torch.float64)
-
-
-def _db(rms: float) -> float:
-    return 20.0 * math.log10(max(rms, 1e-10))
 
 
 # ---------------------------------------------------------------- AV sync
@@ -328,72 +321,4 @@ def latent_divergence(a: Any, b: Any, *, batch_index: int = 0, tolerance: float 
     }
 
 
-# ---------------------------------------------------------------- activity
-
-def latent_activity_profile(
-    latent: Any, pcm: Any = None, *, sample_rate: int | None = None, batch_index: int = 0,
-    expect_audio: bool = False, static_threshold: float = 0.02, silence_db: float = -50.0,
-    suspect_fraction: float = 0.8,
-) -> dict[str, Any]:
-    """Per-block video-latent motion and PCM loudness with a ``suspect`` verdict.
-
-    Video motion of latent position t is mean|v[t]-v[t-1]| / mean|v[t]|. The
-    0->1 transition is skipped (position 0 is a single independently coded
-    frame), so the first 5-frame block has no video value. ``suspect`` is set when
-    at least ``suspect_fraction`` of measured blocks are static, or (with
-    ``expect_audio``) silent. Thresholds are uncalibrated defaults.
-    """
-    video, _audio_latent, frames = _av_streams(latent, batch_index)
-    count = int(video.shape[1])
-    motion = torch.full((count,), float("nan"), dtype=torch.float64)
-    for t in range(2, count):
-        delta = float((video[:, t] - video[:, t - 1]).abs().mean())
-        motion[t] = delta / (float(video[:, t].abs().mean()) + _EPS)
-
-    wave = rate = None
-    if pcm is not None:
-        wave, rate = _pcm_mono(pcm, sample_rate)
-
-    blocks = []
-    for span in _block_spans(frames):
-        values = motion[span["video_t_start"]:span["video_t_end"]]
-        values = values[~torch.isnan(values)]
-        block: dict[str, Any] = {"frames": [span["frame_start"], span["frame_end"]],
-                                 "video_motion": None, "video_static": None,
-                                 "audio_rms_db": None, "silent": None}
-        if values.numel():
-            block["video_motion"] = round(float(values.mean()), 6)
-            block["video_static"] = block["video_motion"] < static_threshold
-        if wave is not None:
-            start = round(span["frame_start"] * rate / FPS)
-            end = round(span["frame_end"] * rate / FPS)
-            level = _db(_rms_between(wave, start, end))
-            block["audio_rms_db"] = round(level, 2)
-            block["silent"] = level < silence_db
-        blocks.append(block)
-
-    def fraction(key):
-        flags = [blk[key] for blk in blocks if blk[key] is not None]
-        return None if not flags else sum(flags) / len(flags)
-
-    static_fraction = fraction("video_static")
-    silent_fraction = fraction("silent")
-    reasons = []
-    if static_fraction is not None and static_fraction >= suspect_fraction:
-        reasons.append("static_video")
-    if expect_audio and silent_fraction is not None and silent_fraction >= suspect_fraction:
-        reasons.append("silence")
-    return {
-        "contract": ACTIVITY_CONTRACT,
-        "frames": frames,
-        "blocks": blocks,
-        "static_fraction": static_fraction,
-        "silent_fraction": silent_fraction,
-        "suspect": bool(reasons),
-        "reasons": reasons,
-        "thresholds": {"static_motion": static_threshold, "silence_db": silence_db,
-                       "suspect_fraction": suspect_fraction, "expect_audio": bool(expect_audio)},
-    }
-
-
-__all__ = ["av_sync_score", "latent_activity_profile", "latent_divergence"]
+__all__ = ["av_sync_score", "latent_divergence"]

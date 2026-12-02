@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 from .archive import get_resource_payload
-from .audio_finish import SEAM_CROSSFADE_MS, seam_samples, smooth_pcm_seam
+from .audio_finish import protected_audio, seam_crossfade_ms as resolve_seam_crossfade_ms, seam_samples, smooth_pcm_seam
 from .constants import AUDIO_SAMPLE_RATE, FPS
 from .core import MMH3Media
 from .errors import MMH3ResourceError
@@ -44,23 +44,6 @@ class StreamingStitchResult:
     audio: dict[str, Any]
     plan: StitchPlan
     seam_smoothing: dict[str, Any] = field(default_factory=dict)
-
-
-def resolve_seam_crossfade_ms(value: Any = None) -> float:
-    """Cut-seam audio crossfade: explicit value, then MMH3_SEAM_CROSSFADE_MS (as in F18 assembly); 0 disables."""
-    raw = os.environ.get("MMH3_SEAM_CROSSFADE_MS", SEAM_CROSSFADE_MS) if value is None else value
-    try:
-        ms = float(raw)
-    except (TypeError, ValueError):
-        ms = math.nan
-    if not 0.0 <= ms <= 100.0:
-        raise MMH3ResourceError(f"seam_crossfade_ms must be between 0 and 100; got {raw!r}")
-    return ms
-
-
-def _protected_audio(packet: MMH3Media, descriptor: dict[str, Any] | None) -> bool:
-    saved = packet.manifest.get("extensions", {}).get("minimax_h3", {}).get("audio_preservation") or {}
-    return bool(saved.get("enabled")) and descriptor is not None and descriptor.get("id") == saved.get("output_resource_id")
 
 
 def _half_cosine(length: int) -> np.ndarray:
@@ -455,7 +438,7 @@ def materialize_streaming_segment(packet: MMH3Media, fact: dict[str, Any]) -> St
         packet.manifest["id"],
         video_descriptor["id"],
         audio_descriptor["id"],
-        protected_audio=_protected_audio(packet, audio_descriptor),
+        protected_audio=protected_audio(packet, audio_descriptor),
     )
 
 

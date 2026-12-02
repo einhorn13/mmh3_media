@@ -19,9 +19,11 @@ audio decoded twice) the curve falls back to linear, which avoids the +3 dB bump
 from __future__ import annotations
 
 import math
-from typing import Any, Sequence
+from typing import Any, Mapping
 
 import torch
+
+from .errors import MMH3ResourceError
 
 SEAM_CROSSFADE_MS = 12.0
 MIN_SEAM_SAMPLES = 16
@@ -48,6 +50,24 @@ _FILTER_MARGIN = 4096
 
 def seam_samples(sample_rate: int, ms: float = SEAM_CROSSFADE_MS) -> int:
     return max(0, int(round(float(sample_rate) * float(ms) / 1000.0)))
+
+
+def seam_crossfade_ms(value: Any = None) -> float:
+    """Validated cut-seam crossfade length in ms: ``None`` -> 12 ms default, 0 disables."""
+    raw = SEAM_CROSSFADE_MS if value is None else value
+    try:
+        ms = float(raw)
+    except (TypeError, ValueError):
+        ms = math.nan
+    if not 0.0 <= ms <= 100.0:
+        raise MMH3ResourceError(f"seam_crossfade_ms must be between 0 and 100; got {raw!r}")
+    return ms
+
+
+def protected_audio(packet: Any, descriptor: Mapping[str, Any] | None) -> bool:
+    """True when ``descriptor`` is the packet's preserved (protected) audio track; seams must not touch it."""
+    saved = packet.manifest.get("extensions", {}).get("minimax_h3", {}).get("audio_preservation") or {}
+    return bool(saved.get("enabled")) and descriptor is not None and descriptor.get("id") == saved.get("output_resource_id")
 
 
 def _ramps(n: int, like: torch.Tensor, *, equal_power: bool) -> tuple[torch.Tensor, torch.Tensor]:
@@ -155,49 +175,62 @@ def _k_response(n_fft: int, sample_rate: int) -> torch.Tensor:
     return response
 
 
-def _rows(waveform: torch.Tensor) -> torch.Tensor:
+def _flat(waveform: torch.Tensor) -> torch.Tensor:
+    """``[channels, samples]`` view in the input dtype; float64 copies are made per block, never in full."""
     if waveform.ndim < 1 or waveform.shape[-1] < 1:
         raise ValueError("Audio waveform is empty")
-    return waveform.detach().reshape(-1, int(waveform.shape[-1])).to(device="cpu", dtype=torch.float64)
+    return waveform.detach().reshape(-1, int(waveform.shape[-1]))
 
 
-def k_weighted_square_cumsum(waveform: torch.Tensor, sample_rate: int) -> torch.Tensor:
-    """Cumulative sum of K-weighted power per channel, shape [channels, samples+1].
+def _rows(waveform: torch.Tensor) -> torch.Tensor:
+    return _flat(waveform).to(device="cpu", dtype=torch.float64)
+
+
+def _f64(rows: torch.Tensor) -> torch.Tensor:
+    return rows.to(device="cpu", dtype=torch.float64)
+
+
+def _k_weighted_energy_at(flat: torch.Tensor, sample_rate: int, points: torch.Tensor) -> torch.Tensor:
+    """Cumulative K-weighted power per channel at sample positions ``points``, shape [channels, len(points)].
 
     The IIR pair is applied as its exact frequency response in overlapping FFT
-    blocks; the 128 ms margin far exceeds the filter's decay at 32-48 kHz.
+    blocks; the 128 ms margin far exceeds the filter's decay at 32-48 kHz. The
+    running sum is kept only at the requested positions (no full-length buffer).
     """
-    rows = _rows(waveform)
-    total = int(rows.shape[-1])
+    total = int(flat.shape[-1])
     n_fft = _FILTER_BLOCK
     hop = n_fft - 2 * _FILTER_MARGIN
     response = _k_response(n_fft, sample_rate)
-    out = torch.zeros((rows.shape[0], total + 1), dtype=torch.float64)
-    running = torch.zeros(rows.shape[0], dtype=torch.float64)
+    out = torch.zeros((flat.shape[0], points.numel()), dtype=torch.float64)
+    running = torch.zeros(flat.shape[0], dtype=torch.float64)
     for start in range(0, total, hop):
         end = min(total, start + hop)
         lead = min(_FILTER_MARGIN, start)
-        chunk = rows[:, start - lead:end]
+        chunk = _f64(flat[:, start - lead:end])
         filtered = torch.fft.irfft(torch.fft.rfft(chunk, n=n_fft) * response, n=n_fft)[:, lead:lead + end - start]
         squares = torch.cumsum(filtered * filtered, dim=-1) + running.unsqueeze(-1)
-        out[:, start + 1:end + 1] = squares
+        hit = (points > start) & (points <= end)
+        if bool(hit.any()):
+            out[:, hit] = squares[:, points[hit] - start - 1]
         running = squares[:, -1]
     return out
 
 
-def _block_powers(cumsum: torch.Tensor, start: int, end: int, sample_rate: int) -> torch.Tensor:
+def _block_powers(flat: torch.Tensor, sample_rate: int) -> torch.Tensor:
     """Mean K-weighted power (summed over channels, G=1) of 400 ms / 75 % overlap blocks."""
-    length = end - start
+    length = int(flat.shape[-1])
     block = int(round(0.4 * sample_rate))
     hop = int(round(0.1 * sample_rate))
     if length <= block:
-        starts = torch.tensor([start])
+        starts = torch.tensor([0])
         width = max(1, length)
     else:
-        starts = torch.arange(start, end - block + 1, hop)
+        starts = torch.arange(0, length - block + 1, hop)
         width = block
-    ends = torch.clamp(starts + width, max=end)
-    return ((cumsum[:, ends] - cumsum[:, starts]) / width).sum(dim=0)
+    ends = torch.clamp(starts + width, max=length)
+    energy = _k_weighted_energy_at(flat, sample_rate, torch.cat([ends, starts]))
+    count = int(starts.numel())
+    return ((energy[:, :count] - energy[:, count:]) / width).sum(dim=0)
 
 
 def _gated_loudness(powers: torch.Tensor) -> float | None:
@@ -212,20 +245,19 @@ def _gated_loudness(powers: torch.Tensor) -> float | None:
     return float(lufs(kept.mean())) if kept.numel() else None
 
 
-def integrated_loudness(waveform: torch.Tensor, sample_rate: int, *, _cumsum: torch.Tensor | None = None) -> float | None:
+def integrated_loudness(waveform: torch.Tensor, sample_rate: int) -> float | None:
     """ITU-R BS.1770-4 / EBU R128 integrated loudness in LUFS (None when gated silent)."""
-    cumsum = k_weighted_square_cumsum(waveform, sample_rate) if _cumsum is None else _cumsum
-    return _gated_loudness(_block_powers(cumsum, 0, int(cumsum.shape[-1]) - 1, sample_rate))
+    return _gated_loudness(_block_powers(_flat(waveform), sample_rate))
 
 
 def true_peak_db(waveform: torch.Tensor, *, oversample: int = 4, block: int = 1 << 16, margin: int = 256) -> float:
     """True peak in dBTP by band-limited x4 FFT interpolation (BS.1770 annex 2 style)."""
-    rows = _rows(waveform)
+    rows = _flat(waveform)
     total = int(rows.shape[-1])
     peak = float(rows.abs().max())
     for start in range(0, total, block):
         lead, end = min(margin, start), min(total, start + block)
-        chunk = rows[:, start - lead:min(total, end + margin)]
+        chunk = _f64(rows[:, start - lead:min(total, end + margin)])
         n = int(chunk.shape[-1])
         if n < 4:
             continue
@@ -274,62 +306,9 @@ def normalize_loudness(
     return waveform * _db(gain_db), report
 
 
-def match_segment_loudness(
-    waveform: torch.Tensor,
-    sample_rate: int,
-    cuts: Sequence[int],
-    *,
-    max_gain_db: float = 6.0,
-    ramp_samples: int | None = None,
-    protected: Sequence[bool] | None = None,
-) -> tuple[torch.Tensor, dict[str, Any]]:
-    """Level segments ``[0,c1),[c1,c2),...`` to their median loudness, explicitly.
-
-    One gain per segment (clamped to ±``max_gain_db``), linear gain ramps of
-    ``ramp_samples`` centred on each cut, silent/protected segments keep 0 dB.
-    Returns a new tensor; length and cut positions are unchanged.
-    """
-    total = int(waveform.shape[-1])
-    edges = [0, *sorted(int(c) for c in cuts), total]
-    if any(b <= a for a, b in zip(edges, edges[1:])) or edges[-2] >= total:
-        raise ValueError("Segment cuts must be strictly inside the waveform and increasing")
-    flags = list(protected) if protected is not None else [False] * (len(edges) - 1)
-    if len(flags) != len(edges) - 1:
-        raise ValueError("protected must have one flag per segment")
-    cumsum = k_weighted_square_cumsum(waveform, sample_rate)
-    measured = [_gated_loudness(_block_powers(cumsum, a, b, sample_rate)) for a, b in zip(edges, edges[1:])]
-    usable = sorted(value for value, keep in zip(measured, flags) if value is not None and not keep)
-    middle = len(usable) // 2
-    reference = (usable[middle] if len(usable) % 2 else (usable[middle - 1] + usable[middle]) / 2) if usable else None
-    gains = [
-        0.0 if reference is None or value is None or keep else max(-max_gain_db, min(max_gain_db, reference - value))
-        for value, keep in zip(measured, flags)
-    ]
-    ramp = seam_samples(sample_rate) * 2 if ramp_samples is None else int(ramp_samples)
-    envelope = torch.empty(total, dtype=torch.float64)
-    for (a, b), gain in zip(zip(edges, edges[1:]), gains):
-        envelope[a:b] = _db(gain)
-    for index, cut in enumerate(edges[1:-1]):
-        half = min(ramp // 2, cut - edges[index], edges[index + 2] - cut)
-        if half > 0 and gains[index] != gains[index + 1]:
-            envelope[cut - half:cut + half] = torch.linspace(
-                _db(gains[index]), _db(gains[index + 1]), 2 * half, dtype=torch.float64
-            )
-    out = waveform * envelope.to(device=waveform.device, dtype=waveform.dtype)
-    return out, {
-        "mode": "segment_match", "reference_lufs": reference, "max_gain_db": float(max_gain_db),
-        "ramp_samples": ramp, "cuts": edges[1:-1],
-        "segments": [
-            {"start": a, "end": b, "measured_lufs": value, "gain_db": round(gain, 4), "protected": bool(keep)}
-            for (a, b), value, gain, keep in zip(zip(edges, edges[1:]), measured, gains, flags)
-        ],
-    }
-
-
 # -------------------------------------------------------------------- QC report
 
-def _spectral_metrics(rows: torch.Tensor, sample_rate: int) -> dict[str, Any]:
-    mono = rows.mean(dim=0).float()
+def _spectral_metrics(mono: torch.Tensor, sample_rate: int) -> dict[str, Any]:
     hop = max(1, sample_rate // 50)  # 20 ms envelope frames
     n_fft = 1024
     if mono.shape[-1] < n_fft or sample_rate <= 20000:
@@ -365,18 +344,25 @@ def _spectral_metrics(rows: torch.Tensor, sample_rate: int) -> dict[str, Any]:
 
 def audio_qc_report(waveform: torch.Tensor, sample_rate: int) -> dict[str, Any]:
     """Measure a take without changing it: loudness, peaks, clipping, DC, silence, HF hiss/pulses."""
-    rows = _rows(waveform)
+    rows = _flat(waveform)
     channels, total = int(rows.shape[0]), int(rows.shape[-1])
     sample_peak = float(rows.abs().max())
-    clipping = float((rows.abs() >= 0.999).double().mean())
-    dc = float(rows.mean(dim=-1).abs().max())
+    dc = max(abs(float(_f64(row).mean())) for row in rows)
     frame = max(1, sample_rate // 10)
     usable = (total // frame) * frame
-    if usable:
-        rms = rows[:, :usable].reshape(channels, -1, frame).square().mean(dim=-1).mean(dim=0).sqrt()
-        silence = float((rms < 10.0 ** (-60.0 / 20.0)).double().mean())
-    else:
-        silence = None
+    step = frame * max(1, _FILTER_BLOCK // frame)  # whole 100 ms frames per float64 block
+    clipped = silent = 0
+    mono = torch.empty(total, dtype=torch.float32)
+    for start in range(0, total, step):
+        chunk = _f64(rows[:, start:start + step])
+        clipped += int((chunk.abs() >= 0.999).sum())
+        mono[start:start + chunk.shape[-1]] = chunk.mean(dim=0)
+        whole = min(start + step, usable) - start
+        if whole > 0:
+            rms = chunk[:, :whole].reshape(channels, -1, frame).square().mean(dim=-1).mean(dim=0).sqrt()
+            silent += int((rms < 10.0 ** (-60.0 / 20.0)).sum())
+    clipping = clipped / (channels * total)
+    silence = silent / (usable // frame) if usable else None
     lufs = integrated_loudness(rows, sample_rate)
     peak = true_peak_db(rows)
     report: dict[str, Any] = {
@@ -388,7 +374,7 @@ def audio_qc_report(waveform: torch.Tensor, sample_rate: int) -> dict[str, Any]:
         "clipping_ratio": clipping,
         "dc_offset": round(dc, 6),
         "silence_ratio": silence,
-        **_spectral_metrics(rows, sample_rate),
+        **_spectral_metrics(mono, sample_rate),
     }
     warnings: list[dict[str, Any]] = []
     if clipping > 1e-4:
@@ -417,7 +403,8 @@ __all__ = [
     "SEAM_CROSSFADE_MS",
     "audio_qc_report",
     "integrated_loudness",
-    "match_segment_loudness",
+    "protected_audio",
+    "seam_crossfade_ms",
     "max_step_near",
     "normalize_loudness",
     "seam_crossfade_delta",
