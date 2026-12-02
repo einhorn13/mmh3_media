@@ -924,7 +924,6 @@ def save_archive(packet: MMH3Media, path: str | os.PathLike) -> tuple[MMH3Media,
             for res in manifest["resources"]:
                 rid = res["id"]
                 dest_path = res["path"]
-                h = hashlib.sha256()
                 size = 0
                 if rid in staged:
                     direct, staged_file, _, _ = staged[rid]
