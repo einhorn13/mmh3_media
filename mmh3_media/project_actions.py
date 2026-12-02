@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .archive import _durable_replace, load_archive, save_archive
-from .chain import inspect_chain_reroll, validate_chain
+from .chain import inspect_chain_reroll, restorable_continuations, restore_continuations, validate_chain
 from .core import MMH3Media
 from .errors import MMH3ResourceError
 from .project_index import file_lock, link_or_copy
@@ -251,6 +251,46 @@ def accept_project_segment(
                                     head.segment_id, head.active_revision, invalidated)
 
 
+def restorable_segments(authoritative_path: Path, current: MMH3Media, accepted: MMH3Media
+                        ) -> tuple[tuple[str, ...], Path | None, str]:
+    """Later segments the accepted take was continued into, the saved archive of the last one, and why the walk stopped short.
+
+    Proof is the recorded parent fingerprint (``restorable_continuations``) plus a saved
+    archive whose head is that exact revision and whose bytes still hash to its name; the
+    walk stops before the first segment without one, so anything unproven stays invalidated.
+    """
+    chain = accepted.manifest["extensions"]["mmh3_media"]["chain"]
+    ids = restorable_continuations(chain, chain["head_segment_id"])
+    if not ids:
+        return (), None, ""
+    from types import SimpleNamespace
+    from .project_timeline import accepted_sources
+    _, _, sources = accepted_sources(SimpleNamespace(current=lambda _: authoritative_path), "", packet=current)
+    by_id = {s["segment_id"]: s for s in chain["segments"]}
+    paths = [sources.get((i, by_id[i]["revision"], by_id[i]["packet_state_fingerprint"])) for i in ids]
+    count = next((n for n, path in enumerate(paths) if path is None), len(ids))
+    # Only the last archive becomes the head packet; assembly hashes the earlier ones itself.
+    while count and sha256_file(paths[count - 1])[0] != paths[count - 1].stem:
+        count -= 1
+    reason = "" if count == len(ids) else (
+        f"Segment {by_id[ids[count]]['index'] + 1} continued this take exactly, but its saved archive is missing "
+        "or damaged; it and the segments after it stay invalidated.")
+    return ids[:count], (paths[count - 1] if count else None), reason
+
+
+def _restore(accepted: MMH3Media, ids: tuple[str, ...], source: Path) -> MMH3Media:
+    """The saved head of the restored segments, carrying the accepted ledger with them active again."""
+    from .chain import carry_restored_keystone
+    namespace = accepted.manifest["extensions"]["mmh3_media"]
+    head = carry_restored_keystone(load_archive(source, verify="full").set_extension_value(
+        "mmh3_media", "chain", restore_continuations(namespace["chain"], ids)))
+    report = validate_chain(head, require_head_state=True)
+    if not report.ready:
+        raise MMH3ResourceError("Restored segment archive does not match its chain: " + "; ".join(report.reasons))
+    return head.record_operation("chain_segments_restored", segment_ids=list(ids),
+                                 parent_segment_id=namespace["chain"]["head_segment_id"])
+
+
 @contextmanager
 def _publication_lock(path: Path, timeout: float = 0.0):
     """OS lock released by process exit; waits up to ``timeout`` s, re-entry fails at once."""
@@ -343,6 +383,7 @@ def publish_project_segment(
         _require_digest(current_state.state_digest, expected_state_digest)
         candidate = load_archive(source, verify="full")
         acceptance = accept_project_segment(current, candidate, expected_state_digest=expected_state_digest)
+        restored, restored_source, _ = restorable_segments(target, current, acceptance.packet)
         managed_candidates = deep_copy_json(namespace.get("project_candidates", []))
         if managed_candidates:
             selected = next((item for item in managed_candidates if item.get("id") == candidate_sha), None)
@@ -361,8 +402,10 @@ def publish_project_segment(
         receipt = {"operation_id": operation_id, "request": request,
                    "previous_snapshot": previous_name, "created_at": utc_now_iso(),
                    "segment_id": acceptance.segment_id, "revision": acceptance.revision,
-                   "invalidated_segment_ids": list(acceptance.invalidated_segment_ids)}
-        accepted = acceptance.packet.set_extension_value("mmh3_media", "project_publications", [*receipts, receipt])
+                   "invalidated_segment_ids": [i for i in acceptance.invalidated_segment_ids if i not in restored],
+                   "restored_segment_ids": list(restored)}
+        accepted = acceptance.packet if not restored else _restore(acceptance.packet, restored, restored_source)
+        accepted = accepted.set_extension_value("mmh3_media", "project_publications", [*receipts, receipt])
         if "project_candidates" in namespace:
             accepted = accepted.set_extension_value("mmh3_media", "project_candidates", managed_candidates)
         if "project_segment_sources" in namespace:
@@ -401,5 +444,5 @@ __all__ = [
     "ChainMutationPreview", "ProjectSegmentAcceptance", "ProjectPublication",
     "ProjectStateConflict", "ProjectPublicationBusy", "preview_chain_mutation",
     "prepare_project_reopen", "accept_project_segment", "publish_project_segment",
-    "take_binding", "take_segment", "rebind_take",
+    "take_binding", "take_segment", "rebind_take", "restorable_segments",
 ]

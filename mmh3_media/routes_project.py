@@ -77,6 +77,8 @@ def register_project_routes(routes, input_root, output_root):
                 elif operation in {"studio_accept", "studio_reroll"}:
                     result = await call(studio_projects.review, output_root, project_id, expected,
                         body.get("job_id"), operation.removeprefix("studio_"), body.get("candidate_id", ""))
+                elif operation == "studio_shot_list":
+                    result = await call(studio_projects.paste_shot_list, output_root, project_id, expected, body.get("text"))
                 else:
                     raise ValueError("This action is unavailable for a Studio project")
             elif operation == "create":
@@ -87,6 +89,9 @@ def register_project_routes(routes, input_root, output_root):
                 result = await write(manager.add_candidate, project_id, body.get("file"), expected)
             elif operation in {"select", "reject"}:
                 result = await write(manager.choose, project_id, body.get("candidate_id"), expected, operation)
+            elif operation == "annotate":
+                result = await write(manager.annotate, project_id, body.get("candidate_id"), expected,
+                    body.get("rating", 0), body.get("note", ""))
             elif operation == "impact":
                 result = await call(manager.impact, project_id, body.get("candidate_id"), expected)
             elif operation == "accept":

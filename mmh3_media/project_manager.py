@@ -2,20 +2,23 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import tempfile
 import uuid
 from pathlib import Path
 
-from .archive import load_archive, save_archive
+from .archive import _durable_replace, load_archive, save_archive
 from .chain import validate_chain
 from .branching import build_project_branch
 from .errors import MMH3Error, MMH3ResourceError
 from .project_actions import (
     _managed_directory, _require_digest, accept_project_segment, project_archive_lock,
-    prepare_project_reopen, preview_chain_mutation, publish_project_segment, rebind_take, take_binding, take_segment,
+    prepare_project_reopen, preview_chain_mutation, publish_project_segment, rebind_take, restorable_segments,
+    take_binding, take_segment,
 )
+from .project_facts import cached_fact
 from .project_review import build_project_review_state
 from .project_index import link_or_copy, load_project_archive, save_project_index
 from .segment_plan import _ledger_digest, prepare_segment
@@ -127,8 +130,11 @@ class ProjectManager:
         view = build_project_review_state(packet).to_dict()
         chain = packet.manifest["extensions"]["mmh3_media"]["chain"]
         chain_hash = hashlib.sha256(json_dumps_canonical(chain).encode()).hexdigest()
-        records = self._records(packet)
+        records, notes = self._records(packet), self._notes(project_id)
         for item in records:
+            note = notes.get(item["id"])
+            if isinstance(note, dict):
+                item.update(rating=note.get("rating", 0), note=note.get("note", ""))
             if item["status"] == "accepted":
                 item["segment_id"] = item.get("accepted_segment_id", "")
                 item["stale"] = not any(s["segment_id"] == item["segment_id"] and s["revision"] == item.get("accepted_revision")
@@ -186,8 +192,13 @@ class ProjectManager:
     def _binding(self, project_id, item):
         if "binding" in item:
             return item["binding"]
-        try:  # Records imported before bindings were recorded: read the take's own ledger once.
-            return take_binding(load_archive(self.candidate(project_id, item["id"]), verify="manifest"))
+        def read(path):  # Records imported before bindings were recorded: the take's own ledger.
+            try:
+                return take_binding(load_archive(path, verify="manifest"))
+            except MMH3Error:
+                return None
+        try:
+            return cached_fact("take_binding", self.candidate(project_id, item["id"]), read)
         except (MMH3Error, OSError):
             return None
 
@@ -287,6 +298,37 @@ class ProjectManager:
                 raise MMH3ResourceError("Unknown review action")
         return self._edit(project_id, expected, edit)
 
+    def annotate(self, project_id, candidate_id, expected, rating=0, note=""):
+        """Reviewer's own rating (0 = none, 1-5) and note on a take; never changes the chain."""
+        if type(rating) is not int or not 0 <= rating <= 5:
+            raise MMH3ResourceError("Rating must be an integer from 0 to 5")
+        if not isinstance(note, str) or len(note) > 2000:
+            raise MMH3ResourceError("Note must be text of at most 2000 characters")
+        path = self.current(project_id)
+        with project_archive_lock(path):
+            _require_digest(build_project_review_state(load_project_archive(path)).state_digest, expected)
+            self.candidate(project_id, candidate_id)
+            notes = self._notes(project_id)
+            notes[candidate_id] = {"rating": rating, "note": note.strip()}
+            fd, temporary = tempfile.mkstemp(prefix=".notes_", suffix=".tmp", dir=path.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(notes, handle, ensure_ascii=False, indent=1)
+                _durable_replace(Path(temporary), path.parent / "notes.json")
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+        return self.state(project_id)
+
+    def _notes(self, project_id):
+        """Ratings and notes by take ID, kept beside the archive: they never change its state or assembly digest."""
+        try:
+            value = json.loads((self.directory(project_id) / "notes.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            raise MMH3ResourceError("Take notes (notes.json) cannot be read; preserve the file before recovery") from exc
+        return value if isinstance(value, dict) else {}
+
     def accept(self, project_id, candidate_id, expected, operation_id):
         candidate = self.verified_candidate(project_id, candidate_id)
         publish_project_segment(self.current(project_id), candidate,
@@ -297,11 +339,16 @@ class ProjectManager:
         packet = load_project_archive(self.current(project_id), verify="manifest")
         _require_digest(build_project_review_state(packet).state_digest, expected)
         candidate = rebind_take(packet, load_archive(self.verified_candidate(project_id, candidate_id), verify="manifest"))
-        accept_project_segment(packet, candidate, expected_state_digest=expected)
+        acceptance = accept_project_segment(packet, candidate, expected_state_digest=expected)
         plan = candidate.manifest["extensions"]["mmh3_media"]["segment_plan"]
         if plan["action"] != "reroll":
-            return {"action": plan["action"], "affected_segment_ids": [], "invalidated_segment_ids": [], "diverged": []}
+            return {"action": plan["action"], "affected_segment_ids": [], "invalidated_segment_ids": [],
+                    "restored_segment_ids": [], "diverged": []}
         impact = preview_chain_mutation(packet, target_segment_id=plan["target_segment_id"]).to_dict()
+        # Segments continued from exactly this take come back as they were; only the rest diverge.
+        restored, _, impact["restore_problem"] = restorable_segments(self.current(project_id), packet, acceptance.packet)
+        impact["restored_segment_ids"] = list(restored)
+        impact["invalidated_segment_ids"] = tuple(i for i in impact["invalidated_segment_ids"] if i not in restored)
         # Later segments were rendered from the take being replaced; they are named, never re-rendered here.
         segments = {s["segment_id"]: s for s in packet.manifest["extensions"]["mmh3_media"]["chain"]["segments"]}
         impact["diverged"] = [{"segment_id": sid, "index": segments[sid]["index"], "scene_id": segments[sid]["scene_id"],

@@ -35,17 +35,27 @@ export function takesOf(candidates, target) {
     return candidates.filter(c => (c.segment_id ?? (c.status === "accepted" ? c.accepted_segment_id : c.target_segment_id) ?? "") === target);
 }
 
+// Project-wide take search: words in name, prompt or note, or the seed; and a minimum rating.
+export function takeMatches(c, query = "", minRating = 0) {
+    const text = `${c.name ?? ""} ${c.prompt ?? ""} ${c.note ?? ""} ${c.seed ?? ""}`.toLowerCase();
+    return (c.rating ?? 0) >= minRating && query.toLowerCase().split(/\s+/).every(word => text.includes(word));
+}
+
 // Acceptance text; later segments rendered from the replaced take are named, not silently invalidated.
 export function acceptanceNotice(impact, segments) {
     const diverged = impact.diverged ?? impact.invalidated_segment_ids.map(segment_id => ({segment_id}));
-    if (!diverged.length) return impact.action === "reroll"
-        ? "This replaces the accepted take of this segment. The previous take stays available and can be used again."
-        : "This publishes the selected candidate as the accepted head. The previous archive is preserved.";
     const index = id => segments.find(s => s.segment_id === id)?.index;
+    const name = id => `segment ${(index(id) ?? 0) + 1}`;
+    const restored = ((impact.restored_segment_ids ?? []).length
+        ? ` ${impact.restored_segment_ids.map(name).join(", ")} continued exactly this take and become accepted again.` : "")
+        + (impact.restore_problem ? ` ${impact.restore_problem}` : "");
+    if (!diverged.length) return (impact.action === "reroll"
+        ? "This replaces the accepted take of this segment. The previous take stays available and can be used again."
+        : "This publishes the selected candidate as the accepted head. The previous archive is preserved.") + restored;
     const names = diverged.map(d => `segment ${(d.index ?? index(d.segment_id) ?? 0) + 1}`).join(", ");
     return `Warning: ${names} continued the take being replaced and will no longer match it. ` +
-        "They are marked invalidated, not re-rendered, and switching this take back later does not reactivate them; " +
-        "their archives are preserved. Render them again from the new take.";
+        "They are marked invalidated, not re-rendered; using the current take again later makes them accepted again. " +
+        "Their archives are preserved." + restored;
 }
 
 // Optional export outputs, both off by default; the request always names both flags.
@@ -141,7 +151,7 @@ export async function openProjectManager(origin, initialFile = "") {
     const abort = new AbortController();
     const studioDrafts = new Map();
     const compose = {target:"",prompts:"",seed:Math.floor(Math.random()*4294967295)};
-    const view = {zoom:32, filter:"active", compare:[], preview:""};
+    const view = {zoom:32, filter:"active", compare:[], preview:"", query:"", minRating:0};
     let disposeComparison;
     const queuedRepairs = new Map();
     const pendingSaves = [];
@@ -351,15 +361,27 @@ export async function openProjectManager(origin, initialFile = "") {
             else compareTools.append(launch);
         }
         detail.append(compareTools);
-        const filter=el("select");filter.setAttribute("aria-label","Take filter");for(const [value,label] of [["active","Usable takes"],["all","All takes · including history"],["rejected","Rejected takes"]])filter.add(new Option(label,value));filter.value=view.filter;filter.onchange=()=>{view.filter=filter.value;render();};detail.append(filter);
+        const filter=el("select");filter.setAttribute("aria-label","Take filter");for(const [value,label] of [["active","Usable takes"],["all","All takes · including history"],["rejected","Rejected takes"]])filter.add(new Option(label,value));filter.value=view.filter;filter.onchange=()=>{view.filter=filter.value;render();};
+        const search=el("input");search.type="search";search.placeholder="Search all takes: prompt, note, seed";search.setAttribute("aria-label","Search takes");search.value=view.query;
+        search.onchange=()=>{view.query=search.value.trim();render();};
+        const stars=el("select");stars.setAttribute("aria-label","Minimum rating");for(let n=0;n<=5;n++)stars.add(new Option(n?`${"★".repeat(n)} and up`:"Any rating",String(n)));stars.value=String(view.minRating);
+        stars.onchange=()=>{view.minRating=Number(stars.value);render();};
+        detail.append(filter,search,stars);
         const candidates = el("div",null,"mmh3-take-grid");
-        const visible=scoped.filter(c=>view.filter==="all" || (view.filter==="rejected"?c.status==="rejected":!c.stale && ["review","accepted"].includes(c.status)));
+        const searching=Boolean(view.query||view.minRating);
+        const visible=(searching?data.candidates:scoped).filter(c=>takeMatches(c,view.query,view.minRating)).filter(c=>view.filter==="all" || (view.filter==="rejected"?c.status==="rejected":!c.stale && ["review","accepted"].includes(c.status)));
         if (!visible.length) candidates.append(el("p","No takes in this view. Render another take or add a saved draft."));
         for (const c of visible) {
             const card=el("article",null,`mmh3-take-card${c.selected?" selected":""}${view.compare.includes(c.id)?" comparing":""}`);card.dataset.candidateId=c.id;
             if(c.status!=="trashed")card.append(thumbnail(c.id,"",c.name));
             const history=(c.accepted_history||[]).map(h=>`r${h.revision}`).join(", ");
-            card.append(el("h4",c.name),el("span",`${c.selected?"Selected · ":""}${c.stale?"Stale · ":""}${c.status}${history?` · was accepted ${history}`:""} · seed ${c.seed}`,"mmh3-take-badge"),el("p",c.prompt||"Inherited prompt","mmh3-take-prompt"));
+            card.append(el("h4",c.name),el("span",`${c.selected?"Selected · ":""}${c.stale?"Stale · ":""}${c.status}${history?` · was accepted ${history}`:""} · seed ${c.seed}${searching?` · segment ${(data.state.segments.find(s=>s.segment_id===c.segment_id)?.index??-1)+1||"new"}`:""}`,"mmh3-take-badge"),el("p",c.prompt||"Inherited prompt","mmh3-take-prompt"));
+            if(c.status!=="trashed"){
+                const save=(changes)=>run(async()=>{data=await request("annotate",{candidate_id:c.id,rating:c.rating??0,note:c.note??"",...changes});render();});
+                const rate=el("select");rate.setAttribute("aria-label","Rating");for(let n=0;n<=5;n++)rate.add(new Option(n?"★".repeat(n):"No rating",String(n)));rate.value=String(c.rating??0);rate.onchange=()=>save({rating:Number(rate.value)});
+                const note=el("input");note.maxLength=2000;note.placeholder="Note";note.setAttribute("aria-label","Note");note.value=c.note??"";note.onchange=()=>save({note:note.value});
+                card.append(el("div",null,"mmh3-project-toolbar"));card.lastChild.append(rate,note);
+            }
             const row = el("div",null,"mmh3-project-toolbar");
             if(c.status!=="trashed")row.append(button("Preview",()=>{view.preview=c.id;view.compare=[];render();}),button(view.compare.includes(c.id)?"Unpin A/B":"Pin A/B",()=>{view.compare=view.compare.includes(c.id)?view.compare.filter(id=>id!==c.id):[...view.compare.slice(-1),c.id];render();}));
             if (c.switchable && c.status !== "trashed") {

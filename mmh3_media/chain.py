@@ -100,6 +100,65 @@ def _reroll_target_and_descendants(chain: dict[str, Any], target_segment_id: str
     return target, affected
 
 
+def _state_of(chain: dict[str, Any], segment_id: str) -> str:
+    """Recorded state fingerprint of a segment, or of the chain root for ""."""
+    item = (next((s for s in chain["segments"] if s.get("segment_id") == segment_id), None) if segment_id
+            else chain.get("root_state"))
+    return str((item or {}).get("packet_state_fingerprint") or "")
+
+
+def restorable_continuations(chain: dict[str, Any], segment_id: str) -> tuple[str, ...]:
+    """Invalidated segments that continue exactly the current state of ``segment_id``.
+
+    A segment qualifies only when its recorded ``parent_state`` (the parent fingerprint
+    at its commit) equals the parent's current one and it is the only such child; the
+    walk then continues from it. Legacy records without ``parent_state`` never qualify.
+    """
+    restored, current = [], segment_id
+    while True:
+        state = _state_of(chain, current)
+        children = [s for s in chain["segments"] if s.get("status") == "invalidated"
+                    and (s.get("parent_segment_id") or "") == current and state and s.get("parent_state") == state]
+        if len(children) != 1:
+            return tuple(restored)
+        current = children[0]["segment_id"]
+        restored.append(current)
+
+
+def restore_continuations(chain: dict[str, Any], segment_ids: tuple[str, ...]) -> dict[str, Any]:
+    """Copy of ``chain`` with ``segment_ids`` active again and the head on the last of them."""
+    chain = deep_copy_json(chain)
+    by_id = {s["segment_id"]: s for s in chain["segments"]}
+    for segment_id in segment_ids:
+        segment = by_id[segment_id]
+        segment["status"] = "active"
+        segment.pop("invalidated_by", None)
+        segment.pop("invalidated_at", None)
+    if segment_ids:
+        chain["head_segment_id"] = segment_ids[-1]
+        chain["active_scene_id"] = by_id[segment_ids[-1]]["scene_id"]
+    return chain
+
+
+def carry_restored_keystone(packet: MMH3Media) -> MMH3Media:
+    """Re-point a restored head's keystone at its scene root's new revision of the same state.
+
+    Switching a scene root back gives it a new revision with the fingerprint of the
+    revision the keystone slot was taken from; any other mismatch stays stale.
+    """
+    resource = _keystone_resource(packet)
+    record = _keystone_record(resource)
+    root = scene_root(_chain_from_packet(packet)["segments"], record.get("scene_id"))
+    if root is None or root["segment_id"] != record.get("segment_id") or root.get("revision") == record.get("segment_revision"):
+        return packet
+    states = {item.get("revision"): item.get("packet_state_fingerprint") for item in root.get("superseded_revisions", [])}
+    if states.get(record.get("segment_revision")) != root.get("packet_state_fingerprint"):
+        return packet
+    extensions = deep_copy_json(resource["extensions"])
+    extensions["mmh3_media"]["chain_keystone"]["segment_revision"] = root["revision"]
+    return packet.update_resource(resource["id"], extensions=extensions, record_history=False)
+
+
 def inspect_chain_reroll(packet: MMH3Media, *, target_segment_id: str) -> ChainRerollImpact:
     """Inspect exactly the invalidation set used by commit_chain_segment, without I/O."""
     report = validate_chain(packet, require_head_state=True)
@@ -635,6 +694,7 @@ def commit_chain_segment(
                 "operation",
                 "mode",
                 "archive_prefix",
+                "parent_state",
                 "updated_at",
             )
         }
@@ -691,6 +751,8 @@ def commit_chain_segment(
             "mode": str(process.get("mode") or ""),
             "output_resource_ids": deep_copy_json(outputs),
             "archive_prefix": resolved_prefix,
+            # The exact parent state this result continues; lets a reverted parent take it back.
+            "parent_state": _state_of(chain, segment.get("parent_segment_id") or ""),
             "updated_at": now,
         }
     )
