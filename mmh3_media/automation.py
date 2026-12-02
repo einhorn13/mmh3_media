@@ -14,6 +14,8 @@ from .errors import MMH3ResourceError
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm", ".avi"}
 H3_AUDIO_TIMELINE_PLANNERS = frozenset({"h3_audio_timeline", "h3_audio_interactive"})
+LONG_VIDEO_BOUNDARY_MODES = ("fixed", "scene_aware", "audio_aware")
+H3_AUDIO_BOUNDARY_MODES = ("fixed", "audio_aware")
 
 
 def _natural_key(value: str) -> tuple[Any, ...]:
@@ -185,12 +187,14 @@ def plan_long_video_chunks(
     min_tail_seconds: float = 2.0,
     min_tail_policy: str = "merge_previous",
     audio_sample_rate: int = 32000,
+    audio_cues: Sequence[Any] = (),
 ) -> ChunkPlan:
+    """Plan source-video chunks; ``audio_aware`` moves cuts onto ``audio_cues`` (source frames)."""
     rate = fps if isinstance(fps, Fraction) else Fraction(str(float(fps))).limit_denominator(1001)
     if total_frames < 1 or rate <= 0 or audio_sample_rate < 1:
         raise MMH3ResourceError("Long-video source geometry/FPS/audio rate must be positive")
-    if boundary_mode not in {"fixed", "scene_aware"}:
-        raise MMH3ResourceError("boundary_mode must be fixed or scene_aware")
+    if boundary_mode not in LONG_VIDEO_BOUNDARY_MODES:
+        raise MMH3ResourceError("boundary_mode must be fixed, scene_aware or audio_aware")
     if min_tail_policy not in {"merge_previous", "keep", "drop"}:
         raise MMH3ResourceError("min_tail_policy must be merge_previous, keep or drop")
     chunk_frames = _frames(chunk_duration_seconds, rate, minimum=1)
@@ -201,6 +205,11 @@ def plan_long_video_chunks(
         raise MMH3ResourceError("Chunk overlap/context must be shorter than half a chunk")
 
     cuts = sorted({int(value) for value in scene_cuts if 0 < int(value) < total_frames})
+    if boundary_mode == "audio_aware":
+        # Lazy: audio_cues needs numpy/torch; the ledger runner imports this module without them.
+        from .audio_cues import choose_cue_boundary, normalize_cues
+    cues = normalize_cues(audio_cues) if boundary_mode == "audio_aware" else ()
+    cue_boundaries: list[int] = []
     boundaries = [0]
     while boundaries[-1] + chunk_frames < total_frames:
         nominal = boundaries[-1] + chunk_frames
@@ -209,6 +218,17 @@ def plan_long_video_chunks(
             candidates = [cut for cut in cuts if abs(cut - nominal) <= search_frames and cut > boundaries[-1]]
             if candidates:
                 boundary = min(candidates, key=lambda cut: (abs(cut - nominal), cut))
+        elif boundary_mode == "audio_aware":
+            # Bounded both ways: a chunk keeps room for its two contexts and never
+            # grows past nominal + search, so memory estimates stay valid.
+            chosen = choose_cue_boundary(
+                cues, nominal=nominal, search=search_frames,
+                lowest=boundaries[-1] + max(2 * overlap_frames + 1, chunk_frames - search_frames),
+                highest=min(total_frames - 1, nominal + search_frames),
+            )
+            if chosen is not None:
+                boundary = chosen
+                cue_boundaries.append(chosen)
         if boundary <= boundaries[-1]:
             raise MMH3ResourceError("Chunk planner did not make forward progress")
         boundaries.append(boundary)
@@ -261,6 +281,9 @@ def plan_long_video_chunks(
         "min_tail_seconds": float(min_tail_seconds),
         "min_tail_policy": min_tail_policy,
     }
+    if boundary_mode == "audio_aware":
+        settings["audio_cue_count"] = len(cues)
+        settings["audio_cue_boundaries"] = [frame for frame in cue_boundaries if frame in boundaries]
     return ChunkPlan(str(source_id), int(total_frames), rate, int(audio_sample_rate), tuple(chunks), excluded_tail, settings)
 
 
@@ -269,6 +292,8 @@ __all__ = [
     "ChunkPlan",
     "VIDEO_SUFFIXES",
     "H3_AUDIO_TIMELINE_PLANNERS",
+    "H3_AUDIO_BOUNDARY_MODES",
+    "LONG_VIDEO_BOUNDARY_MODES",
     "plan_batch_inputs",
     "plan_long_video_chunks",
     "resolve_chunk_execution",
@@ -517,8 +542,16 @@ def plan_h3_audio_timeline_chunks(
     context_seconds: float = 0.5,
     min_generation_frames: int = 124,
     max_generation_frames: int = 362,
+    boundary_mode: str = "fixed",
+    audio_cues: Sequence[Any] = (),
+    cue_search_seconds: float = 1.5,
 ) -> ChunkPlan:
     """Plan an audio-master H3 timeline with legal generation windows.
+
+    ``audio_aware`` ends a shot early on the best cue (pause/beat frame from
+    ``audio_cues.analyze_audio_cues``) within ``cue_search_seconds`` before the
+    full write capacity. The generation window stays the same legal 17k+5 size;
+    the shortened shot only gains trailing context.
 
     The write timeline follows the immutable source audio. Each generation read window
     is a legal H3 17k+5 frame count. The last window may extend beyond the master
@@ -543,6 +576,13 @@ def plan_h3_audio_timeline_chunks(
     context_frames = _frames(context_seconds, Fraction(frame_rate, 1))
     if context_frames < 0 or context_frames * 2 >= generation_frames - 5:
         raise MMH3ResourceError("H3 audio timeline context must be shorter than half a generation window")
+    if boundary_mode not in H3_AUDIO_BOUNDARY_MODES:
+        raise MMH3ResourceError("H3 audio timeline boundary_mode must be fixed or audio_aware")
+    if boundary_mode == "audio_aware":
+        from .audio_cues import H3_CUE_GRID_FRAMES, choose_cue_boundary, normalize_cues
+    cues = normalize_cues(audio_cues) if boundary_mode == "audio_aware" else ()
+    cue_search = _frames(cue_search_seconds, Fraction(frame_rate, 1))
+    cue_boundaries: list[int] = []
 
     # Ceil so video never ends before the master audio. At most one video frame of
     # tail exceeds the exact audio duration; final audio remains the immutable master.
@@ -560,6 +600,28 @@ def plan_h3_audio_timeline_chunks(
         if write_capacity < 1:
             raise MMH3ResourceError("H3 audio timeline has no writable frames after context")
         write_end = min(total_frames, write_start + write_capacity)
+        if cues and write_end < total_frames:
+            search = min(cue_search, write_capacity // 2)
+            lowest, highest = write_end - search, write_end
+            next_capacity = generation_frames - 2 * context_frames
+            last_next = total_frames - write_end <= next_capacity
+            if last_next:
+                # The next shot is the last one: an earlier cut must not spill the
+                # remainder into an extra shot nor leave a flash-length final shot.
+                lowest = max(lowest, total_frames - next_capacity)
+                highest = min(highest, total_frames - search)
+            chosen = choose_cue_boundary(
+                cues, nominal=write_end, lowest=lowest, highest=highest, search=search,
+            )
+            if chosen is None and last_next and total_frames - write_end < search:
+                # No cue fits: still keep the final shot at least ``search`` long, on the joint grid.
+                floor = (total_frames - search) // H3_CUE_GRID_FRAMES * H3_CUE_GRID_FRAMES
+                floor = floor if floor >= lowest else total_frames - search
+                if lowest <= floor < write_end:
+                    write_end = floor
+            if chosen is not None:
+                write_end = chosen
+                cue_boundaries.append(chosen)
         read_end = read_start + generation_frames
         material = {
             "source_id": str(source_id),
@@ -605,4 +667,11 @@ def plan_h3_audio_timeline_chunks(
         "master_audio_duration_seconds": samples / rate,
         "video_tail_seconds": total_frames / frame_rate - samples / rate,
     }
+    if boundary_mode == "audio_aware":
+        settings.update({
+            "boundary_mode": boundary_mode,
+            "cue_search_seconds": float(cue_search_seconds),
+            "audio_cue_count": len(cues),
+            "audio_cue_boundaries": cue_boundaries,
+        })
     return ChunkPlan(str(source_id), int(total_frames), Fraction(frame_rate, 1), rate, tuple(chunks), None, settings)
