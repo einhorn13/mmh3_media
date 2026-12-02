@@ -11,6 +11,7 @@ from .core import MMH3Media
 from .errors import MMH3ResourceError
 from .h3_contract import h3_latent_contract_from_resource
 from .h3 import concat_h3_av_latent, make_nested_tensor, nested_parts, validate_h3_av_latent
+from .latent_cut import cut_h3_prefix, recorded_cut
 from .util import deep_copy_json
 from .latent_upscale import _last_process_info, _previous_upscale_sampling
 
@@ -416,6 +417,17 @@ def build_latent_stitch_upscale_target(
     low_parent_identity = (low_parent_packet_id,
                            str(source_process_info.get("source_latent_resource_id") or ""),
                            str(source_process_info.get("source_latent_revision") or ""))
+    # Continue from a cut: the low-res parent latent is the cut prefix of the saved one. The
+    # HR parent re-rendered the saved latent, so its context ends at the same cut point.
+    cut = recorded_cut(source_process_info)
+    if cut and low_parent_identity[1:] == (cut["source_latent_resource_id"], cut["latent_revision"]):
+        low_parent_identity = (low_parent_packet_id, cut["source_latent_resource_id"], cut["source_latent_revision"])
+        if previous_info.frames != cut["source_frames"]:
+            raise MMH3ResourceError(
+                f"F05 stitch-upscale: the low-res segment continues from a cut of a {cut['source_frames']}-frame "
+                f"source; the previous high-res segment has {previous_info.frames} frames")
+    else:
+        cut = None
     previous_source_identity = (previous_upscale_source_id,
                                 str(previous_process_info.get("upscale_source_latent_resource_id") or ""),
                                 str(previous_process_info.get("upscale_source_latent_revision") or ""))
@@ -425,11 +437,13 @@ def build_latent_stitch_upscale_target(
             "the low-res source used for the previous high-res segment"
         )
 
-    if handover_frames > source_frames or handover_frames > int(previous_info.frames or 0):
+    parent_frames = cut["frames"] if cut else int(previous_info.frames or 0)
+    if handover_frames > source_frames or handover_frames > parent_frames:
         raise MMH3ResourceError("F05 stitch-upscale handover exceeds current or previous segment duration")
     video_handover_t = h3_video_t_from_frames(handover_frames)
     audio_handover_t = h3_audio_t_from_exact_frames(handover_frames, label="handover_frames")
-    previous_video, previous_audio = nested_parts(previous_latent["samples"])
+    parent_latent = cut_h3_prefix(previous_latent, parent_frames) if cut else previous_latent
+    previous_video, previous_audio = nested_parts(parent_latent["samples"])
     if video_handover_t > target_video.shape[2] or video_handover_t > previous_video.shape[2]:
         raise MMH3ResourceError("F05 stitch-upscale video handover exceeds latent timeline")
     if audio_handover_t > target_audio.shape[-1] or audio_handover_t > previous_audio.shape[-1]:
@@ -443,13 +457,13 @@ def build_latent_stitch_upscale_target(
     continuation_info = {
         "ready": True,
         "contract": "minimax_h3_joint_av_continuation_v1",
-        "source_frames": int(previous_info.frames or 0),
+        "source_frames": parent_frames,
         "target_frames": source_frames,
         "video_handover_frames": handover_frames,
         "audio_handover_frames": handover_frames,
         "audio_feather_frames": 0,
-        "source_video_t": int(previous_info.video_shape[2]),
-        "source_audio_t": int(previous_info.audio_shape[-1]),
+        "source_video_t": int(previous_video.shape[2]),
+        "source_audio_t": int(previous_audio.shape[-1]),
         "target_video_t": int(current_info.video_shape[2]),
         "target_audio_t": int(current_info.audio_shape[-1]),
         "copied_video_t": video_handover_t,
@@ -480,6 +494,11 @@ def build_latent_stitch_upscale_target(
         "upscale_source_latent_resource_id": source_resource_id,
         "upscale_source_latent_revision": source_revision,
     }
+    if cut:
+        # The HR parent is cut in place (no stored prefix), so the cut and the parent are one revision;
+        # Latent Stitch then ends the HR parent at the cut exactly as it does the low-res one.
+        continuation_info["latent_cut"] = {**deep_copy_json(cut), "source_latent_resource_id": previous_resource["id"],
+                                           "source_latent_revision": previous_revision, "latent_revision": previous_revision}
     latent = {
         "samples": make_nested_tensor([target_video, target_audio]),
         "noise_mask": make_nested_tensor([video_mask, audio_mask]),
@@ -492,6 +511,7 @@ def build_latent_stitch_upscale_target(
         mode=task_family if task_family != "unknown" else str(process.get("mode") or ""),
         summary=(
             f"READY · F05 stitch-upscale continuation · {current_info.width}x{current_info.height} · "
-            f"{source_frames}f · handover={handover_frames}f · {previous_family}->{task_family}"
+            f"{source_frames}f · handover={handover_frames}f"
+            f"{f' from {parent_frames}f cut' if cut else ''} · {previous_family}->{task_family}"
         ),
     )

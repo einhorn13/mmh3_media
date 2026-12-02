@@ -164,7 +164,7 @@ def validate_sources(packets, width, height, denoise):
         if get_generation_loras(packet) is None:
             raise MMH3ResourceError(f'Segment {index}: source LoRA provenance is unknown; record the actual list first')
         recipes.append(build_latent_upscale_refine_sampling(packet, denoise_override=denoise))
-    frames = sum(int(f['frames']) - int(f['video_handover_frames']) for f in report.facts)
+    frames = sum(int(f['frames']) - int(f['video_handover_frames']) - int(f.get('cut_frames') or 0) for f in report.facts)
     return recipes, f'{len(packets)} segments · {width}×{height} · {frames} frames / {frames / 24:.2f}s'
 
 

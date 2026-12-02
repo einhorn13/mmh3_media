@@ -143,6 +143,12 @@ def pack_h3_result(
         process_info["source_latent_binding"] = {
             "resource_id": decode_source["id"], "revision": decode_source["content"]["revision"],
         }
+    if not redecoding:
+        # A refine re-renders the frames: their context, cut and assembly clock stay.
+        from .context_ownership import carried_timeline_claim
+        claim = carried_timeline_claim(packet, operation)
+        if claim is not None:
+            process_info.setdefault("timeline_claim", claim)
     h3_extensions = packet.manifest.get("extensions", {}).get("minimax_h3", {})
     preservation = h3_extensions.get("audio_preservation", {})
     if audio is not None and preservation.get("enabled"):

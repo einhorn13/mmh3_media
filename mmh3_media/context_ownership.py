@@ -21,6 +21,69 @@ def _resource_key(descriptor: Any) -> tuple[Any, Any] | None:
     return (descriptor.get("id"), _mapping(descriptor.get("content")).get("revision")) if descriptor.get("id") else None
 
 
+# Processes that re-render a latent frame for frame: its timeline (repeated context, cuts,
+# assembly clock) still belongs to the record that produced the source latent. (Decoded upscale
+# and re-decode keep ``last_process`` itself, so they need no carried record.)
+TIMELINE_KEEPING_OPERATIONS = frozenset({"latent_upscale_refine", "latent_upscale_native_tile_refine"})
+ASSEMBLY_OPERATIONS = frozenset({"video_stitch", "latent_stitch", "latent_stitch_decode"})
+_CLAIM_KEYS = ("source_packet_id", "source_latent_resource_id", "source_latent_revision",
+               "video_handover_frames", "target_frames", "latent_cut")
+
+
+def _last_process(packet) -> Mapping[str, Any]:
+    return _mapping(_mapping(_mapping(packet.manifest.get("extensions")).get("mmh3_media")).get("last_process"))
+
+
+def _outputs_current(packet, process: Mapping[str, Any]) -> bool:
+    """The latent/video the process recorded are still this packet's primary resources."""
+    ids, content = _mapping(process.get("output_resource_ids")), _mapping(process.get("output_content"))
+    kinds = [kind for kind in ("latent", "video") if ids.get(kind)]
+    return bool(kinds) and all(
+        _resource_key(packet.get_primary(kind)) == (ids[kind], _mapping(content.get(kind)).get("revision"))
+        for kind in kinds)
+
+
+def timeline_claim(packet) -> dict[str, Any] | None:
+    """The record that owns this packet's frame timeline: its continuation or assembly, or the one
+    a timeline-keeping process (refine) carried over from its source."""
+    process = _last_process(packet)
+    operation, info = process.get("operation"), _mapping(process.get("info"))
+    if operation == "continuation" or operation in ASSEMBLY_OPERATIONS:
+        return {"operation": operation, **{key: info[key] for key in _CLAIM_KEYS if key in info}}
+    claim = _mapping(info.get("timeline_claim"))
+    return dict(claim) if claim else None
+
+
+def current_timeline_claim(packet) -> dict[str, Any] | None:
+    """``timeline_claim`` while the packet's latent/video are still the ones its last process recorded."""
+    return timeline_claim(packet) if _outputs_current(packet, _last_process(packet)) else None
+
+
+def carried_timeline_claim(source_packet, operation: str) -> dict[str, Any] | None:
+    """The claim a timeline-keeping ``operation`` packed onto ``source_packet`` inherits, or None.
+
+    Only a record whose outputs are still the source's primary resources is carried: a refine
+    re-renders those frames, so it repeats their context and cut, never another clip's. A source
+    without a continuation or assembly carries ``operation: ""``. ``refined_latents`` lists the
+    latent revisions the timeline was carried through: a neighbour that recorded one of them as
+    its source is still proven by the refined packet.
+    """
+    process = _last_process(source_packet)
+    if operation not in TIMELINE_KEEPING_OPERATIONS or not _outputs_current(source_packet, process):
+        return None
+    claim = timeline_claim(source_packet) or {"operation": ""}
+    latent = _resource_key(source_packet.get_primary("latent"))
+    lineage = [list(key) for key in claim.get("refined_latents") or () if isinstance(key, list)]
+    return {**claim, "refined_latents": lineage + ([list(latent)] if latent else [])}
+
+
+def _latent_keys(packet) -> set[tuple[Any, Any]]:
+    """The packet's primary latent and the revisions a refine carried its timeline through."""
+    keys = {tuple(key) for key in _mapping(current_timeline_claim(packet)).get("refined_latents") or ()
+            if isinstance(key, list) and len(key) == 2}
+    return keys | {_resource_key(packet.get_primary("latent"))}
+
+
 def _decoded_context(packet) -> Mapping[str, Any]:
     # The packet normalizes tags, so match through its own tag filter.
     refs = packet.filter_resource_refs(role="auxiliary", kind="json", tags=["continuation_context"])
@@ -29,9 +92,8 @@ def _decoded_context(packet) -> Mapping[str, Any]:
 
 def context_claims(packet, frames: int) -> tuple[str, int, int, Any, Any, str]:
     """Return (kind, left, right, left_source_test, right_source_test, problem) recorded by the packet."""
+    info = _mapping(_last_process(packet).get("info"))
     extensions = _mapping(packet.manifest.get("extensions"))
-    process = _mapping(_mapping(extensions.get("mmh3_media")).get("last_process"))
-    info = _mapping(process.get("info"))
     bridge = _mapping(info.get("av_bridge") or _mapping(extensions.get("minimax_h3")).get("av_bridge"))
     if bridge.get("contract") == "mmh3_two_clip_av_bridge_v1":
         keep = _mapping(bridge.get("assembly")).get("bridge_keep_frames")
@@ -51,18 +113,19 @@ def context_claims(packet, frames: int) -> tuple[str, int, int, Any, Any, str]:
             return lambda other: (other.manifest["id"] == record.get("packet_id")
                                   or _mapping(other.get_primary("video")).get("id") == record.get("video_resource_id"))
         return mode, keep[0], frames - keep[1], source(sources[0]) if keep[0] else None, source(sources[1]), ""
-    if process.get("operation") == "continuation":
-        cut = recorded_cut(info)
+    claim = _mapping(timeline_claim(packet))
+    if claim.get("operation") == "continuation":
+        cut = recorded_cut(claim)
         # A source cut for this continuation is also proven by the latent it was cut from.
-        latents = {key for key in ((info.get("source_latent_resource_id"), info.get("source_latent_revision")),
+        latents = {key for key in ((claim.get("source_latent_resource_id"), claim.get("source_latent_revision")),
                                    (cut["source_latent_resource_id"], cut["source_latent_revision"]) if cut else None)
                    if key and all(key)}
-        target = info.get("target_frames")
+        target = claim.get("target_frames")
         if target is not None and target != frames:
             return "continuation", 0, 0, None, None, "decoded video no longer matches the continuation target"
-        return ("continuation", _positive(info.get("video_handover_frames")), 0,
-                lambda other: (other.manifest["id"] == info.get("source_packet_id")
-                               or _resource_key(other.get_primary("latent")) in latents), None, "")
+        return ("continuation", _positive(claim.get("video_handover_frames")), 0,
+                lambda other: (other.manifest["id"] == claim.get("source_packet_id")
+                               or bool(_latent_keys(other) & latents)), None, "")
     context = _decoded_context(packet)
     if context.get("contract") == "minimax_h3_decoded_continuation_v1":
         video_id = _mapping(context.get("source_resource_ids")).get("video")
@@ -76,8 +139,8 @@ def context_claims(packet, frames: int) -> tuple[str, int, int, Any, Any, str]:
 
 def _source_cut(packet) -> Mapping[str, Any] | None:
     """The cut a continuation made to its source latent before extending it, if any."""
-    process = _mapping(_mapping(_mapping(packet.manifest.get("extensions")).get("mmh3_media")).get("last_process"))
-    return recorded_cut(process.get("info")) if process.get("operation") == "continuation" else None
+    claim = timeline_claim(packet)
+    return recorded_cut(claim) if claim and claim["operation"] == "continuation" else None
 
 
 def context_stitch_windows(packets: Sequence[Any], frame_counts: Sequence[int],

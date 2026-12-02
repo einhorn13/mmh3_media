@@ -12,7 +12,6 @@ speak inside the window, so a cue can lead or lag the speech by about half a sec
 """
 from __future__ import annotations
 
-import hashlib
 import re
 from fractions import Fraction
 from pathlib import Path
@@ -154,8 +153,7 @@ def stitch_subtitles(prompts, frame_counts, windows, *, overlap_frames: int = 0)
     where segment ``i-1`` ended minus ``overlap_frames``. A crossfade's frames belong to the side
     that is not a copy: the outgoing segment, unless its window runs on into its re-render of the
     next clip's head (Prepend/Bridge). A cue wholly outside the owned range is dropped, one
-    crossing its edge is clipped there. ``prompt_sha256`` ties the record to the stitched packet's
-    own prompt (the last segment's), so a later Edit/Continue of that packet does not reuse it.
+    crossing its edge is clipped there.
     """
     overlap = int(overlap_frames)
     cues, warnings, untimed, position, handed = [], [], 0, 0, False
@@ -172,20 +170,24 @@ def stitch_subtitles(prompts, frame_counts, windows, *, overlap_frames: int = 0)
     rows = [{"start_ms": round(c["start"] * 1000), "end_ms": round(c["end"] * 1000), "text": c["text"]}
             for c in sorted(cues, key=lambda c: (c["start"], c["end"]))]
     return {"contract": CONTRACT, "source": "assembly", "output_frames": position, "untimed_quotes": untimed,
-            "prompt_sha256": _sha(prompts[-1]) if prompts else None, "warnings": warnings,
+            "warnings": warnings,
             "cues": [row for row in rows if row["end_ms"] > row["start_ms"]]}
 
 
-def _sha(prompt) -> str:
-    return hashlib.sha256(str(prompt or "").encode("utf-8")).hexdigest()
-
-
 def assembly_record(packet, frames: int | None) -> tuple[dict[str, Any] | None, str]:
-    """This packet's stitch cue record and, when it no longer fits the video, why not."""
+    """This packet's stitch cue record and, when it no longer fits the video, why not.
+
+    The record belongs to the frames the assembly produced: it applies while the packet's last
+    process is that stitch (or a re-decode or refine of its latent, which keep its
+    clock) and its latent/video are still the ones that process recorded. A Continue or Edit of the
+    stitched packet inherits the extension, but its frames are its own: its prompt applies.
+    """
+    from .context_ownership import ASSEMBLY_OPERATIONS, current_timeline_claim
     extensions = (getattr(packet, "manifest", {}).get("extensions") or {}).get("mmh3_media") or {}
     record = (extensions.get("assembly") or {}).get("subtitles")
+    claim = current_timeline_claim(packet) or {}
     if not (isinstance(record, dict) and record.get("contract") == CONTRACT
-            and record.get("prompt_sha256") == _sha(packet_prompt(packet))):
+            and claim.get("operation") in ASSEMBLY_OPERATIONS):
         return None, ""  # no assembly, or the packet was regenerated since: its own prompt applies
     if frames not in (None, record.get("output_frames")):
         return None, (f"the video has {frames} frames, the assembly {record.get('output_frames')}: "
