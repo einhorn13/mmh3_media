@@ -8,13 +8,14 @@ import numpy as np
 import torch
 
 from .errors import MMH3ResourceError
+from .util import scratch_args
 
 PCM_BLOCK_SAMPLES = 32768
 
 
 class _OwnedPCM(np.memmap):
     def __new__(cls, channels, samples, dtype):
-        temporary = tempfile.TemporaryDirectory(prefix="mmh3_pcm_")
+        temporary = tempfile.TemporaryDirectory(**scratch_args("mmh3_pcm_"))
         try:
             result = super().__new__(cls, Path(temporary.name) / "pcm.bin", dtype=dtype,
                                      mode="w+", shape=(1, channels, samples))

@@ -10,7 +10,7 @@ from pathlib import Path
 from .archive import PACKET_JSON, save_archive
 from .core import MMH3Media
 from .errors import MMH3ResourceError
-from .util import safe_member_path
+from .util import safe_member_path, scratch_args
 
 
 def export_packet(packet: MMH3Media, directory: str | os.PathLike, *, include_preview: bool = True) -> str:
@@ -21,7 +21,7 @@ def export_packet(packet: MMH3Media, directory: str | os.PathLike, *, include_pr
     """
     dest = Path(directory).expanduser().resolve()
     dest.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="mmh3_export_"))
+    work = Path(tempfile.mkdtemp(**scratch_args("mmh3_export_")))
     try:
         temp_archive = work / "packet.mmh3"
         saved, _ = save_archive(packet, temp_archive)

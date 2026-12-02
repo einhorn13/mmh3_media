@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import io
 import json
 import logging
 import os
+import re
 import shutil
 import struct
 import sys
@@ -35,7 +37,10 @@ from .serializers import (
     latent_stream_parts, can_stream_latent, write_latent_stream,
     image_stream_descriptor, write_image_stream,
 )
-from .util import copy_and_hash, get_cache_root, retry_sharing, safe_member_path, sha256_file, utc_now_iso
+from .util import (
+    copy_and_hash, get_cache_root, require_free_space, retry_sharing, safe_member_path, scratch_args,
+    sha256_file, sweep_stale, utc_now_iso,
+)
 from .representations import (
     MAX_REPRESENTATION_BYTES,
     PACKET_TARGET,
@@ -54,6 +59,7 @@ MAX_COMPRESSION_RATIO = 200
 MAX_FILE_NAME_CHARS = 255
 _SHA256_HEX = frozenset("0123456789abcdef")
 _LOGGER = logging.getLogger(__name__)
+_TEMPORARY_ARCHIVE = re.compile(r"\.mmh3_(?P<pid>\d{1,10})_[0-9a-f]{8}\.tmp")  # see save_archive
 
 
 def _open_zip(path: str | os.PathLike) -> zipfile.ZipFile:
@@ -397,15 +403,7 @@ def materialize_resource_file(packet: MMH3Media, res: dict[str, Any]) -> Path:
                     raise MMH3IntegrityError(
                         f"Resource {rid} size mismatch on access: expected {expected_size}, got {info.file_size}"
                     )
-                try:
-                    free = shutil.disk_usage(target.parent).free
-                except OSError:  # some network/virtual drives do not report free space
-                    free = None
-                if free is not None and info.file_size > free:
-                    raise MMH3ResourceError(
-                        f"Not enough disk space to extract resource {rid}: needs {info.file_size // 2**20 + 1} MiB "
-                        f"in {target.parent}, {free // 2**20} MiB free"
-                    )
+                require_free_space(target.parent, info.file_size, f"extract resource {rid}")
                 with zf.open(info, "r") as src, open(tmp, "wb") as dst:
                     while True:
                         chunk = src.read(8 * 1024 * 1024)
@@ -870,8 +868,11 @@ def save_archive(packet: MMH3Media, path: str | os.PathLike) -> tuple[MMH3Media,
         )
     # Short temporary name in the target directory: the rename stays atomic and any name
     # that fits the file system as the final archive also fits as the temporary one.
-    tmp_path = final_path.with_name(f".mmh3_{uuid.uuid4().hex[:8]}.tmp")
-    stage_dir = Path(tempfile.mkdtemp(prefix="mmh3_stage_"))
+    # A killed save leaves its temporary archive behind; the owner PID in the name lets later saves
+    # drop such leftovers once that process is gone and the file is stale, never a live writer's.
+    sweep_stale(final_path.parent, _TEMPORARY_ARCHIVE, kind="file")
+    tmp_path = final_path.with_name(f".mmh3_{os.getpid()}_{uuid.uuid4().hex[:8]}.tmp")
+    stage_dir = Path(tempfile.mkdtemp(**scratch_args("mmh3_stage_")))
     manifest = copy.deepcopy(packet.manifest)
     source_zf: zipfile.ZipFile | None = None
     try:
@@ -919,6 +920,20 @@ def save_archive(packet: MMH3Media, path: str | os.PathLike) -> tuple[MMH3Media,
                 # Should be impossible with stable resource IDs, but fail before writing ambiguous ZIPs.
                 raise MMH3FormatError(f"Two resources resolve to the same archive path {res['path']!r}")
             seen_paths.add(res["path"])
+
+        needed = 0  # known member sizes only: the check refuses a certain shortage, nothing else
+        for res in manifest["resources"]:
+            rid = res["id"]
+            if rid in streamed:
+                if streamed[rid][0] == "latent":
+                    needed += sum(t.numel() * t.element_size() for t in streamed[rid][1].values())
+            elif rid in staged:
+                src_path = staged[rid][0] or staged[rid][1]
+                needed += src_path.stat().st_size if src_path is not None else 0
+            elif source_zf is not None:
+                origin = packet.origins.get(rid, res.get("path", ""))
+                needed += source_zf.getinfo(origin).file_size if origin in source_zf.NameToInfo else 0
+        require_free_space(final_path.parent, needed, f"save {final_path.name}")
 
         with zipfile.ZipFile(tmp_path, "w", allowZip64=True) as out_zf:
             for res in manifest["resources"]:
@@ -1036,6 +1051,19 @@ def save_archive(packet: MMH3Media, path: str | os.PathLike) -> tuple[MMH3Media,
         _durable_replace(tmp_path, final_path)
         saved = packet.with_saved_state(manifest=manifest, source_archive=str(final_path))
         return saved, str(final_path)
+    except OSError as exc:
+        if exc.errno != errno.ENOSPC:
+            raise
+        places = []
+        for place in dict.fromkeys((final_path.parent, stage_dir.parent)):
+            try:
+                places.append(f"{shutil.disk_usage(place).free // 2**20} MiB free in {place}")
+            except OSError:
+                places.append(f"free space unknown in {place}")
+        raise MMH3ResourceError(
+            f"Disk full while saving {final_path.name}: {'; '.join(places)}. "
+            "The partial file was removed; free up space or save to another drive."
+        ) from exc
     finally:
         if source_zf is not None:
             source_zf.close()

@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
-from .errors import MMH3FormatError
+from .errors import MMH3FormatError, MMH3ResourceError
 
 _ID_SAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 
@@ -163,6 +163,98 @@ def _cleanup_stale_cache_sessions(base: Path) -> None:
                 shutil.rmtree(entry, ignore_errors=True)
         except OSError:
             continue
+
+
+SCRATCH_STALE_SECONDS = 60 * 60
+_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT: symlinks and junctions on Windows
+
+
+def process_alive(pid: int) -> bool:
+    """Whether ``pid`` runs on this machine; any doubt (no permission, odd platform) counts as alive."""
+    if not 0 < pid < 2**31 or pid == os.getpid():
+        return True
+    if os.name == "nt":  # os.kill would terminate the process on Windows
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such process
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def sweep_stale(directory: Path, pattern: re.Pattern, *, kind: str,
+                max_age: float = SCRATCH_STALE_SECONDS) -> None:
+    """Delete this pack's abandoned scratch entries directly inside ``directory``.
+
+    An entry goes only when its name fully matches ``pattern`` (group ``pid`` names the owner), it is
+    a plain ``kind`` ("file" or "dir") rather than a symlink or junction, its owner process is gone and
+    neither it nor its direct children changed for ``max_age`` seconds (a future mtime counts as fresh).
+    """
+    try:
+        entries = [entry for entry in os.scandir(directory) if pattern.fullmatch(entry.name)]
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            info = entry.stat(follow_symlinks=False)
+            if entry.is_symlink() or getattr(info, "st_file_attributes", 0) & _REPARSE_POINT:
+                continue
+            if not (entry.is_dir(follow_symlinks=False) if kind == "dir" else entry.is_file(follow_symlinks=False)):
+                continue
+            if process_alive(int(pattern.fullmatch(entry.name).group("pid"))):
+                continue
+            stamps = [info.st_mtime]
+            if kind == "dir":
+                with os.scandir(entry.path) as children:
+                    stamps += [child.stat(follow_symlinks=False).st_mtime for child in children]
+            if not max_age <= time.time() - max(stamps):  # mtime in the future: clock moved, keep
+                continue
+            if kind == "dir":
+                shutil.rmtree(entry.path, ignore_errors=True)  # never descends into links or junctions
+            else:
+                os.unlink(entry.path)
+        except (OSError, ValueError):
+            continue
+
+
+def scratch_args(prefix: str) -> dict[str, str]:
+    """``prefix``/``dir`` for tempfile: a per-process name under the pack cache directory.
+
+    Scratch left there by crashed processes is swept once stale; entries of a running
+    process (this one included) are never touched, whatever their age.
+    """
+    base = _cache_base_root()
+    base.mkdir(parents=True, exist_ok=True)
+    sweep_stale(base, re.compile(rf"{re.escape(prefix)}(?P<pid>\d{{1,10}})_\w+"), kind="dir")
+    return {"prefix": f"{prefix}{os.getpid()}_", "dir": str(base)}
+
+
+def require_free_space(directory: Path, needed: int, action: str) -> None:
+    """Fail before a heavy write that cannot fit; drives that do not report free space pass."""
+    try:
+        free = shutil.disk_usage(directory).free
+    except OSError:  # some network/virtual drives do not report free space
+        return
+    if needed > free:
+        raise MMH3ResourceError(
+            f"Not enough disk space to {action}: needs {needed // 2**20 + 1} MiB "
+            f"in {directory}, {free // 2**20} MiB free"
+        )
 
 
 def get_cache_root() -> Path:
