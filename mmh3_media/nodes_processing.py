@@ -11,12 +11,13 @@ class MMH3ProcessingPlan(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(node_id='MMH3ProcessingPlan', display_name='H3 Processing Plan',
             category=CATEGORY + '/Refine',
-            description='Preview aligned output, windows, tiles and repeated processing without sampling. Connect plan_json to H3 Refine to use these exact geometry and tone settings. Run this node alone to inspect before rendering.',
+            description='Preview aligned output, windows, tiles and repeated processing without sampling. Enter the same settings as H3 Refine; '
+                        'Refine computes this plan itself and writes it under the node. Run this node alone to inspect tiles before rendering.',
             inputs=[MMH3.Input('packet'),
                 io.Combo.Input('method', options=['full_frame', 'tiles', 'masked_tiles'], default='full_frame'),
                 io.Float.Input('scale', default=1.5, min=1.0, max=4.0, step=0.05),
-                io.Int.Input('tile_width', default=640, min=32, max=4096, step=32),
-                io.Int.Input('tile_height', default=384, min=32, max=4096, step=32),
+                io.Int.Input('tile_width', default=0, min=0, max=4096, step=32, tooltip='0 = Auto, as in H3 Refine.'),
+                io.Int.Input('tile_height', default=0, min=0, max=4096, step=32, tooltip='0 = Auto, as in H3 Refine.'),
                 io.Int.Input('overlap', default=64, min=0, max=4096, step=32),
                 io.Boolean.Input('tone_match', default=False, optional=True,
                     tooltip='Apply a small, bounded RGB offset measured on tile overlaps. Tiles only.'),

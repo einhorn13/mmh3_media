@@ -281,38 +281,6 @@
           }
         },
         {
-          "name": "checkpoint",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "checkpoint"
-          }
-        },
-        {
-          "name": "clip_name",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "clip_name"
-          }
-        },
-        {
-          "name": "video_vae_name",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "video_vae_name"
-          }
-        },
-        {
-          "name": "audio_vae_name",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "audio_vae_name"
-          }
-        },
-        {
           "name": "denoise",
           "type": "FLOAT",
           "link": null,
@@ -329,11 +297,11 @@
           }
         },
         {
-          "name": "audio_policy",
-          "type": "COMBO",
+          "name": "preserve_audio",
+          "type": "BOOLEAN",
           "link": null,
           "widget": {
-            "name": "audio_policy"
+            "name": "preserve_audio"
           }
         },
         {
@@ -361,40 +329,6 @@
           }
         },
         {
-          "name": "mask",
-          "type": "MASK",
-          "link": null
-        },
-        {
-          "name": "preserve_audio",
-          "type": "BOOLEAN",
-          "link": null,
-          "widget": {
-            "name": "preserve_audio"
-          }
-        },
-        {
-          "name": "audio_fit",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "audio_fit"
-          }
-        },
-        {
-          "name": "audio_source",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "audio_source"
-          }
-        },
-        {
-          "name": "engine",
-          "type": "STRING",
-          "link": 2
-        },
-        {
           "name": "tone_match",
           "type": "BOOLEAN",
           "link": null,
@@ -403,9 +337,14 @@
           }
         },
         {
-          "name": "processing_plan",
-          "type": "STRING",
+          "name": "mask",
+          "type": "MASK",
           "link": null
+        },
+        {
+          "name": "engine",
+          "type": "STRING",
+          "link": 2
         }
       ],
       "outputs": [
@@ -427,19 +366,12 @@
       "widgets_values": [
         "full_frame",
         1.5,
-        "Auto",
-        "Auto",
-        "Auto",
-        "Auto",
         0.25,
         0,
-        "source_pcm",
-        640,
-        384,
-        64,
         true,
-        "cut",
-        "auto",
+        0,
+        0,
+        64,
         false
       ]
     },
@@ -505,6 +437,14 @@
           "link": 4
         },
         {
+          "name": "loudness",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "loudness"
+          }
+        },
+        {
           "name": "review_project",
           "type": "STRING",
           "link": null
@@ -526,7 +466,8 @@
         "MMH3/Upscale",
         true,
         true,
-        "Auto"
+        "Auto",
+        "off"
       ]
     },
     {
@@ -577,7 +518,7 @@
       2,
       0,
       3,
-      17,
+      11,
       "STRING"
     ],
     [

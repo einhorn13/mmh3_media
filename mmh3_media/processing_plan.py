@@ -1,4 +1,4 @@
-"""Model-free planning shared by the preview node and compact refinement.
+"""Model-free planning shared by H3 Refine and the H3 Processing Plan preview.
 
 Native H3 uses ComfyUI's standard_static schedule in latent tokens, not a
 sequence of independent sampling jobs. Frame ranges below are half-open.
@@ -8,6 +8,9 @@ from dataclasses import dataclass
 from .engine_features import context_settings
 from .errors import MMH3ResourceError
 from .spatial_tiles import plan_spatial_tiles
+
+# Auto tile size: the former fixed default, never larger than the refined canvas.
+AUTO_TILE_WIDTH, AUTO_TILE_HEIGHT = 640, 384
 
 
 @dataclass(frozen=True)
@@ -55,8 +58,14 @@ def plan_h3_windows(frames, settings=None):
     return tuple(spans)
 
 
+def resolve_tile_size(target_width, target_height, tile_width=0, tile_height=0):
+    """0 selects Auto for that side; explicit sizes are kept as entered."""
+    return (tile_width or min(AUTO_TILE_WIDTH, target_width),
+            tile_height or min(AUTO_TILE_HEIGHT, target_height))
+
+
 def build_processing_plan(width, height, frames, *, method='full_frame', scale=1.5,
-                          tile_width=640, tile_height=384, overlap=64,
+                          tile_width=0, tile_height=0, overlap=64,
                           context_padding=64, traversal='snake', overlap_mode='context_only',
                           blend_mode='hard', context_source='composited',
                           context_windows=None, tone_match=False):
@@ -75,6 +84,8 @@ def build_processing_plan(width, height, frames, *, method='full_frame', scale=1
     info = H3LatentInfo((), (), width, height, frames, 24, 32000, 40, 1)
     geometry = plan_latent_upscale_geometry(info, scale=scale)
     w, h = geometry.target_width, geometry.target_height
+    auto = [name for name, value in (('tile_width', tile_width), ('tile_height', tile_height)) if not value]
+    tile_width, tile_height = resolve_tile_size(w, h, tile_width, tile_height)
     spatial = None
     if method != 'full_frame':
         # Keep a preview bounded before invoking the spatial planner (which also
@@ -85,7 +96,7 @@ def build_processing_plan(width, height, frames, *, method='full_frame', scale=1
         count_x = max(1, math.ceil((w-tile_width)/(tile_width-overlap)) + 1)
         count_y = max(1, math.ceil((h-tile_height)/(tile_height-overlap)) + 1)
         if count_x * count_y > 1024:
-            raise MMH3ResourceError('Processing preview supports up to 1024 tiles; increase tile size')
+            raise MMH3ResourceError('Processing plan supports up to 1024 tiles; increase tile size')
         spatial = plan_spatial_tiles(target_width=w, target_height=h, frames=frames,
             tile_width=tile_width, tile_height=tile_height, overlap=overlap,
             context_padding=context_padding, traversal=traversal, overlap_mode=overlap_mode,
@@ -116,7 +127,7 @@ def build_processing_plan(width, height, frames, *, method='full_frame', scale=1
         target=dict(width=w, height=h, frames=frames, fps=24, seconds=frames / 24),
         settings=dict(method=method, scale=scale, tile_width=tile_width, tile_height=tile_height,
                       overlap=overlap, tone_match=bool(tone_match)),
-        context_settings=settings,
+        auto_settings=auto, context_settings=settings,
         windows=[win.to_dict() for win in windows], temporal_overlaps=temporal,
         spatial_plan=tiles, spatial_overlaps=spatial_overlaps,
         counts=dict(windows=len(windows), tiles_per_window=len(spatial.tiles) if spatial else 1,
@@ -134,7 +145,7 @@ def processing_plan_for_packet(packet, **settings):
     from .h3 import validate_h3_av_latent
     resource = packet.get_primary('latent')
     if resource is None:
-        raise MMH3ResourceError('Processing preview requires a primary H3 AV latent')
+        raise MMH3ResourceError('Refinement requires a primary H3 AV latent')
     info = validate_h3_av_latent(packet.ref(resource['id']).materialize())
     report = build_processing_plan(info.width, info.height, info.frames, **settings)
     report['source_identity'] = dict(packet_id=packet.manifest['id'], resource_id=resource['id'],
@@ -142,11 +153,30 @@ def processing_plan_for_packet(packet, **settings):
     return report
 
 
-def processing_plan_summary(report):
+def processing_plan_record(report):
+    """The plan as provenance: actual settings and counts, without per-tile coordinates."""
+    record = {k: v for k, v in report.items() if k not in ('spatial_plan', 'spatial_overlaps')}
+    spatial = report['spatial_plan']
+    record['tile'] = None if spatial is None else {k: spatial['tile'][k] for k in (
+        'actual_overlap_x', 'actual_overlap_y', 'context_padding')}
+    return record
+
+
+def processing_plan_summary(report, detail=True):
     target, counts, work = report['target'], report['counts'], report['work']
     lines = [f"{target['width']}×{target['height']} · {target['frames']} frames · {target['seconds']:.2f} s / 24 FPS",
              f"{counts['windows']} window(s) × {counts['tiles_per_window']} tile(s) · {counts['pieces_per_denoise_evaluation']} pieces per denoise evaluation",
              f"Repeated processing: +{work['extra_work_percent']:.1f}% (geometry proxy; not runtime/VRAM)"]
+    if not detail:
+        settings = report['settings']
+        if report['spatial_plan']:
+            tile = report['spatial_plan']['tile']
+            source = ' (Auto)' if report.get('auto_settings') else ''
+            lines.append(f"Tiles {settings['tile_width']}×{settings['tile_height']} px{source} · overlap X "
+                         f"{tile['actual_overlap_x']['min']}–{tile['actual_overlap_x']['max']}, Y "
+                         f"{tile['actual_overlap_y']['min']}–{tile['actual_overlap_y']['max']} px · tone match "
+                         + ('on' if settings['tone_match'] else 'off'))
+        return '\n'.join(lines)
     for item in report['temporal_overlaps'][:64]:
         lines.append(f"Window overlap: [{item['frame_range'][0]}, {item['frame_range'][1]}) · {item['frames']} frames")
     if len(report['temporal_overlaps']) > 64:
@@ -169,16 +199,3 @@ def processing_plan_summary(report):
     lines.append('Tone correction: ' + ('On (tile overlaps)' if report['settings']['tone_match'] else 'Off'))
     return '\n'.join(lines)
 
-
-def read_processing_plan(packet, plan_json, context_windows=None):
-    import json
-    try:
-        report = json.loads(plan_json)
-        if not isinstance(report, dict) or report.get('contract') != 'mmh3_processing_plan_v1':
-            raise ValueError('unknown contract')
-        expected = processing_plan_for_packet(packet, **report['settings'], context_windows=context_windows)
-    except (TypeError, KeyError, ValueError) as exc:
-        raise MMH3ResourceError('Invalid processing plan; run H3 Processing Plan again') from exc
-    if report != expected:
-        raise MMH3ResourceError('Processing plan source, geometry or H3 Engine changed; preview the plan again')
-    return report
