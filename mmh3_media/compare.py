@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .av_sync_score import latent_divergence
 from .core import MMH3Media
+from .errors import MMH3ResourceError
 
 
 def _clean_manifest(packet: MMH3Media, *, include_preview: bool) -> dict[str, Any]:
@@ -59,3 +61,14 @@ def compare_packets(a: MMH3Media, b: MMH3Media, *, include_preview: bool = False
             else f"Differences: {len(packet_fields)} packet field(s), {len(resources)} resource(s), history_equal={history_equal}."
         ),
     }
+
+
+def compare_packet_latents(a: MMH3Media, b: MMH3Media, *, tolerance: float = 1e-3) -> dict[str, Any]:
+    """Where two takes differ along time, per stream; loads only the primary latents."""
+    ra, rb = a.get_primary("latent"), b.get_primary("latent")
+    if ra is None or rb is None:
+        return {"ready": False, "reason": "both takes need a primary H3 latent"}
+    try:
+        return latent_divergence(a.ref(ra["id"]).materialize(), b.ref(rb["id"]).materialize(), tolerance=tolerance)
+    except MMH3ResourceError as exc:
+        return {"ready": False, "reason": str(exc)}
