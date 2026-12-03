@@ -73,7 +73,7 @@ class MMH3LongVideoStudio(io.ComfyNode):
                     tooltip="fixed: equal scene lengths. audio_aware: end scenes on speech pauses or music beats of the master audio. Applies when the project is created."),
                 io.String.Input("candidate_id", default="", advanced=True, tooltip="Take for accept/retake; the take picker fills this automatically."),
                 io.Image.Input("image", optional=True), io.Audio.Input("audio", optional=True),
-                MMH3.Input("references", optional=True, tooltip="Optional reference library from H3 Reference Cards. Frozen when creating the project; scene selections are edited in Project Manager."),
+                MMH3.Input("references", optional=True, tooltip="Optional reference library: a packet with references added by MMH3 Add Reference. Frozen when creating the project; scene selections are edited in Project Manager."),
                 io.String.Input("engine", force_input=True, optional=True,
                     tooltip="Optional H3 Engine: its selected model files replace Auto. Studio samples with its own steps. Models are frozen when the project is created; "
                             "later runs refuse an H3 Engine that selects other files."),

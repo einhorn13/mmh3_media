@@ -1,10 +1,10 @@
 import { app } from "/scripts/app.js";
 import { findUpstream, setWidgetValue, upstream } from "./mmh3_ui_common.js";
 
-// H3 Continue is the compact form of Prepare Segment; Save Result of MMH3 Save.
-const PREPARE = new Set(["MMH3H3SegmentPrepare", "MMH3F02Continue"]);
+// H3 Continue prepares the segment; Save Result is the compact form of MMH3 Save.
+const PREPARE = new Set(["MMH3F02Continue"]);
 const SAVE = new Set(["MMH3Save", "MMH3F01Save"]);
-const summaries = new Set([...PREPARE, "MMH3SegmentReview", "MMH3H3ContinuationHandover", "MMH3VideoUpscale", "MMH3H3StitchUpscale"]);
+const summaries = new Set([...PREPARE, "MMH3SegmentReview", "MMH3H3ContinuationHandover", "MMH3H3StitchUpscale"]);
 
 const findSource = findUpstream;
 const setValue = (node, name, value) => setWidgetValue(app, node, name, value);
@@ -16,7 +16,7 @@ function syncSegmentHelpers(node) {
     for (const [input, role, enabled] of [
         ["chain_packet", "reroll_chain", action === "Reroll accepted"],
         // H3 Continue reanchors through New scene when an image is connected.
-        ["reanchor_image", "reanchor_image", action === (node.comfyClass === "MMH3F02Continue" ? "New scene" : "Reanchor")],
+        ["reanchor_image", "reanchor_image", action === "New scene"],
     ]) {
         const helper = upstream(node, input);
         if (helper?.properties?.mmh3_segment_helper !== role) continue;

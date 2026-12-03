@@ -214,83 +214,13 @@ class MMH3BridgeMiddle(io.ComfyNode):
         return io.NodeOutput(out, result)
 
 
-class MMH3MaskTimeline(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(node_id="MMH3MaskTimeline", is_deprecated=True, display_name="MMH3 Mask Timeline", category=CATEGORY + "/Continue",
-            description="Store a static mask or a tracked MASK batch with its FPS and source start, so every "
-                        "segment and repeated context selects the mask shown at the same source instant.",
-            inputs=[MMH3.Input("packet"), io.Mask.Input("mask"),
-                    io.Combo.Input("mode", options=["tracked", "static"], default="tracked",
-                                   tooltip="tracked: one mask per source frame at mask_fps. static: one mask for every frame."),
-                    io.Float.Input("mask_fps", default=24.0, min=0.1, max=240.0, step=0.001,
-                                   tooltip="Frame rate of the tracked MASK batch (for example the source video FPS)."),
-                    io.Float.Input("source_start_seconds", default=0.0, min=0.0, max=86400.0, step=0.001,
-                                   tooltip="Timeline instant of mask frame 0, on the same clock as Follow timeline references."),
-                    io.String.Input("name", default="mask_track", advanced=True)],
-            outputs=[MMH3.Output("packet"), io.String.Output("resource_id")])
-
-    @classmethod
-    def execute(cls, packet, mask, mode, mask_fps, source_start_seconds, name="mask_track"):
-        from .mask_timeline import build_mask_timeline
-        timeline = build_mask_timeline(mask, mode=mode, fps=float(mask_fps), source_start_seconds=float(source_start_seconds))
-        out, rid = _packet(packet).put_with_id(mask, kind="mask", role="control", name=str(name or "mask_track"),
-            extensions={"minimax_h3": {"mask_timeline": timeline.as_dict()}})
-        return io.NodeOutput(out, rid)
-
-
-class MMH3MaskForSegment(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(node_id="MMH3MaskForSegment", is_deprecated=True, display_name="MMH3 Mask For Segment", category=CATEGORY + "/Continue",
-            description="Select the stored mask for this segment's source interval (never stretched) and size it "
-                        "to the latent. Connect MASK to MMH3 AV Edit Policy; preview shows the effective mask.",
-            inputs=[MMH3.Input("packet"),
-                    io.Latent.Input("latent", optional=True,
-                                    tooltip="H3 AV latent of the segment; sets frames and size. Without it, frames is used."),
-                    io.Int.Input("frames", default=121, min=1, max=100000, optional=True),
-                    io.Float.Input("segment_start_seconds", default=-1.0, min=-1.0, max=86400.0, step=0.001, optional=True,
-                                   tooltip="-1 follows the packet AV timeline (continuations reuse the parent context interval)."),
-                    io.String.Input("resource_id", default="", optional=True, advanced=True,
-                                    tooltip="Mask resource; empty selects the last mask stored by MMH3 Mask Timeline.")],
-            outputs=[io.Mask.Output("mask"), io.Image.Output("preview"), io.String.Output("info_json")])
-
-    @classmethod
-    def execute(cls, packet, latent=None, frames=121, segment_start_seconds=-1.0, resource_id=""):
-        from .h3 import validate_h3_av_latent
-        from .mask_timeline import mask_preview, mask_timeline_from_resource, segment_window, select_segment_mask
-        value = _packet(packet)
-        rid = str(resource_id or "").strip()
-        if not rid:
-            timed = [r for r in value.resources() if r["kind"] == "mask"
-                     and (r.get("extensions") or {}).get("minimax_h3", {}).get("mask_timeline")]
-            if not timed:
-                raise MMH3ResourceError("Packet has no timed mask; add one with MMH3 Mask Timeline")
-            rid = timed[-1]["id"]
-        resource = value.get_by_id(rid)
-        if resource is None or resource["kind"] != "mask":
-            raise MMH3ResourceError(f"Mask resource {rid!r} was not found")
-        height = width = None
-        if latent is not None:
-            info = validate_h3_av_latent(latent, strict_audio_length=True)
-            if info.frames is None:
-                raise MMH3ResourceError("Mask selection requires the H3 temporal grid")
-            frames, height, width = info.frames, info.height, info.width
-        start = None if segment_start_seconds is None or segment_start_seconds < 0 else float(segment_start_seconds)
-        window = segment_window(value, int(frames), start)
-        mask, report = select_segment_mask(value.ref(rid).materialize(), mask_timeline_from_resource(resource), window,
-                                           height=height, width=width)
-        report["resource_id"] = rid
-        return io.NodeOutput(mask, mask_preview(mask), json.dumps(report, ensure_ascii=False, indent=2))
-
-
 class MMH3RepairSegmentPlan(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="MMH3RepairSegmentPlan", display_name="MMH3 Repair Segment Plan", category=CATEGORY + "/Continue",
             description="Regenerate one time interval of an H3 clip while the rest stays protected. Shows the effective "
                         "boundaries after rounding to VAE frame groups before sampling. Sample the latent, then use "
-                        "MMH3 AV Protection Restore and MMH3 Repair Compare.",
+                        "MMH3 AV Protection Restore.",
             inputs=[MMH3.Input("packet"), io.Latent.Input("latent"),
                     io.Combo.Input("mode", options=["replace", "masked", "seam"], default="replace",
                                    tooltip="replace: whole frames. masked: only the mask area. seam: a window centred on start_seconds."),
@@ -332,26 +262,3 @@ class MMH3RepairSegmentPlan(io.ComfyNode):
             value = value.set_extension_value("minimax_h3", "audio_preservation", {"enabled": False})
         return io.NodeOutput(value, out, json.dumps(report, ensure_ascii=False, indent=2),
                              ui=ui.PreviewText(repair_summary(report)))
-
-
-class MMH3RepairCompare(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(node_id="MMH3RepairCompare", is_deprecated=True, display_name="MMH3 Repair Compare", category=CATEGORY + "/Continue",
-            description="Side-by-side original | repaired frames and seam metrics, to check both seams before accepting.",
-            inputs=[io.Image.Input("original"), io.Image.Input("repaired"),
-                    io.String.Input("repair_info_json", default="{}", force_input=True)],
-            outputs=[io.Image.Output("comparison"), io.String.Output("metrics_json")], is_output_node=True)
-
-    @classmethod
-    def execute(cls, original, repaired, repair_info_json):
-        from comfy_api.latest import ui
-        from .segment_repair import compare_repair
-        try:
-            report = json.loads(repair_info_json or "{}")
-        except json.JSONDecodeError as exc:
-            raise MMH3ResourceError(f"repair_info_json is invalid: {exc}") from exc
-        comparison, metrics = compare_repair(original, repaired, report)
-        seams = ", ".join(f"{s['seconds']:.2f}s x{s['ratio']}" for s in metrics["seams"]) or "none"
-        text = f"Seam jump vs. source motion: {seams}; protected drift {metrics['protected_mean_abs_diff']:.4f}"
-        return io.NodeOutput(comparison, json.dumps(metrics, ensure_ascii=False, indent=2), ui=ui.PreviewText(text))

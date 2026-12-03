@@ -213,15 +213,6 @@ class ConditioningMemory:
             self.hits = self.misses = 0
             self.skips, self.last_skip_reason = 0, None
 
-    def configure(self, max_bytes, max_entries):
-        """Set a process-wide budget and immediately evict entries over it."""
-        with self._lock:
-            self.max_bytes = max(0, int(max_bytes))
-            self.max_entries = max(0, int(max_entries))
-            while self._entries and (len(self._entries) > self.max_entries
-                    or sum(entry[0] for entry in self._entries.values()) > self.max_bytes):
-                self._entries.popitem(last=False)
-
     def stats(self):
         with self._lock:
             return {"entries": len(self._entries), "bytes": sum(e[0] for e in self._entries.values()),

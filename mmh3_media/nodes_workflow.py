@@ -7,27 +7,9 @@ import logging
 from .node_support import CATEGORY, MMH3, _packet, io, ui
 from .errors import MMH3ResourceError
 from .keyframes import prepare_keyframe
-from .reference_cards import apply_reference_cards
 from .engine_selection import parse_engine_config, resolve_engine_assets
 
 LOGGER = logging.getLogger(__name__)
-
-
-class MMH3KeyframePrepare(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(node_id="MMH3KeyframePrepare", is_deprecated=True, display_name="H3 Prepare Keyframe", category=CATEGORY + "/Generate",
-            description="Preview the exact pixel canvas before connecting a first or last frame. crop preserves proportions and trims edges; contain adds borders; stretch is explicit.",
-            inputs=[io.Image.Input("image"), io.Int.Input("width", default=1344, min=32, max=4096, step=32),
-                    io.Int.Input("height", default=768, min=32, max=4096, step=32),
-                    io.Combo.Input("fit", options=["crop", "contain", "stretch"], default="crop"),
-                    io.Float.Input("background", default=0.0, min=0.0, max=1.0, step=0.05)],
-            outputs=[io.Image.Output("image"), io.String.Output("info_json")])
-
-    @classmethod
-    def execute(cls, image, width, height, fit="crop", background=0.0):
-        prepared, report = prepare_keyframe(image, width, height, fit, background)
-        return io.NodeOutput(prepared, json.dumps(report), ui=ui.PreviewImage(prepared))
 
 
 class MMH3PacketKeyframes(io.ComfyNode):
@@ -60,31 +42,6 @@ class MMH3PacketKeyframes(io.ComfyNode):
             previews.extend(ui.PreviewImage(image[:1]).as_dict()["images"])
         out = out.set_extension_value("minimax_h3", "keyframe_preparation", reports)
         return io.NodeOutput(out, json.dumps(reports), ui={"images": previews})
-
-
-class MMH3ReferenceCards(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(node_id="MMH3ReferenceCards", is_deprecated=True, display_name="H3 Reference Cards", category=CATEGORY + "/References",
-            description="Visual aliases, roles, scene activation and optional Follow timeline windows for video references. Queue once to discover connected references. Encoder-only affects every reference in this packet, not individual cards.",
-            inputs=[MMH3.Input("packet"), io.String.Input("scene_id", default="scene_1"),
-                    io.Combo.Input("conditioning", options=["encoder_and_vae", "encoder_only"], default="encoder_and_vae"),
-                    io.String.Input("cards_json", default="[]", multiline=True, advanced=True),
-                    io.String.Input("prompt", default="", multiline=True, tooltip="Blank inherits the packet prompt; @aliases compile to native media labels.")],
-            outputs=[MMH3.Output("packet"), io.String.Output("prompt"), io.String.Output("report_json")])
-
-    @classmethod
-    def execute(cls, packet, scene_id="scene_1", conditioning="encoder_and_vae", cards_json="[]", prompt=""):
-        out, compiled, report = apply_reference_cards(_packet(packet), cards_json, scene_id, prompt, conditioning)
-        # Image previews are saved by ComfyUI; only reference images are thumbnails.
-        from .archive import get_resource_payload
-        for card in report["cards"]:
-            if card["kind"] == "image":
-                images = get_resource_payload(out, out.get_by_id(card["resource_id"]))
-                from .keyframes import prepare_keyframe
-                thumbnail, _ = prepare_keyframe(images[:1], 256, 256, "contain")
-                card["preview"] = ui.PreviewImage(thumbnail).as_dict()["images"][0]
-        return io.NodeOutput(out, compiled, json.dumps(report, ensure_ascii=False), ui={"mmh3_reference_cards": [report]})
 
 
 class MMH3H3Refine(io.ComfyNode):

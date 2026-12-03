@@ -62,5 +62,3 @@ Run `generate` again with the same project name to resume after a restart; finis
 | Join clips | Open [Stitch](example_workflows/mmh3_stitch.json) to join clips with a cut or crossfade. |
 
 The [example workflows](example_workflows) also include [pose guidance](example_workflows/mmh3_control.json) and [inpainting](example_workflows/mmh3_inpaint.json). For batch jobs, use the [API templates](example_workflows/automation) with `python automation_runner.py --help`.
-
-The nodes MMH3 Compare, MMH3 Export, MMH3 Preview, H3 Conditioning Cache, H3 Prepare Keyframe, MMH3 Mask Timeline, MMH3 Mask For Segment, MMH3 Repair Compare, MMH3 Unpack, MMH3 Video Upscale, H3 Reference Cards, Prepare H3 Segment, MMH3 Preflight, MMH3 Reference Report, H3 Reference Image Size and Video Reference · Timeline are deprecated and will be removed in the next release.

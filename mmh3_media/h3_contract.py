@@ -102,41 +102,6 @@ def h3_latent_contract_from_resource(resource: Mapping[str, Any]) -> dict[str, A
     return validate_h3_latent_contract(latent)
 
 
-def validate_h3_geometry_state(contract: Mapping[str, Any], *, width: int | None = None, height: int | None = None) -> None:
-    c = validate_h3_latent_contract(contract)
-    if c["binding"]["geometry"] != "bound":
-        raise MMH3ResourceError(f"H3 latent geometry binding is {c['binding']['geometry']!r}, not bound")
-    canvas = c["canvas"]
-    if width is not None and canvas["width"] != width:
-        raise MMH3ResourceError(f"H3 latent width {canvas['width']} does not match target {width}")
-    if height is not None and canvas["height"] != height:
-        raise MMH3ResourceError(f"H3 latent height {canvas['height']} does not match target {height}")
-
-
-def validate_h3_continuation_compatibility(contract: Mapping[str, Any]) -> None:
-    c = validate_h3_latent_contract(contract)
-    if c["origin"] != "sampler_output":
-        raise MMH3ResourceError(f"H3 continuation requires sampler_output provenance; got {c['origin']!r}")
-    if c["batch"] != 1:
-        raise MMH3ResourceError("H3 continuation currently requires batch=1")
-    if c["timeline"]["temporal_grid"] != H3_TEMPORAL_GRID:
-        raise MMH3ResourceError("H3 continuation requires the stock 17k+5 temporal grid")
-    validate_h3_geometry_state(c)
-    if c["binding"]["time"] != "bound":
-        raise MMH3ResourceError(f"H3 continuation requires bound time state; got {c['binding']['time']!r}")
-    if c["timeline"].get("absolute_start_frame") is None:
-        raise MMH3ResourceError("H3 continuation requires explicit absolute_start_frame")
-
-
-def validate_h3_refine_compatibility(contract: Mapping[str, Any], *, width: int | None = None, height: int | None = None) -> None:
-    c = validate_h3_latent_contract(contract)
-    if c["origin"] != "sampler_output":
-        raise MMH3ResourceError(f"H3 high-sigma refine requires sampler_output provenance; got {c['origin']!r}")
-    validate_h3_geometry_state(c, width=width, height=height)
-    if c["binding"]["time"] != "bound":
-        raise MMH3ResourceError(f"H3 refine requires bound time state; got {c['binding']['time']!r}")
-
-
 def stale_h3_geometry_contract(contract: Mapping[str, Any], *, width: int, height: int) -> dict[str, Any]:
     c = validate_h3_latent_contract(contract)
     c["canvas"] = {"width": int(width), "height": int(height)}

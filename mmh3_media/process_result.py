@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from .archive import get_resource_payload
 from .core import MMH3Media
 from .errors import MMH3ResourceError
 from .h3 import validate_h3_av_latent, validate_h3_latent_origin
@@ -38,24 +37,6 @@ class PackedH3Result:
     def summary(self) -> str:
         resources = ", ".join(f"{role}={resource_id}" for role, resource_id in self.resource_ids.items())
         return f"PACKED · {self.operation} · mode={self.mode or 'unspecified'} · {resources}"
-
-
-@dataclass(frozen=True)
-class PrimaryPacketView:
-    latent: Any
-    video: Any
-    audio: Any
-    first_frame: Any
-    last_frame: Any
-    resource_ids: Mapping[str, str]
-    generation: Mapping[str, Any]
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "resource_ids": dict(self.resource_ids),
-            "has": {key: key in self.resource_ids for key in ("latent", "video", "audio", "first_frame", "last_frame")},
-            "generation": deep_copy_json(dict(self.generation)),
-        }
 
 
 def _selected_input_resource_ids(process_info: Mapping[str, Any]) -> list[str]:
@@ -244,10 +225,6 @@ def pack_h3_result(
         )
         out = out.set_primary(kind, resource_ids[key])
 
-    if video is not None or audio is not None:
-        from .decoded_upscale import discard_stale_delivery
-        out = discard_stale_delivery(out)
-
     for key, payload, usage, order in (("first_frame", first_frame, "first_frame", 0), ("last_frame", last_frame, "last_frame", 1)):
         if payload is None:
             continue
@@ -336,26 +313,3 @@ def pack_h3_result(
 
     out = cache_materialized_previews(out, result_ids=resource_ids)
     return PackedH3Result(out, resource_ids, operation, mode)
-
-
-def unpack_primary(packet: MMH3Media) -> PrimaryPacketView:
-    """Materialize explicit primary AV resources and H3 first/last context resources."""
-    if not isinstance(packet, MMH3Media):
-        raise MMH3ResourceError("Expected an MMH3_MEDIA packet")
-    payloads: dict[str, Any] = {"latent": None, "video": None, "audio": None, "first_frame": None, "last_frame": None}
-    resource_ids: dict[str, str] = {}
-    for kind in ("latent", "video", "audio"):
-        descriptor = packet.get_primary(kind)
-        if descriptor is not None:
-            payloads[kind] = get_resource_payload(packet, descriptor)
-            resource_ids[kind] = descriptor["id"]
-    for key in ("first_frame", "last_frame"):
-        descriptor = find_context_resource(packet, key)
-        if descriptor is not None:
-            payloads[key] = get_resource_payload(packet, descriptor)
-            resource_ids[key] = descriptor["id"]
-    return PrimaryPacketView(
-        latent=payloads["latent"], video=payloads["video"], audio=payloads["audio"],
-        first_frame=payloads["first_frame"], last_frame=payloads["last_frame"],
-        resource_ids=resource_ids, generation=deep_copy_json(packet.manifest.get("generation", {})),
-    )

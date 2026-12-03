@@ -6,7 +6,7 @@ from .latent_stitch import inspect_h3_latent_stitch_packets, stitch_h3_continuat
 import json
 from .node_support import CATEGORY, MMH3, _packet, io
 from .errors import MMH3ResourceError
-from .process_result import pack_h3_result, unpack_primary
+from .process_result import pack_h3_result
 from .stitch import inspect_stitch_packets
 from .streaming_stitch import build_streaming_stitch, materialize_streaming_segment
 from .nodes_delivery import LOUDNESS_OPTIONS, LOUDNESS_TOOLTIP
@@ -213,70 +213,3 @@ class MMH3H3LatentStitch(io.ComfyNode):
         out = packed.packet.set_extension_value("mmh3_media", "assembly", report)
         return io.NodeOutput(out, result.latent, result.plan.summary(),
                              json.dumps(report, ensure_ascii=False, indent=2))
-
-
-class MMH3Unpack(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="MMH3Unpack", is_deprecated=True,
-            display_name="MMH3 Unpack",
-            category=CATEGORY + "/Advanced",
-            description="Explicit interoperability escape hatch. Materializes primary singleton resources; use typed Get nodes when only one heavy resource is needed.",
-            inputs=[MMH3.Input("packet")],
-            outputs=[
-                io.Latent.Output("latent"),
-                io.Video.Output("video"),
-                io.Audio.Output("audio"),
-                io.Image.Output("first_frame"),
-                io.Image.Output("last_frame"),
-                io.Boolean.Output("has_latent"),
-                io.Boolean.Output("has_video"),
-                io.Boolean.Output("has_audio"),
-                io.Boolean.Output("has_first_frame"),
-                io.Boolean.Output("has_last_frame"),
-                io.String.Output("prompt"),
-                io.Int.Output("seed"),
-                io.Int.Output("width"),
-                io.Int.Output("height"),
-                io.Int.Output("frames"),
-                io.Float.Output("fps"),
-                io.String.Output("info_json"),
-            ],
-        )
-
-    @classmethod
-    def execute(cls, packet) -> io.NodeOutput:
-        view = unpack_primary(_packet(packet))
-        generation = view.generation
-
-        def integer(name: str) -> int:
-            try:
-                return int(generation.get(name) or 0)
-            except (TypeError, ValueError):
-                return 0
-
-        try:
-            fps = float(generation.get("fps") or 0.0)
-        except (TypeError, ValueError):
-            fps = 0.0
-        has = {role: role in view.resource_ids for role in ("latent", "video", "audio", "first_frame", "last_frame")}
-        return io.NodeOutput(
-            view.latent,
-            view.video,
-            view.audio,
-            view.first_frame,
-            view.last_frame,
-            has["latent"],
-            has["video"],
-            has["audio"],
-            has["first_frame"],
-            has["last_frame"],
-            str(generation.get("prompt") or ""),
-            integer("seed"),
-            integer("width"),
-            integer("height"),
-            integer("frames"),
-            fps,
-            json.dumps(view.to_dict(), ensure_ascii=False, indent=2),
-        )

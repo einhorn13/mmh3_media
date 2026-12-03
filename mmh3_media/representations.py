@@ -322,18 +322,6 @@ def encode_representation_payload(payload: Any, record: Mapping[str, Any]) -> tu
     return body, actual_media, metadata
 
 
-def decode_image_representation(body: bytes) -> torch.Tensor:
-    if len(body) > MAX_REPRESENTATION_BYTES:
-        raise MMH3ResourceError("Representation payload exceeds preview safety limit")
-    with Image.open(io.BytesIO(body)) as image:
-        if image.mode not in ("L", "RGB", "RGBA"):
-            image = image.convert("RGB")
-        arr = np.asarray(image).copy()
-    if arr.ndim == 2:
-        arr = arr[..., None]
-    return torch.from_numpy(arr).to(dtype=torch.float32).div_(255.0).unsqueeze(0)
-
-
 __all__ = [
     "PACKET_TARGET",
     "REPRESENTATION_KINDS",
@@ -347,5 +335,4 @@ __all__ = [
     "best_representation",
     "canonical_representation_path",
     "encode_representation_payload",
-    "decode_image_representation",
 ]

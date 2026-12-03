@@ -16,11 +16,10 @@ NODE_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("nodes_processing", ("MMH3ProcessingPlan",)),
     ("nodes_f01", (
         "MMH3H3Engine", "MMH3F01Generate", "MMH3F01Save", "MMH3F02Continue", "MMH3H3Edit",
-        "MMH3H3Control", "MMH3H3Redecode", "MMH3H3CacheSettings", "MMH3H3LatentCheckpoint",
+        "MMH3H3Control", "MMH3H3Redecode", "MMH3H3LatentCheckpoint",
     )),
     ("nodes_workflow", (
-        "MMH3KeyframePrepare",
-        "MMH3PacketKeyframes", "MMH3ReferenceCards", "MMH3H3Refine", "MMH3RefineMaskRestore",
+        "MMH3PacketKeyframes", "MMH3H3Refine", "MMH3RefineMaskRestore",
     )),
     ("nodes_audio_preservation", (
         "MMH3H3AudioPreservationPrepare", "MMH3H3AudioPreservationFinish",
@@ -37,24 +36,17 @@ NODE_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         "MMH3AVEditPolicy", "MMH3AVProtectionRestore", "MMH3TwoClipAVBridge",
         "MMH3SceneReferences", "MMH3ReferenceAlias",
         "MMH3AVEditAudio", "MMH3BridgeMiddle",
-        "MMH3MaskTimeline", "MMH3MaskForSegment", "MMH3RepairSegmentPlan", "MMH3RepairCompare",
+        "MMH3RepairSegmentPlan",
     )),
     ("nodes_packet", (
         "MMH3Create", "MMH3Load", "MMH3Save", "MMH3AddReference", "MMH3Put", "MMH3Remove", "MMH3Metadata", "MMH3H3RefineLoRAs",
     )),
-    ("nodes_inspection", (
-        "MMH3Preflight",
-    )),
-    ("nodes_references", (
-        "MMH3ReferenceConfigure", "MMH3VideoReferenceSettings", "MMH3ReferenceReport",
-        )),
+    ("nodes_references", ("MMH3ReferenceConfigure",)),
     ("nodes_conditioning", (
         "MMH3H3VideoReference", "MMH3H3ReferenceImageResize", "MMH3H3AutoCondition",
         "MMH3H3ContinuationCondition", "MMH3PackH3Result",
     )),
-    ("nodes_settings", (
-        "MMH3H3GenerationSettings", "MMH3H3ReferenceImageSettings",
-    )),
+    ("nodes_settings", ("MMH3H3GenerationSettings",)),
     ("nodes_batch", (
         "MMH3BatchInputPlan", "MMH3BatchPreQueueEstimate", "MMH3BatchNormalizeImport",
     )),
@@ -75,21 +67,17 @@ NODE_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     )),
     ("nodes_reframe", ("MMH3H3Reframe",)),
     ("nodes_chain", (
-        "MMH3VideoStitch", "MMH3H3LatentStitch", "MMH3Unpack",
+        "MMH3VideoStitch", "MMH3H3LatentStitch",
     )),
-    ("nodes_segments", (
-        "MMH3H3SegmentPrepare", "MMH3SegmentReview",
-    )),
+    ("nodes_segments", ("MMH3SegmentReview",)),
     ("nodes_delivery", (
-        "MMH3H3DecoderInfo", "MMH3VideoUpscale", "MMH3SaveVideo", "MMH3H3VideoDecode", "MMH3H3DecodeVideo",
+        "MMH3H3DecoderInfo", "MMH3SaveVideo", "MMH3H3VideoDecode", "MMH3H3DecodeVideo",
         "MMH3CreateVideo",
     )),
     ("nodes_stitch_upscale", (
         "MMH3H3StitchUpscale", "MMH3H3StitchUpscaleAudio", "MMH3H3UpscaleAVRestore",
     )),
-    ("nodes_utility", (
-        "MMH3Export", "MMH3Compare", "MMH3Preview", "MMH3Get",
-    )),
+    ("nodes_utility", ("MMH3Get",)),
     ("nodes_upscale", (
         "MMH3H3LearnedUpscale", "MMH3H3LatentUpscalePrepare", "MMH3H3LatentUpscaleTarget", "MMH3H3LatentStitchUpscaleTarget",
         "MMH3H3UpscaleRefineSampling", "MMH3H3LatentUpscaleReport", "MMH3H3NativeTileRefine",

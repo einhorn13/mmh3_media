@@ -9,7 +9,7 @@ import { button, chainMethod, el, findUpstream, findWidget, setWidgetValue, upst
 const savedResults = new Map();
 
 // Compact workflows use H3 Continue and Save Result in place of the detailed nodes.
-const PREPARE = new Set(["MMH3H3SegmentPrepare", "MMH3F02Continue"]);
+const PREPARE = new Set(["MMH3F02Continue"]);
 const SAVE = new Set(["MMH3Save", "MMH3F01Save"]);
 const find = findUpstream;
 

@@ -30,7 +30,6 @@ REPAIR_MODES = ("replace", "masked", "seam")
 AUDIO_MODES = ("preserve", "regenerate", "follow_video", "new_line")
 LINE_FITS = ("cut", "stretch")
 LINE_SILENCE_PEAK = 1e-4  # -80 dBFS: a recording this quiet is a wrong or empty input
-_SEAM_BASELINE_RADIUS = 4
 
 
 def _seconds(value: float, label: str) -> float:
@@ -389,42 +388,7 @@ def deliver_repaired_audio(packet, decoded, audio_source):
     return {**original, "waveform": torch.where(gain > 0, mixed, waveform)}
 
 
-def _frame_jump(video: torch.Tensor, index: int) -> float:
-    return float((video[index] - video[index - 1]).abs().mean())
-
-
-def compare_repair(original: torch.Tensor, repaired: torch.Tensor, report: dict[str, Any]) -> tuple[torch.Tensor, dict[str, Any]]:
-    """Side-by-side IMAGE and seam metrics: the jump at each seam vs. nearby motion of the original."""
-    for label, value in (("original", original), ("repaired", repaired)):
-        if not isinstance(value, torch.Tensor) or value.ndim != 4:
-            raise MMH3ResourceError(f"{label} must be an IMAGE batch [frames,H,W,C]")
-    if original.shape != repaired.shape:
-        raise MMH3ResourceError(f"Original {tuple(original.shape)} and repaired {tuple(repaired.shape)} differ; "
-                                "a repair never changes duration or size")
-    if report.get("contract") != CONTRACT or report.get("frames") != original.shape[0]:
-        raise MMH3ResourceError("repair_info_json does not describe these frames")
-    frames = original.shape[0]
-    first, last = report["effective"]["start_frame"], report["effective"]["end_frame"]
-    original_f, repaired_f = original.float(), repaired.float()
-    seams = []
-    for boundary in report.get("seams", []):
-        lo, hi = max(1, boundary - _SEAM_BASELINE_RADIUS), min(frames, boundary + _SEAM_BASELINE_RADIUS + 1)
-        baseline = sorted(_frame_jump(original_f, i) for i in range(lo, hi))
-        median = baseline[len(baseline) // 2] if baseline else 0.0
-        jump = _frame_jump(repaired_f, boundary)
-        seams.append({"frame": boundary, "seconds": round(boundary / FPS, 4), "jump": round(jump, 6),
-                      "original_motion": round(median, 6), "ratio": round(jump / median, 3) if median > 0 else None})
-    outside = torch.ones(frames, dtype=torch.bool)
-    outside[first:last] = False
-    drift = float((repaired_f[outside] - original_f[outside]).abs().mean()) if outside.any() else 0.0
-    metrics = {"contract": "mmh3_segment_repair_compare_v1", "seams": seams,
-               "protected_mean_abs_diff": round(drift, 6),
-               "worst_seam_ratio": max((s["ratio"] for s in seams if s["ratio"] is not None), default=None)}
-    divider = original_f.new_ones((frames, original.shape[1], 4, original.shape[3]))
-    return torch.cat([original_f, divider, repaired_f], dim=2).clamp(0, 1), metrics
-
-
 __all__ = ["AUDIO_FADE_SECONDS", "AUDIO_MODES", "CONTRACT", "LINE_FITS", "REPAIR_MODES", "apply_new_line",
-           "check_repair_request", "compare_repair", "deliver_repaired_audio", "effective_interval",
+           "check_repair_request", "deliver_repaired_audio", "effective_interval",
            "encode_new_line", "plan_segment_repair", "prompt_line_interval", "repair_audio_gain", "repair_summary",
            "requested_interval", "splice_new_line"]

@@ -8,19 +8,11 @@ from .errors import MMH3ResourceError
 CONTRACT = "mmh3_video_reference_timeline_v1"
 
 
-def apply_video_reference_settings(packet, mode="keep", start_seconds=-1.0, video=None):
+def apply_video_reference_settings(packet, mode="keep", start_seconds=-1.0):
     if mode not in {"keep", "full", "follow_timeline"}:
         raise MMH3ResourceError("Choose keep, full or follow_timeline")
     if type(start_seconds) not in (int, float) or not math.isfinite(start_seconds) or (start_seconds < 0 and start_seconds != -1):
         raise MMH3ResourceError("Video source start must be -1 or finite and nonnegative")
-    if video is not None:
-        from .media_metadata import describe_media_payload
-        from .resource_model import descriptor_from_media_metadata
-        from .h3_resource_semantics import make_reference_contract
-        extensions = {"minimax_h3": {"reference": make_reference_contract(kind="video")}}
-        packet, _ = packet.put_with_id(video, kind="video", role="reference",
-            descriptor=descriptor_from_media_metadata("video", describe_media_payload(video, "video")),
-            extensions=extensions)
     for resource in packet.resources():
         if resource["role"] == "reference" and resource["kind"] == "video":
             packet = configure_video_reference_timing(packet, resource["id"], mode,

@@ -1227,32 +1227,3 @@ class MMH3H3Redecode(io.ComfyNode):
                             operation="redecode", mode=decode_mode, status="Decoded existing latent without sampling",
                             process_info_json="{}", latent_origin=h3_latent_contract_from_resource(latent)["origin"])
         return io.NodeOutput(packed.out(0), decoded.out(0), expand=graph.finalize())
-
-
-class MMH3H3CacheSettings(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(node_id="MMH3H3CacheSettings", is_deprecated=True, display_name="H3 Conditioning Cache", category=CATEGORY + "/Advanced",
-            description="Optional process-wide memory cache budget. Connect before Generate. Zero disables it; reducing the budget evicts old entries.",
-            inputs=[MMH3.Input("packet"), io.Int.Input("memory_mb", default=256, min=0, max=65536),
-                    io.Int.Input("entries", default=4, min=0, max=1024)],
-            outputs=[MMH3.Output("packet"), io.String.Output("cache_info")], has_intermediate_output=True)
-
-    @classmethod
-    def fingerprint_inputs(cls, **_kwargs):
-        from .conditioning_reuse import conditioning_memory
-        stats = conditioning_memory.stats()
-        return (stats["max_bytes"], stats["max_entries"])
-
-    @classmethod
-    def execute(cls, packet, memory_mb=256, entries=4):
-        from .conditioning_reuse import conditioning_memory
-        from .node_support import ui
-        conditioning_memory.configure(int(memory_mb) * 1024 * 1024, entries)
-        stats = conditioning_memory.stats()
-        # This node runs before Generate, so hits/misses describe earlier runs.
-        summary = (f"Cache before this run: {stats['bytes'] / 1048576:.1f}/{memory_mb} MiB · "
-                   f"{stats['entries']}/{entries} entries · {stats['hits']} hits · {stats['misses']} misses")
-        if stats["last_skip_reason"]:
-            summary += f" · last skip: {stats['last_skip_reason']}"
-        return io.NodeOutput(_packet(packet), json.dumps(stats), ui=ui.PreviewText(summary))

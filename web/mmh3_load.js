@@ -152,7 +152,7 @@ app.registerExtension({
                         } else {
                             tile.disabled = true;
                             tile.append(element("div", "mmh3-gallery-placeholder", item.kind.toUpperCase()));
-                            tile.title += item.kind === "latent" ? " — No cached preview. Use MMH3 Preview with a compatible VAE." : " — No cached preview in this archive.";
+                            tile.title += " — No cached preview in this archive.";
                         }
                         const label = item.primary ? "Result · " + item.kind : item.name + " · " + (item.role || item.kind);
                         tile.append(element("span", "mmh3-gallery-label", label));

@@ -173,7 +173,7 @@ def review_segment(packet: MMH3Media, *, accept: bool = False,
                    chain_packet: MMH3Media | None = None) -> tuple[MMH3Media, str, str]:
     info = deep_copy_json(_namespace(packet).get("segment_plan"))
     if not isinstance(info, dict) or info.get("contract") != PLAN_CONTRACT:
-        raise MMH3ResourceError("Connect the result of Prepare H3 Segment")
+        raise MMH3ResourceError("Connect the result of H3 Continue")
     if info.get("state") == "accepted":
         report = validate_chain(packet, require_head_state=True)
         if not report.ready:
