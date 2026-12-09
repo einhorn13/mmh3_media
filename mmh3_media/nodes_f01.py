@@ -41,7 +41,7 @@ def _selected_profile(profile, family, checkpoint, lora_files, lora_config=""):
 def _preset_speed(profile):
     """Optimizations Off follows the preset's own optimizations, skipping backends this ComfyUI lacks."""
     from importlib.util import find_spec
-    from .sampling_presets import preset_optimizations
+    from .sampling_presets import EXPRESS_PROFILES, preset_optimizations
     label = profile.get("profile") if isinstance(profile, dict) else profile
     speed = preset_optimizations(label)
     if speed is None:
@@ -49,6 +49,8 @@ def _preset_speed(profile):
     import nodes as comfy_nodes
     available = getattr(comfy_nodes, "NODE_CLASS_MAPPINGS", {})
     if speed["attention"]["attention"] == "Sol (ComfyUI)" and "BlockSparseAttention" not in available:
+        if label in EXPRESS_PROFILES:
+            raise MMH3ResourceError("H3 Express Fast requires BlockSparseAttention. Update ComfyUI and comfy_kitchen.")
         LOGGER.warning("H3 Engine: %s skips Sol attention; this ComfyUI has no BlockSparseAttention", label)
         speed["attention"] = "Default"
     if speed["sage_attention"] != "disabled" and not (
@@ -83,17 +85,23 @@ def _build_engine(graph, config, task, *, source_packet=None):
     only when the source records some, because a packet literal is never cached.
     """
     from types import SimpleNamespace
+    from . import anyflow2
     from .fasth3_omniref import FASTH3_OMNIREF_PROFILE, is_omniref_checkpoint
     from .fasth3_v2 import is_fasth3_v2_checkpoint
     from .engine_features import context_settings, decoder_graph
-    from .sampling_presets import UI_PROFILE_NAMES
+    from .sampling_presets import EXPRESS_PROFILES, UI_PROFILE_NAMES
     family = "ref2va" if task == "ref2va" else "fl2va"
     requested = config.get("profile", "Auto")
     label = requested.get("profile") if isinstance(requested, dict) else requested
+    anyflow2.require_generation(config, "Generate", task)
+    if anyflow2.selected(config):
+        anyflow2.require_backend()
     omniref_profile = UI_PROFILE_NAMES.get(label, label) == FASTH3_OMNIREF_PROFILE
     # One report for every missing Auto file; an explicit choice comes from config["checkpoint"].
     assets = resolve_engine_assets(config, family, omniref=omniref_profile)
     checkpoint = assets["checkpoint"]
+    if anyflow2.selected(config):
+        anyflow2.check_base(checkpoint, family)
     warn_model_family(task, checkpoint)
     profile = _selected_profile(requested, family, checkpoint, folder_paths.get_filename_list("loras"), config.get("loras", ""))
     fast = is_fasth3_v2_checkpoint(checkpoint)
@@ -108,6 +116,19 @@ def _build_engine(graph, config, task, *, source_packet=None):
                                 'and choose Sol under Decoder VAE.')
     clip = graph.node("CLIPLoader", clip_name=assets['clip_name'], type="minimax", device="default")
     video_vae = graph.node("VAELoader", vae_name=assets['video_vae_name'])
+    sampler_id = "SamplerCustomAdvanced"
+    sampler_settings = {}
+    if label in EXPRESS_PROFILES:
+        import nodes as comfy_nodes
+        from .express_fast import SPEED_SETTINGS, lynnreal_decoder, speed_sampler_id
+        registry = comfy_nodes.NODE_CLASS_MAPPINGS
+        sampler_id = speed_sampler_id(registry)
+        sampler_settings = dict(SPEED_SETTINGS)
+        if "H3AdaLNLoRAFix" not in registry:
+            raise MMH3ResourceError("H3 Express Fast requires H3AdaLNLoRAFix from ComfyUI-PlagueKind-Nodes.")
+        if config.get("decoder_vae_name", "Same as encoder") == "Same as encoder":
+            config = dict(config, decoder_vae_name=lynnreal_decoder(folder_paths.get_filename_list("vae")))
+        config = dict(config, sampler_node=sampler_id, sampler_settings=sampler_settings, adaln_mode="port")
     decoder = decoder_graph(graph, video_vae.out(0), dict(config, video_vae_name=assets['video_vae_name']))
     audio_vae = graph.node("VAELoader", vae_name=assets['audio_vae_name'])
     sampling_inputs = dict(model=model.out(0), task_family=family, turbo_loras_json=config.get("loras", ""),
@@ -120,13 +141,17 @@ def _build_engine(graph, config, task, *, source_packet=None):
     if speed.get("speed") == "Off":
         speed = _preset_speed(profile) or speed
     attention = speed.get("attention", "Default") if speed.get("speed") == "Custom" else "Default"
-    optimization_inputs = dict(model=sampling.out(6), fp16_accumulation=speed.get("fp16_accumulation", "Default"),
+    sampling_model = sampling.out(6)
+    if label in EXPRESS_PROFILES:
+        sampling_model = graph.node("H3AdaLNLoRAFix", model=sampling_model, mode="port").out(0)
+    optimization_inputs = dict(model=sampling_model, fp16_accumulation=speed.get("fp16_accumulation", "Default"),
                                sage_attention=speed.get("sage_attention", "disabled"),
                                sage_allow_compile=speed.get("sage_allow_compile", False))
     optimization_inputs.update(_dynamic_inputs("attention", attention))
     optimized = graph.node("MMH3H3ModelOptimizations", **optimization_inputs)
     # base_model may still be patched (H3 Control); _sample applies the sigma shift last.
     return SimpleNamespace(family=family, checkpoint=checkpoint, profile=profile, fast=fast,
+                           sampler_id=sampler_id, sampler_settings=sampler_settings,
                            model_note=model_family_note(task, checkpoint),
                            clip=sampling.out(8) if source_packet is not None else clip.out(0),
                            video_vae=video_vae.out(0), audio_vae=audio_vae.out(0),
@@ -142,10 +167,14 @@ def _sample(graph, engine, conditioning, seed, latent):
     guider = graph.node("BasicGuider", model=model, conditioning=conditioning)
     noise = graph.node("RandomNoise", noise_seed=seed)
     sampler = graph.node("KSamplerSelect", sampler_name=engine.sampling.out(4))
-    sigmas = graph.node("MMH3H3Scheduler", model=model, scheduler=engine.sampling.out(5), steps=engine.sampling.out(1), denoise=1.0)
+    from .anyflow2 import selected, schedule_mode
+    if selected({"profile": getattr(engine, "profile", None)}):
+        sigmas = graph.node("AnyFlow2Sigmas", steps=4, mode=schedule_mode(engine.family))
+    else:
+        sigmas = graph.node("MMH3H3Scheduler", model=model, scheduler=engine.sampling.out(5), steps=engine.sampling.out(1), denoise=1.0)
     engine.executed_sigmas = sigmas.out(0)
-    return graph.node("SamplerCustomAdvanced", noise=noise.out(0), guider=guider.out(0), sampler=sampler.out(0),
-                      sigmas=sigmas.out(0), latent_image=latent).out(0)
+    return graph.node(engine.sampler_id, noise=noise.out(0), guider=guider.out(0), sampler=sampler.out(0),
+                      sigmas=sigmas.out(0), latent_image=latent, **engine.sampler_settings).out(0)
 
 
 def _provenance(engine):
@@ -247,6 +276,9 @@ def _apply_control(graph, engine, packet, packet_link, width, height, frames):
     config = get_control_configuration(packet)
     if config is None or config.strength == 0.0:
         return ""
+    from .anyflow2 import selected
+    if selected({"profile": getattr(engine, "profile", None)}):
+        raise MMH3ResourceError("AnyFlow 2.0 needs a plain H3 base model; disable H3 Control or select another sampling preset")
     stored = packet.manifest.get("extensions", {}).get("minimax_h3", {}).get("control_checkpoint", "Auto")
     inputs = dict(packet=packet_link, model=engine.base_model, vae=engine.video_vae, width=width, height=height,
                   target_frames=frames, control_checkpoint=select_control_checkpoint(stored, config.effective_algorithm))
@@ -291,9 +323,9 @@ class MMH3H3Engine(io.ComfyNode):
                 io.DynamicCombo.Input("speed", display_name="Optimizations", options=[
                     io.DynamicCombo.Option("Off", []),
                     io.DynamicCombo.Option("Custom", h3_optimization_inputs()),
-                ], tooltip="Off uses ComfyUI defaults, or the preset's own optimizations (Einhorn). Custom exposes attention, FP16 and SageAttention options."),
+                ], tooltip="Off uses the preset's optimizations, including Sol attention for H3 Express Fast and Einhorn. Custom exposes attention, FP16 and SageAttention options."),
                 io.Combo.Input("decoder_vae_name", display_name="Decoder VAE", options=["Same as encoder", "Sol Auto"] + folder_paths.get_filename_list("vae"), default="Same as encoder", optional=True, advanced=True,
-                               tooltip="VAE that decodes the result. Sol Auto uses an installed Sol decoder."),
+                               tooltip="H3 Express Fast uses the LynnReal light decoder by default. Choose a file to override the preset. Sol Auto uses an installed Sol decoder."),
                 io.Combo.Input("vae_compute_dtype", options=["default", "fp16", "bf16", "fp32"], default="default", optional=True, advanced=True,
                                tooltip="Precision of VAE encode/decode. default follows ComfyUI."),
                 io.DynamicCombo.Input("context_windows", options=[io.DynamicCombo.Option("Off", []),
@@ -409,6 +441,10 @@ class MMH3F01Generate(_EngineInput, io.ComfyNode):
         frames = int(overrides.get("frames") or generation.get("frames") or 73)
         packet, tail = _reframe_tail(packet, frames)
         graph = GraphBuilder()
+        from . import anyflow2
+        if anyflow2.selected(config):
+            from .resolution import resolve_packet
+            task = resolve_packet(packet, mode="ref2va" if task == "ref2va" else "auto").mode
         engine = _build_engine(graph, config, task)
         if engine.fast and (engine.family == "ref2va" or preserve):
             LOGGER.warning("FastH3 V2 was designed for text-to-video with generated audio; attempting the requested settings")
@@ -699,6 +735,8 @@ class MMH3F02Continue(_EngineInput, io.ComfyNode):
         options = options if isinstance(options, dict) else {"options": options}
         sound = sound if isinstance(sound, dict) else {"sound": sound}
         config = parse_engine_config(engine)
+        from .anyflow2 import require_generation
+        require_generation(config, "Continue")
         source = _packet(packet)
         video_timing, video_start = options.get("video_timing", "keep"), options.get("video_start_seconds", -1.0)
         if video_timing != "keep" or video_start != -1:
@@ -968,6 +1006,8 @@ class MMH3H3Edit(_EngineInput, io.ComfyNode):
         mode = mode if isinstance(mode, dict) else {"mode": mode}
         options = options if isinstance(options, dict) else {"options": options}
         config = parse_engine_config(engine)
+        from .anyflow2 import require_generation
+        require_generation(config, "Edit")
         source = _packet(packet)
         selected = mode.get("mode")
         donor = selected == "Video and audio" and packet_b is not None

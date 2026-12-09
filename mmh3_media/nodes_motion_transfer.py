@@ -31,6 +31,9 @@ class MMH3MotionTransfer(_EngineInput, io.ComfyNode):
         from comfy_execution.graph_utils import GraphBuilder
         from .core import MMH3Media
         from .inpaint_prepare import _temporal_resample_indexes
+        from .anyflow2 import require_generation
+        config = parse_engine_config(engine)
+        require_generation(config, "Motion Transfer")
         require_joint_masks()
         if any(n % 32 for n in (width, height, guide_width)):
             raise MMH3ResourceError("Panel dimensions must be multiples of 32")
@@ -55,7 +58,7 @@ class MMH3MotionTransfer(_EngineInput, io.ComfyNode):
             guide[start:start + len(batch), y:y + size[0], x:x + size[1]] = resized.movedim(1, -1)
         guide[len(indices):] = guide[len(indices)-1:len(indices)].clone()
         graph = GraphBuilder()
-        engine = _build_engine(graph, parse_engine_config(engine), "ref2va")
+        engine = _build_engine(graph, config, "ref2va")
         packet = MMH3Media.create(generation=dict(prompt=prompt, seed=seed, task="ref2va",
             width=width + guide_width, height=height, frames=frames, fps=24))
         ref = graph.node("MMH3AddReference", packet=packet, resource=character, purpose="identity", name="Character", tags="reference")

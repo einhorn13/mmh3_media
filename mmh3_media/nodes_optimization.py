@@ -18,7 +18,7 @@ from .model_optimizations import (
     build_model_optimization_plan,
 )
 from .sampling_presets import (
-    build_sampling_preset, TAOMATE_RECIPES,
+    build_sampling_preset,
 )
 from .vdn_optimization import (
     VDN_ATTENTION_BACKENDS,
@@ -393,6 +393,9 @@ class MMH3H3SamplingPreset(io.ComfyNode):
                         io.DynamicCombo.Option("Taomate Ref2VA - 8 steps (experimental)", []),
                         io.DynamicCombo.Option("Einhorn - 6 steps", []),
                         io.DynamicCombo.Option("TurboH3 I2VA - 4 steps", []),
+                        io.DynamicCombo.Option("AnyFlow 2.0 - 4 steps", []),
+                        io.DynamicCombo.Option("H3 Express Fast + LynnReal", []),
+                        io.DynamicCombo.Option("H3 Express Fast + SMD + LynnReal", []),
                         io.DynamicCombo.Option("VDN-H3 DMD - 8 steps (experimental)", []),
                         io.DynamicCombo.Option("VDN-H3 Stage-B - 50 steps (experimental)", []),
                         io.DynamicCombo.Option("FastH3 dense - 6 steps (experimental)", [
@@ -473,7 +476,6 @@ class MMH3H3SamplingPreset(io.ComfyNode):
             custom_sampler=str(selected.get("sampler", "res_multistep")),
             custom_scheduler=str(selected.get("scheduler", "simple")),
         )
-        from .sampling_presets import TAOMATE_RECIPES
         from .fasth3 import FASTH3_PROFILE, apply_fasth3
         from .fasth3_omniref import FASTH3_OMNIREF_PROFILE, FASTH3_OMNIREF_SOURCE, apply_fasth3_omniref_recipe
         omniref_source = getattr(model, "get_attachment", lambda key: None)(FASTH3_OMNIREF_SOURCE)
@@ -499,18 +501,28 @@ class MMH3H3SamplingPreset(io.ComfyNode):
         from .turbo_loras import parse_turbo_loras, turbo_lora_mode
         turbo_selection = parse_turbo_loras(turbo_loras_json)
         lora_mode = turbo_lora_mode(turbo_loras_json)
+        from .sampling_presets import ANYFLOW2_PROFILE
+        if preset.profile == ANYFLOW2_PROFILE and (source_packet is not None or lora_mode not in {"auto", "extension"}):
+            raise MMH3ResourceError("AnyFlow 2.0 requires its basis-head LoRA. Choose Auto or Extension without a source LoRA stack.")
         from .fasth3_v2 import FASTH3_V2_PROFILE, FASTH3_V2_SOURCE, apply_fasth3_v2_recipe
         from .sampling_presets import TURBOH3_PROFILE
         if preset.profile == TURBOH3_PROFILE and (source_packet is not None or turbo_selection):
             import logging
             # Its AdaLN table is baked for 4 euler steps at shift 12/3; a Turbo LoRA would distill it twice.
             logging.getLogger(__name__).warning("TurboH3 is a complete DMD checkpoint; added or inherited LoRAs may be incompatible")
+        inherit_trajectory = source_packet is not None
         if source_packet is not None:
+            from .lora_provenance import get_generation_loras
+            # A basis-head adapter opts out of generic high-sigma reapplication.
+            # The new preset must supply its own trajectory while creative LoRAs still follow the source.
+            inherit_trajectory = not any(e.get("loader") == "AnyFlow2LoraLoader"
+                                         for e in get_generation_loras(source_packet) or ())
             if preset.profile in {FASTH3_PROFILE, FASTH3_V2_PROFILE, FASTH3_OMNIREF_PROFILE}:
                 import logging
                 logging.getLogger(__name__).warning("Combining a FastH3 recipe with a source LoRA stack is experimental")
             # The source stack owns adapters; do not also load the preset adapter.
-            turbo_selection = []
+            if inherit_trajectory:
+                turbo_selection = []
         if getattr(model, "get_attachment", lambda key: None)(FASTH3_V2_SOURCE) and preset.profile != FASTH3_V2_PROFILE:
             import logging
             logging.getLogger(__name__).warning("FastH3 V2 checkpoint normally uses its matching sampling preset; attempting %s", preset.profile)
@@ -522,8 +534,13 @@ class MMH3H3SamplingPreset(io.ComfyNode):
         if turbo_selection is not None and preset.profile == FASTH3_PROFILE:
             import logging
             logging.getLogger(__name__).warning("FastH3 with custom LoRAs is experimental")
-        if source_packet is not None or (turbo_selection is not None and lora_mode != "extension"):
+        if inherit_trajectory or (turbo_selection is not None and lora_mode != "extension"):
             pass  # Explicit replacement/disable skips the preset's LoRA loader.
+        elif preset.profile == ANYFLOW2_PROFILE:
+            from .anyflow2 import apply_anyflow2
+            model, entry = required_adapter(lambda: apply_anyflow2(model, preset), "AnyFlow 2.0 adapter")
+            applied_loras = [entry]
+            info.update(adapter=entry, adapters=applied_loras, recommended_lora=entry["name"])
         elif preset.profile == FASTH3_PROFILE:
             import folder_paths
             name = str(selected.get("lora_name") or "")
@@ -542,7 +559,7 @@ class MMH3H3SamplingPreset(io.ComfyNode):
             from .sampling_presets import missing_lora_error, resolve_installed_lora
             installed = folder_paths.get_filename_list("loras")
             # Check every file of the stack before loading any of them.
-            stack = [(preset.lora_candidates, preset.lora_strength if preset.profile in TAOMATE_RECIPES else 1.0)]
+            stack = [(preset.lora_candidates, preset.lora_strength)]
             stack += [((extra["name"],), extra["strength"]) for extra in preset.extra_loras]
             resolved = []
             for candidates, strength in stack:
@@ -560,8 +577,9 @@ class MMH3H3SamplingPreset(io.ComfyNode):
 
         if source_packet is not None:
             from .sampling_loras import apply_source_sampling_loras
-            model, source_clip, applied_loras = apply_source_sampling_loras(
+            model, source_clip, inherited_loras = apply_source_sampling_loras(
                 source_packet, model, source_clip, turbo_loras_json)
+            applied_loras.extend(inherited_loras)
             from .upscale_overrides import _looks_like_acceleration, _source_sampling_adapter_name
             source_adapter_name = _source_sampling_adapter_name(source_packet)
             adapter = next((entry for entry in applied_loras if _looks_like_acceleration(
@@ -576,6 +594,9 @@ class MMH3H3SamplingPreset(io.ComfyNode):
             for item in turbo_selection:
                 model, entry = required_adapter(lambda: apply_packaged_turbo(model, item["name"], strength=item["strength"],
                                                 allow_existing=bool(applied_loras), exact_name=True), item["name"])
+                if preset.profile == ANYFLOW2_PROFILE:
+                    # The mandatory basis head owns acceleration. The optional user LoRA's purpose is unspecified.
+                    entry = dict(entry, purpose="unknown")
                 applied_loras.append(entry)
             info.update(adapter=applied_loras[0] if applied_loras else None, adapters=applied_loras,
                         recommended_lora=applied_loras[0]["name"] if applied_loras else None,
@@ -781,7 +802,7 @@ class MMH3H3Scheduler(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(node_id="MMH3H3Scheduler", display_name="H3 Scheduler", category=CATEGORY + "/Generate",
-            inputs=[io.Model.Input("model"), io.Combo.Input("scheduler", options=scheduler_options()),
+            inputs=[io.Model.Input("model"), io.Combo.Input("scheduler", options=[*scheduler_options(), "anyflow2"]),
                     io.Int.Input("steps", default=20, min=1, max=10000),
                     io.Float.Input("denoise", default=1.0, min=0.0, max=1.0, step=0.01)],
             outputs=[io.Sigmas.Output("SIGMAS")])
@@ -789,7 +810,14 @@ class MMH3H3Scheduler(io.ComfyNode):
     @classmethod
     def execute(cls, model, scheduler, steps, denoise=1.0):
         from .sampling_presets import explicit_preset_sigmas
-        fixed = explicit_preset_sigmas(resolve_sampling_profile(model), steps, denoise)
+        profile = resolve_sampling_profile(model)
+        from .sampling_presets import ANYFLOW2_PROFILE
+        if (profile or {}).get("profile") == ANYFLOW2_PROFILE:
+            from .anyflow2 import anyflow_sigmas
+            return io.NodeOutput(anyflow_sigmas(profile, steps, denoise))
+        if scheduler == "anyflow2":
+            raise MMH3ResourceError("Select AnyFlow 2.0 in H3 Sampling to use its scheduler")
+        fixed = explicit_preset_sigmas(profile, steps, denoise)
         if fixed is not None:
             import torch
             return io.NodeOutput(torch.tensor(fixed, dtype=torch.float32))

@@ -285,8 +285,12 @@ app.registerExtension({
                 const creates = (node.graph?._nodes ?? []).filter(n => n.comfyClass === "MMH3Create");
                 const task = creates.length === 1 ? creates[0].widgets?.find(w => w.name === "task")?.value : null;
                 const model = String(widget("checkpoint")?.value ?? "").toLowerCase();
+                const anyflow = widget("profile")?.value === "AnyFlow 2.0 - 4 steps";
+                if (anyflow && ["disabled", "custom"].includes(mode.value))
+                    warnings.push("AnyFlow 2.0 needs its basis-head LoRA. Choose Auto or Extension.");
                 if (task === "References to video" && model.includes("fl2va") && !model.includes("ref2va"))
-                    warnings.push("FL2VA model selected for references — generation is allowed");
+                    warnings.push(anyflow ? "AnyFlow 2.0 references require a Ref2VA checkpoint."
+                        : "FL2VA model selected for references — generation is allowed");
                 message = `${widget("profile")?.value ?? "Auto"} · ${widget("speed")?.value ?? "Off"} optimizations · ${hint}`;
                 if (warnings.length) message += `  ⚠ ${warnings.join("; ")}`;
             }

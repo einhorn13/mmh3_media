@@ -58,6 +58,8 @@ class ModelOptimizationPlan:
     def attention_stages(self) -> tuple[str, ...]:
         if not self.enabled or self.attention_mode == "inherit":
             return ()
+        if self.settings.get("dense_attention"):
+            return (self.settings["dense_attention"], self.attention_mode)
         return (self.attention_mode,)
 
     @property
@@ -80,6 +82,7 @@ class ModelOptimizationPlan:
             "attention": {
                 "mode": self.attention_mode if self.enabled else "inherit",
                 "settings": deep_copy_json(self.settings.get("attention", {})) if self.enabled else {},
+                **({"dense_backend": self.settings["dense_attention"]} if self.settings.get("dense_attention") else {}),
             },
             "sage_attention": deep_copy_json(self.settings.get("sage", {})) if self.enabled else {},
             "torch": {
@@ -238,11 +241,15 @@ def build_model_optimization_plan(
             "dense_backend": "auto" if sage_attention != "disabled" else str(sla_dense_backend),
         }
         attention = sla_settings
+    from .sampling_presets import EXPRESS_PROFILES
+    dense = (attention_mode == "sol_native" and (sampling_profile or {}).get("profile") in EXPRESS_PROFILES
+             and sage_attention == "disabled")
     return ModelOptimizationPlan(
         True,
         attention_mode,
         fp16_accumulation,
-        {"attention": attention, **({"sage": {"sage_mode": sage_attention, "allow_compile": bool(sage_allow_compile)}}
+        {"attention": attention, **({"dense_attention": "comfy_kitchen"} if dense else {}),
+         **({"sage": {"sage_mode": sage_attention, "allow_compile": bool(sage_allow_compile)}}
                                   if sage_attention != "disabled" and attention_mode != "sage_attention_kj" else {})},
     )
 
@@ -291,6 +298,11 @@ def build_model_optimization_expansion(
     if plan.attention_mode in {"sol_native", "sla_native", "vsa_native"}:
         if native_sol_node_class is None and graph_builder_factory is None:
             import nodes as comfy_nodes
+            if plan.settings.get("dense_attention") == "comfy_kitchen":
+                backend = comfy_nodes.NODE_CLASS_MAPPINGS.get("ModelAttentionBackend")
+                fields = backend.define_schema().inputs if backend else ()
+                if not any(field.id == "attention" and "comfy kitchen attention" in field.options for field in fields):
+                    raise MMH3ResourceError("H3 Express Fast requires the Comfy Kitchen INT8 dense attention backend.")
             native_sol_node_class = comfy_nodes.NODE_CLASS_MAPPINGS.get("BlockSparseAttention")
             if native_sol_node_class is None:
                 raise MMH3ResourceError("Native Sol requires BlockSparseAttention; update ComfyUI/comfy_kitchen")

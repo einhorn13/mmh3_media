@@ -54,6 +54,8 @@ def parse_turbo_loras(text):
         if not isinstance(item, dict):
             raise MMH3ResourceError("Turbo LoRA entries must be objects")
         name = str(item.get("name") or "").strip().replace("\\", "/")
+        if name.rsplit("/", 1)[-1].lower().startswith("anyflow2-h3-"):
+            raise MMH3ResourceError("Select the AnyFlow 2.0 sampling preset to load its basis-head LoRA")
         try:
             strength = float(item.get("strength", 1))
         except (ValueError, TypeError) as exc:

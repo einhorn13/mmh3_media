@@ -265,7 +265,7 @@
       ],
       "size": [
         400,
-        470
+        490
       ],
       "flags": {},
       "mode": 0,
@@ -362,6 +362,14 @@
           "name": "engine",
           "type": "STRING",
           "link": 2
+        },
+        {
+          "name": "steppe_model",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "steppe_model"
+          }
         }
       ],
       "outputs": [
@@ -389,7 +397,8 @@
         0,
         0,
         64,
-        false
+        false,
+        "4step"
       ]
     },
     {
@@ -518,7 +527,7 @@
       "title": "Read first",
       "pos": [
         530,
-        620
+        640
       ],
       "size": [
         400,
@@ -544,7 +553,7 @@
       ],
       "outputs": [],
       "widgets_values": [
-        "Both methods need H3 latent upscale weights in `models/latent_upscale_models/`.\n\n**full_frame** refines the whole frame at once; **tiles** refines large frames piece by piece with less VRAM. **scale** sets the size, **denoise** sets how much detail is redrawn. The source soundtrack is kept."
+        "**Full frame / tiles** use **scale** and **denoise**. Store upscale weights in `models/latent_upscale_models/`.\n\n**Steppe** doubles size, fps, or both. In **Advanced**, choose **4step** or **base**. **steps = 0** uses 4 or 30 steps respectively. Temporal needs at least 22 frames and delivers 48 fps. Keep the source archive for latent edits."
       ]
     }
   ],

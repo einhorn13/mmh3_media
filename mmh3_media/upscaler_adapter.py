@@ -7,11 +7,16 @@ UPSCALER_NODE = "MinimaxH3LatentUpscaler3D"
 DEFAULT_UPSCALER = "minimax_h3_latent_upscaler_3d_bf16.safetensors"
 
 
+def _steppe_weights(name: str) -> bool:
+    return name.replace("\\", "/").rsplit("/", 1)[-1].lower().startswith("steppe_")
+
+
 def upscaler_model_options() -> list[str]:
     """Installed latent_upscale_models files; the default stays selectable for saved workflows."""
     try:
         import folder_paths
-        files = list(folder_paths.get_filename_list("latent_upscale_models"))
+        files = [name for name in folder_paths.get_filename_list("latent_upscale_models")
+                 if not _steppe_weights(name)]
     except Exception:
         files = []
     return files if DEFAULT_UPSCALER in files else [DEFAULT_UPSCALER, *files]
@@ -109,6 +114,8 @@ def select_upscaler_api(nodes, device="cuda", precision="bf16"):
 
 
 def resolve_upscaler_model(api, name):
+    if _steppe_weights(name):
+        raise MMH3ResourceError("Steppe weights require a Steppe method in H3 Refine.")
     if api != "native_v1" or name != DEFAULT_UPSCALER:
         return name
     import folder_paths
@@ -118,10 +125,11 @@ def resolve_upscaler_model(api, name):
         return name
     basename = "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors"
     matches = [filename for filename in files if filename.replace("\\", "/").rsplit("/", 1)[-1] == basename]
-    if len(matches) != 1 and len(files) == 1 and any(t in files[0].lower() for t in ("h3", "minimax")):
+    candidates = [filename for filename in files if not _steppe_weights(filename)]
+    if len(matches) != 1 and len(candidates) == 1 and any(t in candidates[0].lower() for t in ("h3", "minimax")):
         # The only installed H3 upscaler under another name. The folder is shared
         # with LTX spatial upscalers, so an unrelated lone file is not guessed.
-        matches = list(files)
+        matches = candidates
     if len(matches) != 1:
         found = ", ".join(files) if files else "the folder is empty"
         raise MMH3ResourceError(

@@ -25,11 +25,28 @@ Use a ComfyUI installation with MiniMax H3 support. This package targets ComfyUI
 
 The workflow opens in App Mode with the prompt, task and seed; switch to the graph to add nodes. Add **H3 Engine** to choose models or speed, **H3 Video Settings** for size and length: connect the engine to the `engine` input of **H3 Generate** and insert the settings between **MMH3 Create** and **H3 Generate**. Without **H3 Engine**, Generate, Continue and Edit use Auto. Auto sampling picks **Turbo - 8 steps** for Ref2VA (**Turbo - 4 steps** if only that LoRA is installed) and **Turbo - 4 steps** for FL2VA; without a matching turbo LoRA it uses **Standard - 20 steps**.
 
+For a three-call text-to-video render, connect **H3 Engine** to **H3 Generate** and select **H3 Express Fast + LynnReal** or **H3 Express Fast + SMD + LynnReal**. Leave **LoRA mode** on **auto**, **Optimizations** on **Off**, and both decoder controls at their defaults. Both presets use Euler with sigmas `1, 0.96, 0.706, 0`. SPEED runs the first step at 0.75 resolution and the other two at full resolution. Sol block-sparse attention uses tau 1.3 with a dense start. LynnReal decodes the video, and the H3 audio VAE handles sound.
+
+| Express Fast dependency | Where it goes |
+| --- | --- |
+| [LightX2V 4–8 step DARE-TIES](https://huggingface.co/silveroxides/MiniMax-H3_tests/blob/main/experimental/minimax_h3_fl2v_lightx2v_turbo_4to8step_v0.1-v1.0_768p_v4_step600_dareties.safetensors) | `models/loras`, strength 0.90 in both presets |
+| [SMD T2VA 4-step](https://huggingface.co/zjwfufu/SMD-MiniMax-H3-T2VA-4step-ComfyUI) | `models/loras`, only for the SMD preset, loaded second at 0.30 |
+| [LynnReal light VAE](https://huggingface.co/Kijai/MiniMax-H3-experimental/blob/main/minimax_h3_lynnreal_light_vae_int8_convrot.safetensors) | `models/vae`, as the video decoder |
+| [ComfyUI-SPEED](https://github.com/StanLukuvka/ComfyUI-SPEED) and [H3 AdaLN LoRA Fix](https://github.com/PlagueKind/ComfyUI-PlagueKind-Nodes/tree/main/ComfyUI-H3-AdaLN-LoRA-Fix) | Install the custom nodes alongside ComfyUI with native Block Sparse Attention and Comfy Kitchen INT8 attention. Follow the AdaLN node's setup for the pruned checkpoint. |
+
+The external benchmark measured 10.7× for the turbo preset and 10.6× with SMD on a 5-second shot, using the pruned INT8 FL2VA checkpoint on an RTX 5090. These figures refer to warm renders. [H3 Speedups benchmark](https://plox-1.github.io/h3-speedups/#board=mixes&rank=quality)
+
 The prompt editor of **MMH3 Create** checks the prompt structure against the MiniMax H3 prompt guide and lists hints; it never changes your text. **Insert H3 structure** adds the alignment line and empty fields of a mode.
+
+For four-step text-to-video or reference-to-video with synchronized sound, select **AnyFlow 2.0 - 4 steps** in **H3 Engine** and connect it to **H3 Generate**. Use a plain FL2VA checkpoint for a text-only shot and a plain Ref2VA checkpoint for reference inputs. Install the [NVlabs ComfyUI branch](https://github.com/NVlabs/AnyFlow/tree/anyflow2-comfyui) on ComfyUI 0.47 or later and put the matching `AnyFlow2-H3-T2VA-33B-4step.pt` or `AnyFlow2-H3-Ref2VA-33B-4step.pt` in `models/loras/`. The preset applies the matching video/audio adapter at strength 1 and runs Euler with its four-step schedule. Choose a different preset for first/last-frame guidance, Continue, Edit or H3 diffusion refinement. [Official weights](https://huggingface.co/dc-ai/AnyFlow2-LoRA-Collections)
 
 For editing, set **Encoding** in **MMH3 Save Result** to **Custom** and `format` to `mov (ProRes 422 HQ)`: a 10-bit master with 24-bit PCM sound. In **Advanced**, `loudness` applies one gain toward a delivery target such as −14 LUFS (the `.mmh3` keeps the original sound), `clean_head` warns about a click in the first 0.6 s or fades it out, `crf` sets the encoder quality (−1 keeps its default), and `subtitles` writes `.srt` and `.vtt` files next to the video from the quoted lines and time codes in the prompt.
 
 If a run stops after sampling, the sampled latent waits in `output/MMH3/_recovery` until the result is saved; open it in **H3 Re-decode Latent**.
+
+## Start a chain of clips
+
+Open [Start](example_workflows/mmh3_start.json) to make the first clip of a shot that you will extend. As it is, the clip starts from the prompt in **MMH3 Create**. To start from an image, select the bypassed **Optional first frame** node, press **Ctrl+B** to enable it and choose the picture. **H3 Video Settings** sets the size and length. The clip is saved with the prefix `MMH3/Start`; extend it with [Continue with references](example_workflows/mmh3_continue.json).
 
 ## Use your own soundtrack
 
@@ -58,7 +75,13 @@ Run `generate` again with the same project name to resume after a restart; finis
 | Repair a few frames | In **Project Manager**, pin two takes and open the frame comparison. It shows a sync score and a sound check for each take, and a strip of where the takes differ; click the strip to jump there. Choose **Repair this interval**, select the take and mark the first and last frames. Generate the repair, then review the new draft. |
 | Replace one line of dialogue | In **H3 Edit**, set **Edit** to **Repair interval**, set the start and end of the line and connect a recorded line to `new_line`; to take the interval from a timed line of the prompt, set `prompt_line` in **Advanced**. The lips are redrawn to the recording, and the sound outside the line stays exact. |
 | Choose between takes | In **Project Manager**, give each take a rating and a note, search the takes or filter them by minimum rating. Accepting another take needs no new render. Going back to an earlier take makes the following scenes that continued exactly from it accepted again, if their archives are intact. Removed takes go to the trash. Takes are hard links to the saved files, so do not overwrite a take's file in place with another program. |
-| Upscale a clip | Open [Upscale](example_workflows/mmh3_upscale.json) and select a saved clip. It needs H3 latent upscale weights in `models/latent_upscale_models/`. The models come from **H3 Engine** and the tile size is chosen automatically; the plan is written under **H3 Refine**. |
+| Upscale a clip | Open [Upscale](example_workflows/mmh3_upscale.json), select an archive with an H3 latent and choose a **method** in **H3 Refine**. Use **full_frame** or **tiles** for a custom scale and denoise strength. Use **steppe_spatial_x2** for exactly 2× width and height, **steppe_temporal_x2** for 24 → 48 fps, or **steppe_spatial_temporal_x2** for both. |
 | Join clips | Open [Stitch](example_workflows/mmh3_stitch.json) to join clips with a cut or crossfade. |
 
 The [example workflows](example_workflows) also include [pose guidance](example_workflows/mmh3_control.json) and [inpainting](example_workflows/mmh3_inpaint.json). For batch jobs, use the [API templates](example_workflows/automation) with `python automation_runner.py --help`.
+
+### Steppe in H3 Refine
+
+Install [ComfyUI-Steppe](https://github.com/tensorforger/ComfyUI-Steppe) with H3 Video support (tested with 1.4.1). Select **4step** for a fast pass or **base** for the 30-step model. Leave **steps** at 0 to use the model default. The Steppe loader can download the selected checkpoint on first use. For offline use, place the matching `steppe_h3_video_259M_*.safetensors` file in `models/latent_upscale_models/`. [H3 Video weights](https://huggingface.co/TensorForger/Steppe-H3-Video/tree/main)
+
+Spatial upscale keeps an editable joint H3 latent at 24 fps. Temporal upscale needs at least 22 source frames. For a 22-frame clip, Steppe decodes 39 frames and MMH3 holds the last frame for five more ticks, giving 44 frames at 48 fps and the original running time. **Keep source audio** retains the source soundtrack. The temporal archive contains the playback result. Use the original 24 fps archive for further latent edits or continuation.

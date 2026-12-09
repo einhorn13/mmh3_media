@@ -50,11 +50,12 @@ class MMH3H3Refine(io.ComfyNode):
         return io.Schema(node_id="MMH3H3Refine", display_name="H3 Refine", category=CATEGORY + "/Refine",
             description="One F07 interface: full frame, tiles or masked tile composite. Models come from H3 Engine (empty = Auto). "
                         "Tile size, windows and the processing plan are computed from the source and written under the node and into the packet. "
-                        "Masked mode composites selected pixels onto the upscaled baseline, not trained inpainting.",
-            inputs=[MMH3.Input("packet"), io.Combo.Input("method", options=["full_frame", "tiles", "masked_tiles"], default="full_frame"),
+                        "Steppe uses a fixed 2× spatial, temporal or combined pass. Scale, denoise and tile geometry apply to the original refine methods.",
+            inputs=[MMH3.Input("packet"), io.Combo.Input("method", options=["full_frame", "tiles", "masked_tiles",
+                    "steppe_spatial_x2", "steppe_temporal_x2", "steppe_spatial_temporal_x2"], default="full_frame"),
                     io.Float.Input("scale", default=1.5, min=1.0, max=4.0, step=0.05),
                     io.Float.Input("denoise", default=0.25, min=0.01, max=1.0, step=0.01),
-                    io.Int.Input("steps", default=0, min=0, max=100, tooltip="0 inherits source steps."),
+                    io.Int.Input("steps", default=0, min=0, max=100, tooltip="0 inherits source steps for H3 refine. For Steppe, 0 uses 4 distilled or 30 base steps."),
                     io.Boolean.Input("preserve_audio", display_name="Keep source audio", default=True,
                                      tooltip="Restore the packet's primary soundtrack, cut to the clip. With no source soundtrack, output silence. Off uses decoded latent audio."),
                     io.Int.Input("tile_width", default=0, min=0, max=4096, step=32, advanced=True,
@@ -67,18 +68,27 @@ class MMH3H3Refine(io.ComfyNode):
                                      tooltip="Match small RGB offsets on tile overlaps. Tiles only."),
                     io.Mask.Input("mask", optional=True),
                     io.String.Input("engine", optional=True, force_input=True,
-                                    tooltip="Connect H3 Engine to choose models; empty selects Auto, as in Generate.")],
+                                    tooltip="Connect H3 Engine to choose models; empty selects Auto, as in Generate."),
+                    io.Combo.Input("steppe_model", options=["4step", "base"], default="4step", optional=True, advanced=True,
+                                   tooltip="Steppe H3 Video weights. The distilled model supports 1–4 steps.")],
             outputs=[MMH3.Output("packet"), io.Video.Output("video")], enable_expand=True)
 
     @classmethod
     def execute(cls, packet, method, scale, denoise, steps, preserve_audio=True, tile_width=0, tile_height=0,
-                overlap=64, tone_match=False, mask=None, engine=None):
+                overlap=64, tone_match=False, mask=None, engine=None, steppe_model="4step"):
         from comfy_execution.graph_utils import GraphBuilder
         from .processing_plan import processing_plan_for_packet, processing_plan_record, processing_plan_summary
         from .refine_workflow import expand_refinement
         graph = GraphBuilder()
         packet = _packet(packet)
         config = parse_engine_config(engine)
+        if method.startswith("steppe_"):
+            from .steppe_refine import expand_steppe_refine
+            outputs, summary = expand_steppe_refine(graph, packet, method, steppe_model, steps,
+                                                    preserve_audio, mask, tone_match, config)
+            return io.NodeOutput(*outputs, expand=graph.finalize(), ui=ui.PreviewText(summary))
+        from .anyflow2 import require_generation
+        require_generation(config, "Refine")
         # The plan validates geometry before any model work; its actual values drive the graph.
         plan = processing_plan_for_packet(packet, method=method, scale=scale, tile_width=tile_width,
             tile_height=tile_height, overlap=overlap, tone_match=tone_match,

@@ -20,6 +20,10 @@ TAOMATE_3_PROFILE = "Taomate - 3 steps (experimental)"
 TAOMATE_6_PROFILE = "Taomate - 6 steps (experimental)"
 TAOMATE_8_PROFILE = "Taomate Ref2VA - 8 steps (experimental)"
 EINHORN_6_PROFILE = "einhorn (6 steps)"
+ANYFLOW2_PROFILE = "AnyFlow 2.0 - 4 steps"
+EXPRESS_FAST = "H3 Express Fast + LynnReal"
+EXPRESS_SMD = "H3 Express Fast + SMD + LynnReal"
+EXPRESS_PROFILES = (EXPRESS_FAST, EXPRESS_SMD)
 # TurboH3-FL2VA-I2VA: a complete DMD transformer, not a LoRA.  Source schedule
 # (https://huggingface.co/TurboDiffusion/TurboH3-FL2VA-I2VA, adaln/adaln_i2va_s5_v12_a3.json):
 # i2va, steps=5 (4 updates), video_shift 12, audio_shift 3; its baked timesteps
@@ -50,10 +54,20 @@ SAMPLING_PROFILES = (
     VDN_STAGE_B_PROFILE,
     *TAOMATE_RECIPES,
     EINHORN_6_PROFILE,
+    ANYFLOW2_PROFILE,
+    *EXPRESS_PROFILES,
     TURBOH3_PROFILE,
     CUSTOM_PROFILE,
 )
 PROFILE_PRESETS: dict[str, dict[str, Any]] = {
+    ANYFLOW2_PROFILE: {
+        "steps": 4, "video_shift": 12.0, "audio_shift": 3.0, "sampler": "euler", "scheduler": "anyflow2",
+        "sigma_preset": "anyflow2", "runtime_validated": False, "trajectory": "anyflow2_t2va_4",
+        "supported_task_families": ["fl2va", "ref2va"],
+        "recommended_lora": "AnyFlow2-H3-T2VA-33B-4step.pt",
+        "task_overrides": {"ref2va": {"recommended_lora": "AnyFlow2-H3-Ref2VA-33B-4step.pt",
+                                      "trajectory": "anyflow2_ref2va_4"}},
+    },
     # The AdaLN table is baked for this task and these shifts only: no LoRA, no other schedule.
     TURBOH3_PROFILE: {
         "steps": 4, "video_shift": 12.0, "audio_shift": 3.0,
@@ -183,6 +197,24 @@ TURBO_RECIPES: dict[str, dict[str, Any]] = {
     },
 }
 
+for _profile in EXPRESS_PROFILES:
+    PROFILE_PRESETS[_profile] = {
+        "steps": 3, "video_shift": 12.0, "audio_shift": 3.0,
+        "sampler": "euler", "scheduler": "simple", "sigma_preset": "explicit",
+        "sigmas": [1.0, 0.96, 0.706, 0.0], "runtime_validated": False,
+        "trajectory": "h3_express3", "supported_task_families": ["fl2va"],
+        "recommended_lora": "minimax_h3_fl2v_lightx2v_turbo_4to8step_v0.1-v1.0_768p_v4_step600_dareties.safetensors",
+        "lora_strength": 0.9,
+        "extra_loras": [{"name": "SMD-MiniMax-H3-T2VA-4step.safetensors", "strength": 0.3}] if _profile == EXPRESS_SMD else [],
+        "optimizations": {
+            "attention": {"attention": "Sol (ComfyUI)", "sol_tau": 1.3,
+                          "sol_start_percent": 0.1, "sol_end_percent": 1.0,
+                          "sol_min_tokens": 12288, "sol_extra_tokens": 256,
+                          "sol_sink_conditioning": "exact_kv_and_rows", "sol_dense_blocks": ""},
+            "fp16_accumulation": "Default", "sage_attention": "disabled",
+        },
+    }
+
 for _profile, (_steps, _sigmas, _strength, _tasks) in TAOMATE_RECIPES.items():
     PROFILE_PRESETS[_profile] = {
         "steps": _steps, "video_shift": 12.0, "audio_shift": 3.0,
@@ -260,6 +292,7 @@ UI_PROFILE_NAMES = {
     "VDN-H3 Stage-B - 50 steps (experimental)": "vdn-h3 stage-b (50 steps)",
     "Einhorn - 6 steps": EINHORN_6_PROFILE,
     TURBOH3_LABEL: TURBOH3_PROFILE,
+    ANYFLOW2_PROFILE: ANYFLOW2_PROFILE,
     "Custom": "custom",
 }
 
@@ -364,7 +397,8 @@ def missing_lora_error(label: str, candidates, installed) -> MMH3ResourceError:
 # Preset labels in the order H3 Sampling lists them.
 PRESET_UI_LABELS = (
     "Turbo - 4 steps", "Standard - 20 steps", "Turbo - 8 steps", "FastH3 V2 - 8 steps", FASTH3_OMNIREF_LABEL,
-    TAOMATE_3_PROFILE, TAOMATE_6_PROFILE, TAOMATE_8_PROFILE, "Einhorn - 6 steps", TURBOH3_LABEL,
+    TAOMATE_3_PROFILE, TAOMATE_6_PROFILE, TAOMATE_8_PROFILE, "Einhorn - 6 steps", TURBOH3_LABEL, ANYFLOW2_PROFILE,
+    *EXPRESS_PROFILES,
     "VDN-H3 DMD - 8 steps (experimental)", "VDN-H3 Stage-B - 50 steps (experimental)",
     "FastH3 dense - 6 steps (experimental)", "Custom",
 )
@@ -393,6 +427,8 @@ def preset_file_status(label: str, task_family: str, installed) -> dict[str, Any
                 "message": "Select the complete TurboH3 FL2VA-I2VA checkpoint; first frame only (I2VA), no LoRA"}
     preset = build_sampling_preset(profile=profile, task_family=task_family, warn=False)
     note = "" if designed else f" (not designed for {task_family.upper()})"
+    if profile == ANYFLOW2_PROFILE and task_family == "fl2va":
+        note = " (T2VA, text only)"
     if not preset.recommended_lora:
         return {"state": "ok", "files": [], "designed": designed, "message": "No packaged LoRA" + note}
     installed = list(installed)
@@ -436,6 +472,7 @@ def preset_status_table(installed) -> dict[str, dict[str, dict[str, Any]]]:
 
 
 __all__ = [
+    "ANYFLOW2_PROFILE",
     "AUTO_TURBO_ORDER",
     "auto_preset_label",
     "CUSTOM_PROFILE",

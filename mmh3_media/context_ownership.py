@@ -24,7 +24,7 @@ def _resource_key(descriptor: Any) -> tuple[Any, Any] | None:
 # Processes that re-render a latent frame for frame: its timeline (repeated context, cuts,
 # assembly clock) still belongs to the record that produced the source latent. (Decoded upscale
 # and re-decode keep ``last_process`` itself, so they need no carried record.)
-TIMELINE_KEEPING_OPERATIONS = frozenset({"latent_upscale_refine", "latent_upscale_native_tile_refine"})
+TIMELINE_KEEPING_OPERATIONS = frozenset({"latent_upscale_refine", "latent_upscale_native_tile_refine", "steppe_spatial"})
 ASSEMBLY_OPERATIONS = frozenset({"video_stitch", "latent_stitch", "latent_stitch_decode"})
 _CLAIM_KEYS = ("source_packet_id", "source_latent_resource_id", "source_latent_revision",
                "video_handover_frames", "target_frames", "latent_cut")
