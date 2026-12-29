@@ -1,5 +1,8 @@
 # MMH3 Media for ComfyUI
 
+> [!WARNING]
+> **The 29 December 2026 update breaks compatibility with older workflows.** If you’re upgrading, open the matching [example workflow](example_workflows) from this version, then copy over your prompts and settings. Save it as a new workflow so you still have the original.
+
 MMH3 Media generates video with synchronized sound using MiniMax H3. You can start with a prompt, guide a shot with reference images or use your own soundtrack. When you save a clip, you get a video to play and an editable `.mmh3` file. Open that file later to extend the shot, change the picture while keeping the sound, or render it at a higher resolution.
 
 ## Install
@@ -115,7 +118,7 @@ The [example workflows](example_workflows) also include [pose guidance](example_
 
 Install [HyRo34 Temporal Upscaler v3](https://github.com/HyRo34/Minimax-H3-Temporal-Latent-Upscaler). Put [BobMcoy’s V3-A weights](https://huggingface.co/BobMcoy/MinimaxH3_Temporal_Upscaler4x) (`minimax_h3_temporal_upscaler_4x_desmear_v3_bf16.safetensors`) in `models/h3_temporal_models/` and restart ComfyUI. These weights are licensed under **CC BY-NC 4.0 for non-commercial use only**.
 
-Open [Upscale](example_workflows/mmh3_upscale.json) with a saved H3 shot of at least 22 frames. In **H3 Refine**, set **method** to `desmear_v3`. If your saved workflow used an earlier de-smear version, select this method and save the workflow again.
+Open [Upscale](example_workflows/mmh3_upscale.json) and load an `.mmh3` archive with the original H3 latent. The shot must be at least 22 frames long. In **H3 Refine** (labeled **3 · Upscale**), set **method** to `desmear_v3`.
 
 The detector expands fast motion up to 4× internally. A masked two-step DMAD pass uses the H3 model and saved conditioning inputs. It skips calm clips and can cover the full shot for widespread motion. Scale, denoise, steps and tile controls are ignored. Expanded clips can require substantial VRAM. Try a short shot first. Output keeps the original dimensions, duration and **24 fps**. Keep source audio uses the original soundtrack. Turning it off decodes the original audio latent. Keep the input archive for latent editing and continuation. The new archive is for playback.
 
