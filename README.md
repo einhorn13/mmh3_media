@@ -7,7 +7,7 @@ MMH3 Media generates video with synchronized sound using MiniMax H3. You can sta
 
 ## Install
 
-Use ComfyUI 0.46.0 or later with MiniMax H3 support and its bundled Python packages. The node schemas and example workflows passed CPU validation on ComfyUI 0.50.0. Some optional presets require additional nodes.
+Requires **ComfyUI 0.50.0+**.
 
 1. On this repository's GitHub page, choose **Code > Download ZIP**. Extract the package into `ComfyUI/custom_nodes/ComfyUI_mmh3_media/` so that `__init__.py` sits directly inside that folder.
 2. Put the model files in the folders below. For the first workflow, use an **H3 FL2VA** checkpoint, the H3 text encoder and both VAEs.
@@ -72,7 +72,7 @@ The external benchmark measured 10.7× for the turbo preset and 10.6× with SMD 
 
 The prompt editor of **MMH3 Create** checks the prompt structure against the MiniMax H3 prompt guide and lists hints. It never changes your text. **Insert H3 structure** adds the alignment line and empty fields of a mode.
 
-For four-step text-to-video or reference-to-video with synchronized sound, select **AnyFlow 2.0 - 4 steps** in **H3 Engine** and connect it to **H3 Generate**. Use a plain FL2VA checkpoint for a text-only shot and a plain Ref2VA checkpoint for reference inputs. Install the [NVlabs ComfyUI branch](https://github.com/NVlabs/AnyFlow/tree/anyflow2-comfyui) on ComfyUI 0.47 or later and put the matching `AnyFlow2-H3-T2VA-33B-4step.pt` or `AnyFlow2-H3-Ref2VA-33B-4step.pt` in `models/loras/`. The preset applies the matching video/audio adapter at strength 1 and runs Euler with its four-step schedule. Choose a different preset for first/last-frame guidance, Continue, Edit or H3 diffusion refinement. [Official weights](https://huggingface.co/dc-ai/AnyFlow2-LoRA-Collections)
+For four-step text-to-video or reference-to-video with synchronized sound, select **AnyFlow 2.0 - 4 steps** in **H3 Engine** and connect it to **H3 Generate**. Use a plain FL2VA checkpoint for a text-only shot and a plain Ref2VA checkpoint for reference inputs. Install the [NVlabs ComfyUI branch](https://github.com/NVlabs/AnyFlow/tree/anyflow2-comfyui) and put the matching `AnyFlow2-H3-T2VA-33B-4step.pt` or `AnyFlow2-H3-Ref2VA-33B-4step.pt` in `models/loras/`. The preset applies the matching video/audio adapter at strength 1 and runs Euler with its four-step schedule. Choose a different preset for first/last-frame guidance, Continue, Edit or H3 diffusion refinement. [Official weights](https://huggingface.co/dc-ai/AnyFlow2-LoRA-Collections)
 
 For editing, set **Encoding** in **MMH3 Save Result** to **Custom** and `format` to `mov (ProRes 422 HQ)`: a 10-bit master with 24-bit PCM sound. In **Advanced**, `loudness` applies one gain toward a delivery target such as −14 LUFS (the `.mmh3` keeps the original sound), `clean_head` warns about a click in the first 0.6 s or fades it out, `crf` sets the encoder quality (−1 keeps its default), and `subtitles` writes `.srt` and `.vtt` files next to the video from the quoted lines and time codes in the prompt.
 
