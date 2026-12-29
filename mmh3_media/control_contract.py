@@ -28,45 +28,12 @@ H3_CONTROLNET_ALGORITHMS = (
 )
 H3_CONTROL_KINDS = ("canny", "depth", "hed", "mlsd", "pose", "inpaint")
 H3_CONTROL_KIND_OPTIONS = ("none", *H3_CONTROL_KINDS)
-H3_CONTROL_RESOURCE_USAGES = ("control_video", "inpaint_source", "mask")
-# Temporary alias for downstream UI code; these are H3 usages, not core resource roles.
-H3_CONTROL_RESOURCE_ROLES = H3_CONTROL_RESOURCE_USAGES
 H3_CONTROL_TEMPORAL_POLICIES = ("strict", "trim", "pad_hold_last")
-H3_CONTROL_ALGORITHM_CONTEXTS = ("generation", "full_frame_refine", "tiled_refine")
-H3_CONTROL_AUTO_PREFERENCES = ("stable_native_first", "int8_first", "bf16_first")
-H3_CONTROL_CONTEXT_ALGORITHMS = {
-    "generation": (
-        "native_reference",
-        "fun_controlnet_union_int8_convrot",
-        "fun_controlnet_union_bf16",
-    ),
-    "full_frame_refine": (
-        "native_full_frame_refine",
-        "fun_controlnet_union_int8_convrot",
-        "fun_controlnet_union_bf16",
-    ),
-    "tiled_refine": (
-        "native_tiled_refine",
-        "external_tile_backend",
-        "fun_controlnet_union_int8_convrot",
-        "fun_controlnet_union_bf16",
-    ),
-}
 H3_CONTROL_MASK_POLICY = "white_regenerate"
 H3_CONTROL_AUDIO_POLICY = "uncontrolled_preserve_current_owner"
 H3_CONTROL_PROVIDER_ID = "comfy_minimax_h3_fun_controlnet"
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-
-
-@dataclass(frozen=True)
-class ControlDiagnostic:
-    severity: str
-    code: str
-    message: str
-
-    def to_dict(self) -> dict[str, str]:
-        return {"severity": self.severity, "code": self.code, "message": self.message}
 
 
 @dataclass(frozen=True)
@@ -106,24 +73,6 @@ class ControlProviderProvenance:
             "base_family": self.base_family,
             "adaln_form": self.adaln_form,
             "vae_fingerprint": self.vae_fingerprint,
-        }
-
-
-@dataclass(frozen=True)
-class ControlAlgorithmResolution:
-    requested_algorithm: str
-    effective_algorithm: str
-    context: str
-    preference: str
-    reason: str
-
-    def to_dict(self) -> dict[str, str]:
-        return {
-            "requested_algorithm": self.requested_algorithm,
-            "effective_algorithm": self.effective_algorithm,
-            "context": self.context,
-            "preference": self.preference,
-            "reason": self.reason,
         }
 
 
@@ -205,81 +154,6 @@ def _canonical_settings(value: Mapping[str, Any] | None) -> str:
         return json_dumps_canonical(deep_copy_json(dict(value)))
     except (TypeError, ValueError) as exc:
         raise MMH3ResourceError(f"Control preprocessor settings are not JSON-safe: {exc}") from exc
-
-
-def resolve_control_algorithm(
-    *,
-    requested_algorithm: str,
-    context: str,
-    availability: Mapping[str, Any],
-    preference: str = "stable_native_first",
-) -> ControlAlgorithmResolution:
-    requested = _clean_text(requested_algorithm).lower()
-    context = _clean_text(context).lower()
-    preference = _clean_text(preference).lower()
-    if requested not in H3_CONTROL_ALGORITHMS:
-        raise MMH3ResourceError(f"Unsupported requested H3 control algorithm {requested!r}")
-    if context not in H3_CONTROL_ALGORITHM_CONTEXTS:
-        raise MMH3ResourceError(
-            f"Unsupported control algorithm context {context!r}; expected one of {H3_CONTROL_ALGORITHM_CONTEXTS}"
-        )
-    if preference not in H3_CONTROL_AUTO_PREFERENCES:
-        raise MMH3ResourceError(
-            f"Unsupported auto preference {preference!r}; expected one of {H3_CONTROL_AUTO_PREFERENCES}"
-        )
-    if not isinstance(availability, Mapping):
-        raise MMH3ResourceError("Control algorithm availability must be an object")
-
-    allowed = H3_CONTROL_CONTEXT_ALGORITHMS[context]
-
-    def state(algorithm: str) -> tuple[bool, str]:
-        raw = availability.get(algorithm)
-        if isinstance(raw, bool):
-            return raw, "available" if raw else "unavailable"
-        if isinstance(raw, Mapping):
-            available = raw.get("available")
-            if not isinstance(available, bool):
-                raise MMH3ResourceError(
-                    f"Availability for {algorithm!r} must contain boolean 'available'"
-                )
-            return available, _clean_text(raw.get("reason")) or ("available" if available else "unavailable")
-        raise MMH3ResourceError(
-            f"Availability snapshot is missing explicit state for candidate {algorithm!r}"
-        )
-
-    if requested != "auto":
-        if requested not in allowed:
-            raise MMH3ResourceError(
-                f"Algorithm {requested!r} is not valid for control context {context!r}"
-            )
-        available, detail = state(requested)
-        if not available:
-            raise MMH3ResourceError(
-                f"Explicitly requested algorithm {requested!r} is unavailable: {detail}"
-            )
-        return ControlAlgorithmResolution(requested, requested, context, preference, f"explicit:{detail}")
-
-    native = tuple(item for item in allowed if item not in H3_CONTROLNET_ALGORITHMS)
-    int8 = ("fun_controlnet_union_int8_convrot",) if "fun_controlnet_union_int8_convrot" in allowed else ()
-    bf16 = ("fun_controlnet_union_bf16",) if "fun_controlnet_union_bf16" in allowed else ()
-    order = {
-        "stable_native_first": (*native, *int8, *bf16),
-        "int8_first": (*int8, *bf16, *native),
-        "bf16_first": (*bf16, *int8, *native),
-    }[preference]
-    rejected: list[str] = []
-    for candidate in order:
-        available, detail = state(candidate)
-        if available:
-            reason = (
-                f"auto:{preference}:{context}:selected={candidate}:{detail};"
-                f"rejected={','.join(rejected) or 'none'}"
-            )
-            return ControlAlgorithmResolution("auto", candidate, context, preference, reason)
-        rejected.append(f"{candidate}({detail})")
-    raise MMH3ResourceError(
-        f"No available algorithm for auto context {context!r}; checked: {', '.join(rejected)}"
-    )
 
 
 def build_control_configuration(

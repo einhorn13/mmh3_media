@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import logging
 from typing import Any
@@ -41,8 +42,6 @@ TAOMATE_RECIPES = {
 }
 CUSTOM_PROFILE = "custom"
 SAMPLING_PRESET_CONTRACT = "mmh3_h3_sampling_preset_v2"
-SAMPLING_PROFILE_ATTACHMENT = "mmh3_sampling_profile"
-SAMPLING_ADAPTER_ATTACHMENT = "mmh3_sampling_adapter"
 SAMPLING_PROFILES = (
     STANDARD_PROFILE,
     TURBO_4_PROFILE,
@@ -419,6 +418,9 @@ def preset_file_status(label: str, task_family: str, installed) -> dict[str, Any
         return {"state": "manual", "files": [], "designed": True, "message": "Select the converted dense LoRA in the node"}
     recipe = PROFILE_PRESETS.get(profile) or TURBO_RECIPES[profile]
     designed = task_family in recipe.get("supported_task_families", [task_family])
+    if profile == FASTH3_V2_PROFILE:
+        return {"state": "manual", "files": [], "designed": designed,
+                "message": "Requires a complete FastH3 V2 checkpoint with native VSA, no LoRA"}
     if profile == FASTH3_OMNIREF_PROFILE:
         return {"state": "manual", "files": [], "designed": designed,
                 "message": "Select a complete FastH3 OmniRef checkpoint for Ref2VA"}
@@ -467,7 +469,7 @@ def preset_status_table(installed) -> dict[str, dict[str, dict[str, Any]]]:
     for family in TASK_FAMILIES:
         pick = auto_preset_label(family, installed)
         table["Auto"][family] = {"state": "ok", "files": table[pick][family]["files"], "designed": True,
-                                 "message": f"Auto → {pick} (FastH3 V2 and OmniRef checkpoints use their matching presets)"}
+                                 "message": f"Auto → {pick} (FastH3 V2, OmniRef and TurboH3 use their matching presets)"}
     return table
 
 
@@ -481,9 +483,7 @@ __all__ = [
     "preset_status_table",
     "EINHORN_6_PROFILE",
     "PROFILE_PRESETS",
-    "SAMPLING_ADAPTER_ATTACHMENT",
     "SAMPLING_PRESET_CONTRACT",
-    "SAMPLING_PROFILE_ATTACHMENT",
     "SAMPLING_PROFILES",
     "STANDARD_PROFILE",
     "SamplingPreset",
@@ -502,12 +502,15 @@ __all__ = [
 
 def explicit_preset_sigmas(profile, steps, denoise=1.0):
     """Do not silently resample or truncate a distilled trajectory."""
+    if profile is not None and not isinstance(profile, Mapping):
+        raise MMH3ResourceError("H3 sampling profile must be a JSON object")
     if not profile or profile.get("sigma_preset") != "explicit":
         return None
-    import math
     sigmas = profile.get("sigmas", [])
-    if (len(sigmas) != steps + 1 or profile.get("steps") != steps or denoise != 1.0
-            or not all(isinstance(s, (int, float)) and math.isfinite(s) for s in sigmas)
+    if (not isinstance(sigmas, (list, tuple)) or type(steps) is not int or steps < 1 or len(sigmas) != steps + 1
+            or type(profile.get("steps")) is not int or profile["steps"] != steps
+            or type(denoise) not in (int, float) or denoise != 1.0
+            or not all(type(s) in (int, float) and 0 <= s <= 1 for s in sigmas)
             or sigmas[0] != 1.0 or sigmas[-1] != 0.0
             or any(a <= b for a, b in zip(sigmas, sigmas[1:]))):
         raise MMH3ResourceError("Explicit H3 sigmas require the preset step count and denoise=1, with a descending 1-to-0 trajectory")

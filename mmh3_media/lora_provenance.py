@@ -125,14 +125,3 @@ def set_generation_loras(packet, loras: Sequence[Mapping[str, Any]]):
 def clear_generation_loras(packet):
     out = packet.edit_metadata(merge_patch_json={"generation": {"loras": None}})
     return out.record_operation("generation_loras_clear")
-
-
-def lora_provenance_summary(packet) -> str:
-    loras = get_generation_loras(packet)
-    if loras is None:
-        return "LoRA provenance: unknown (generation.loras is not recorded)"
-    if not loras:
-        return "LoRA provenance: recorded; source generation used no LoRAs"
-    reapply = sum(1 for entry in loras if entry["reapply_for_high_sigma"])
-    names = ", ".join(entry["name"] for entry in loras)
-    return f"LoRA provenance: {len(loras)} recorded in application order; high-sigma reapply={reapply} · {names}"

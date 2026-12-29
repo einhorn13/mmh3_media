@@ -28,5 +28,5 @@ def speed_sampler_id(registry):
     for name in ("SPEEDSamplerManual", "MiniMaxH3SPEEDSamplerManual"):
         if name in registry and required <= _input_names(registry[name]):
             return name
-    raise MMH3ResourceError("H3 Express Fast needs the manual advanced sampler from ComfyUI-SPEED. "
-                            "Install or update StanLukuvka/ComfyUI-SPEED.")
+    raise MMH3ResourceError("H3 Express Fast needs the manual advanced sampler from ComfyUI-SPEED-Sampler. "
+                            "Install or update StanLukuvka/ComfyUI-SPEED-Sampler.")

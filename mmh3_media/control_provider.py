@@ -492,28 +492,3 @@ def prepare_control_inputs(
             )
         )
     return prepared[0], prepared[1], prepared[2]
-
-
-def validate_masked_edit_inputs(
-    source_video: torch.Tensor, mask: torch.Tensor, control_video: torch.Tensor | None = None
-) -> dict[str, Any]:
-    if not isinstance(source_video, torch.Tensor) or source_video.ndim != 4 or source_video.shape[-1] not in (3, 4):
-        raise MMH3ResourceError("Masked edit source_video must be IMAGE frames [T,H,W,3|4]")
-    if not isinstance(mask, torch.Tensor) or mask.ndim != 3:
-        raise MMH3ResourceError("Masked edit mask must be [T,H,W]")
-    if tuple(source_video.shape[:3]) != tuple(mask.shape):
-        raise MMH3ResourceError(
-            f"Masked edit source/mask timelines and geometry differ: source={tuple(source_video.shape[:3])}, mask={tuple(mask.shape)}"
-        )
-    if control_video is not None:
-        if not isinstance(control_video, torch.Tensor) or control_video.ndim != 4:
-            raise MMH3ResourceError("Masked edit control_video must be IMAGE frames [T,H,W,C]")
-        if tuple(control_video.shape[:3]) != tuple(source_video.shape[:3]):
-            raise MMH3ResourceError("Masked edit control_video must exactly match source timeline and geometry")
-    return {
-        "frames": int(source_video.shape[0]),
-        "height": int(source_video.shape[1]),
-        "width": int(source_video.shape[2]),
-        "mask_policy": "white_regenerate",
-        "has_control_video": control_video is not None,
-    }

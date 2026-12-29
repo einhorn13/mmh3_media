@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
 from .errors import MMH3Error, MMH3ResourceError
-from .util import deep_copy_json
+from .util import deep_copy_json, retry_sharing
 from .runner_index import register_checkpoint
 
 
@@ -752,7 +752,7 @@ def save_execution_ledger(ledger: Mapping[str, Any], path: str | Path, *, output
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary_name, target)
+        retry_sharing(lambda: os.replace(temporary_name, target))
     finally:
         Path(temporary_name).unlink(missing_ok=True)
     register_checkpoint(target, output_root)

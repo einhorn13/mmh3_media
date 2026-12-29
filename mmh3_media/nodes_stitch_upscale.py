@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from .nodes_optimization import h3_optimization_inputs
 from .node_support import CATEGORY, MMH3, _packet, io, ui
-from .errors import MMH3ResourceError
 from .stitch_upscale import (UPSCALE_ASPECTS,
     build_stitch_upscale_expansion, restore_upscale_av, resolve_stitch_upscale_geometry, assemble_upscale_source_audio)
 from .upscaler_adapter import DEFAULT_UPSCALER, upscaler_model_options

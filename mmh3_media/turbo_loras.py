@@ -26,39 +26,51 @@ def build_lora_selection(mode, entries_json="[]"):
     return config
 
 
-def turbo_lora_mode(text):
-    if not text or not text.strip():
-        return "auto"
-    config = json.loads(text)
-    return config.get("mode", "auto")
-
-
-def parse_turbo_loras(text):
-    if not text or not text.strip():
-        return None
+def _turbo_config(text, *, mode_only=False):
+    if text is None or (isinstance(text, str) and not text.strip()):
+        return {"mode": "auto"}
     try:
         config = json.loads(text)
     except (ValueError, TypeError) as exc:
         raise MMH3ResourceError("Invalid Turbo LoRA configuration JSON") from exc
-    if not isinstance(config, dict) or config.get("version") != 1:
+    # Auto can inspect a mode-only hint. An actual adapter stack requires the versioned wire format.
+    if not isinstance(config, dict):
         raise MMH3ResourceError("Unsupported Turbo LoRA configuration")
-    mode = config.get("mode")
+    if ("version" in config or not mode_only) and (type(config.get("version")) is not int or config["version"] != 1):
+        raise MMH3ResourceError("Unsupported Turbo LoRA configuration")
+    if config.get("mode") not in ("auto", "custom", "extension", "disabled"):
+        raise MMH3ResourceError("Turbo LoRA mode must be auto, custom, extension or disabled")
+    return config
+
+
+def turbo_lora_mode(text):
+    return _turbo_config(text, mode_only=True)["mode"]
+
+
+def parse_turbo_loras(text):
+    config = _turbo_config(text)
+    mode = config["mode"]
     if mode == "auto":
         return None
     if mode == "disabled":
         return []
-    if mode not in {"custom", "extension"} or not isinstance(config.get("loras"), list):
-        raise MMH3ResourceError("Turbo LoRA mode must be auto, custom, extension or disabled")
+    if not isinstance(config.get("loras"), list):
+        raise MMH3ResourceError("Turbo LoRAs must be an ordered list")
     result, names = [], set()
     for item in config["loras"]:
         if not isinstance(item, dict):
             raise MMH3ResourceError("Turbo LoRA entries must be objects")
-        name = str(item.get("name") or "").strip().replace("\\", "/")
+        if not isinstance(item.get("name"), str):
+            raise MMH3ResourceError("Select a LoRA filename")
+        name = item["name"].strip().replace("\\", "/")
         if name.rsplit("/", 1)[-1].lower().startswith("anyflow2-h3-"):
             raise MMH3ResourceError("Select the AnyFlow 2.0 sampling preset to load its basis-head LoRA")
+        raw_strength = item.get("strength", 1)
+        if isinstance(raw_strength, bool):
+            raise MMH3ResourceError("Turbo LoRA strength must be a finite number")
         try:
-            strength = float(item.get("strength", 1))
-        except (ValueError, TypeError) as exc:
+            strength = float(raw_strength)
+        except (ValueError, TypeError, OverflowError) as exc:
             raise MMH3ResourceError("Turbo LoRA strength must be a finite number") from exc
         if not name or name == "None" or name in names:
             raise MMH3ResourceError("Select distinct Turbo LoRA files")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -46,6 +47,7 @@ def resolve_trt_decoder(runtime_nodes, selected):
 
 
 def decode_report(vae, mode, engine=None):
+    from .engine_selection import is_sol_vae
     model = getattr(vae, 'first_stage_model', None)
     name = type(model).__name__ if model is not None else type(vae).__name__
     # Report the actual supplied decoder even if a custom graph wires it to VAE.
@@ -55,10 +57,16 @@ def decode_report(vae, mode, engine=None):
         engine = engine or Path(runner.model_path).name
     elif 'taeh' in name.lower():
         mode = 'draft'
+    weights = str(getattr(vae, 'mmh3_decoder_weights', ''))
+    noncausal = getattr(model, 'noncausal', None)
+    if type(noncausal) is not bool:
+        # Match SolDecoder and H3SolVAE without treating HighResolutionVAE as Sol.
+        class_tokens = re.sub(r'(?<=[a-z])(?=[A-Z])', '_', name)
+        noncausal = is_sol_vae(class_tokens) or is_sol_vae(weights)
     return {'version': 1, 'mode': mode, 'quality': 'draft' if mode == 'draft' else 'full',
             'compute_dtype': str(getattr(vae, 'vae_dtype', 'unknown')),
-            'noncausal': 'sol' in (name + str(getattr(vae, 'mmh3_decoder_weights', ''))).lower(),
-            'distilled': 'sol' in (name + str(getattr(vae, 'mmh3_decoder_weights', ''))).lower() or mode == 'draft',
+            'noncausal': noncausal,
+            'distilled': noncausal or mode == 'draft' or 'lynnreal_light_vae' in Path(weights).name.lower(),
             'backend': 'tensorrt' if mode == 'trt' else 'pytorch', 'decoder_class': name,
             'weights': engine if mode == 'trt' else TAEH3_FILENAME if mode == 'draft' else getattr(vae, 'mmh3_decoder_weights', 'connected_vae')}
 

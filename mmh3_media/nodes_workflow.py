@@ -5,7 +5,6 @@ import json
 import logging
 
 from .node_support import CATEGORY, MMH3, _packet, io, ui
-from .errors import MMH3ResourceError
 from .keyframes import prepare_keyframe
 from .engine_selection import parse_engine_config, resolve_engine_assets
 
@@ -52,7 +51,8 @@ class MMH3H3Refine(io.ComfyNode):
                         "Tile size, windows and the processing plan are computed from the source and written under the node and into the packet. "
                         "Steppe uses a fixed 2× spatial, temporal or combined pass. Scale, denoise and tile geometry apply to the original refine methods.",
             inputs=[MMH3.Input("packet"), io.Combo.Input("method", options=["full_frame", "tiles", "masked_tiles",
-                    "steppe_spatial_x2", "steppe_temporal_x2", "steppe_spatial_temporal_x2"], default="full_frame"),
+                    "steppe_spatial_x2", "steppe_temporal_x2", "steppe_spatial_temporal_x2", "desmear_v3"],
+                    default="full_frame", tooltip="De-smear v3: optional HyRo34 motion repair at 24 fps with non-commercial weights. Fixed two-step pass, no spatial scaling."),
                     io.Float.Input("scale", default=1.5, min=1.0, max=4.0, step=0.05),
                     io.Float.Input("denoise", default=0.25, min=0.01, max=1.0, step=0.01),
                     io.Int.Input("steps", default=0, min=0, max=100, tooltip="0 inherits source steps for H3 refine. For Steppe, 0 uses 4 distilled or 30 base steps."),
@@ -82,6 +82,10 @@ class MMH3H3Refine(io.ComfyNode):
         graph = GraphBuilder()
         packet = _packet(packet)
         config = parse_engine_config(engine)
+        if method == "desmear_v3":
+            from .desmear import expand_desmear
+            outputs, summary = expand_desmear(graph, packet, preserve_audio, mask, tone_match, config)
+            return io.NodeOutput(*outputs, expand=graph.finalize(), ui=ui.PreviewText(summary))
         if method.startswith("steppe_"):
             from .steppe_refine import expand_steppe_refine
             outputs, summary = expand_steppe_refine(graph, packet, method, steppe_model, steps,
@@ -96,8 +100,6 @@ class MMH3H3Refine(io.ComfyNode):
         family = "ref2va" if packet.manifest.get("generation", {}).get("task") == "ref2va" else "fl2va"
         # One error lists every missing Auto file instead of one per run.
         assets = resolve_engine_assets(config, family)
-        if "sol" in assets["video_vae_name"].lower():
-            raise MMH3ResourceError("Select Sol in H3 Engine Decoder VAE; refinement still needs an encoder")
         if preserve_audio:
             from .audio_preservation import prepare_audio_packet
             packet, _ = prepare_audio_packet(packet, plan["source"]["frames"], fit="cut", source="auto")

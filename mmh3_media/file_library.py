@@ -16,7 +16,6 @@ from pathlib import Path
 
 from .errors import MMH3ResourceError
 
-AREAS = ("input", "output")
 NONE_OPTION = "(none)"
 LATEST_OPTION = "(latest)"
 PROJECTS_DIRECTORY = "mmh3_projects"

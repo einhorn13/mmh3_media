@@ -27,6 +27,8 @@ def _attachment(model, key):
 
 def resolve_sampling_profile(model, explicit=None):
     attached = _attachment(model, "mmh3_sampling_profile")
+    if attached is not None and not isinstance(attached, Mapping):
+        raise MMH3ResourceError("MODEL attachment mmh3_sampling_profile must contain a JSON object")
     if explicit is not None and not isinstance(explicit, Mapping):
         raise MMH3ResourceError("sampling_profile_json must contain a JSON object")
     if explicit is not None and attached is not None and explicit != attached:
@@ -73,12 +75,13 @@ def validate_optimization_application(model, attention="inherit", fp16="inherit"
     profile = resolve_sampling_profile(model, sampling_profile)
     adapter = _attachment(model, "mmh3_sampling_adapter")
     from .fasth3 import FASTH3_PROFILE
-    # Every check is collected (Permissive reports all of them), so tolerate a non-object attachment.
-    fields = profile if isinstance(profile, Mapping) else {}
+    fields = profile or {}
     fasth3 = adapter == FASTH3_PROFILE or fields.get("profile") == FASTH3_PROFILE
     issues.append(check(bool(fasth3) and attention in SPARSE_MODES | {"vdn_h3"}, Severity.COMPATIBILITY,
                         "fasth3_sparse_stack", "FastH3 dense cannot be combined with sparse attention or VDN-H3"))
-    explicit_loras = fields.get("turbo_loras_override") or {}
+    explicit_loras = fields.get("turbo_loras_override", {})
+    if not isinstance(explicit_loras, Mapping) or not isinstance(explicit_loras.get("mode", "auto"), str):
+        raise MMH3ResourceError("turbo_loras_override must be a JSON object with a string mode")
     explicit_vdn_loras = explicit_loras.get("mode") in {"custom", "extension", "disabled"}
     ordinary_adapter = bool(adapter or fields.get("adapter") or fields.get("recommended_lora"))
     issues.append(check(attention == "vdn_h3" and not explicit_vdn_loras and ordinary_adapter, Severity.COMPATIBILITY,

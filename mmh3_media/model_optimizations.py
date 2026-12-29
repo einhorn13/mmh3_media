@@ -30,9 +30,9 @@ FP16_PATCH_NODE_ID = "MMH3H3FP16AccumulationPatch"
 
 def native_sparse_selection(node_class: type, mode: str) -> str:
     """Resolve the native DynamicCombo key across ComfyUI schema revisions."""
-    inputs = node_class.INPUT_TYPES()
-    fields = {**inputs.get("required", {}), **inputs.get("optional", {})}
     try:
+        inputs = node_class.INPUT_TYPES()
+        fields = {**inputs.get("required", {}), **inputs.get("optional", {})}
         options = fields["selection"][1]["options"]
         keys = ({"sla_native": ("sla",), "vsa_native": ("vsa",)}.get(mode, ("sol-attn", "Sol-Attn (adaptive tau)")))
         field = "tau" if mode == "sol_native" else "keep_percent"
@@ -42,7 +42,7 @@ def native_sparse_selection(node_class: type, mode: str) -> str:
                     nested = option["inputs"]
                     if field in {**nested.get("required", {}), **nested.get("optional", {})}:
                         return key
-    except (KeyError, TypeError, IndexError):
+    except (AttributeError, KeyError, TypeError, IndexError):
         pass
     raise MMH3ResourceError(f"Unsupported BlockSparseAttention {mode} schema; update compatible ComfyUI/comfy_kitchen")
 

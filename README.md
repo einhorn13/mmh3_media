@@ -4,7 +4,7 @@ MMH3 Media generates video with synchronized sound using MiniMax H3. You can sta
 
 ## Install
 
-Use a ComfyUI installation with MiniMax H3 support. This package targets ComfyUI 0.46.0 and uses the Python packages that come with it.
+Use ComfyUI 0.46.0 or later with MiniMax H3 support and its bundled Python packages. The node schemas and example workflows passed CPU validation on ComfyUI 0.50.0. Some optional presets require additional nodes.
 
 1. On this repository's GitHub page, choose **Code > Download ZIP**. Extract the package into `ComfyUI/custom_nodes/ComfyUI_mmh3_media/` so that `__init__.py` sits directly inside that folder.
 2. Put the model files in the folders below. For the first workflow, use an **H3 FL2VA** checkpoint, the H3 text encoder and both VAEs.
@@ -12,10 +12,12 @@ Use a ComfyUI installation with MiniMax H3 support. This package targets ComfyUI
 
 | Model | Folder under ComfyUI |
 | --- | --- |
-| H3 FL2VA for prompts and start or end frames | `models/diffusion_models/` |
-| H3 Ref2VA for reference images or clips | `models/diffusion_models/` |
-| H3 Qwen3-VL text encoder | `models/text_encoders/` |
-| H3 video VAE and H3 audio VAE | `models/vae/` |
+| [H3 FL2VA](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main/diffusion_models) for prompts and start or end frames | `models/diffusion_models/` |
+| [H3 Ref2VA](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main/diffusion_models) for reference images or clips | `models/diffusion_models/` |
+| [H3 Qwen3-VL text encoder](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main/text_encoders) | `models/text_encoders/` |
+| [H3 video VAE and H3 audio VAE](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main/vae) | `models/vae/` |
+
+For **Video VAE**, choose a `minimax_h3_video_vae_*` file. The optional Sol models only decode video. Select one under **Decoder VAE**. Auto recognizes official filenames in subfolders. If several builds are installed, you can select the exact file in **H3 Engine**.
 
 ## Make your first clip
 
@@ -25,18 +27,47 @@ Use a ComfyUI installation with MiniMax H3 support. This package targets ComfyUI
 
 The workflow opens in App Mode with the prompt, task and seed; switch to the graph to add nodes. Add **H3 Engine** to choose models or speed, **H3 Video Settings** for size and length: connect the engine to the `engine` input of **H3 Generate** and insert the settings between **MMH3 Create** and **H3 Generate**. Without **H3 Engine**, Generate, Continue and Edit use Auto. Auto sampling picks **Turbo - 8 steps** for Ref2VA (**Turbo - 4 steps** if only that LoRA is installed) and **Turbo - 4 steps** for FL2VA; without a matching turbo LoRA it uses **Standard - 20 steps**.
 
-For a three-call text-to-video render, connect **H3 Engine** to **H3 Generate** and select **H3 Express Fast + LynnReal** or **H3 Express Fast + SMD + LynnReal**. Leave **LoRA mode** on **auto**, **Optimizations** on **Off**, and both decoder controls at their defaults. Both presets use Euler with sigmas `1, 0.96, 0.706, 0`. SPEED runs the first step at 0.75 resolution and the other two at full resolution. Sol block-sparse attention uses tau 1.3 with a dense start. LynnReal decodes the video, and the H3 audio VAE handles sound.
+### Choose a Turbo LoRA
+
+For the optional [LightX2V Turbo adapters](https://huggingface.co/lightx2v/Minimax-h3-Turbo/tree/main), put one copy of each file you want in `models/loras/` or a subfolder. Keep the original filenames. Each preset uses strength 1.0.
+
+| Task | Turbo - 4 steps | Turbo - 8 steps |
+| --- | --- | --- |
+| FL2VA | `minimax_h3_fl2v_turbo_4step_v1.3_768p_comfyui_bf16.safetensors` | `minimax_h3_fl2v_turbo_8step_v1.2_768p_comfyui_bf16.safetensors` |
+| Ref2VA | `minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors` | `minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors` |
+
+Both presets use Euler with the simple scheduler. MMH3 sets video/audio shifts to **6/3 for FL2VA** and **12/3 for Ref2VA**. The [LightX2V shift recommendation](https://huggingface.co/lightx2v/Minimax-h3-Turbo/discussions/57) applies to FL2VA only.
+
+Select the eight-step FL2VA preset manually. If Auto cannot identify a unique adapter, it tries the next eligible preset. Selecting Turbo explicitly reports missing or duplicate files.
+
+### Use a complete accelerated checkpoint
+
+Select a preset below and leave **Checkpoint** on **Auto** to find the matching file in `models/diffusion_models/`. Keep **LoRA mode** on **auto**. These presets need no Turbo LoRA. Leave both the preset and checkpoint on **Auto** to use a base H3 model.
+
+| Preset and weights | Intended input | Sampler / scheduler | Video / audio shift |
+| --- | --- | --- | --- |
+| [FastH3 V2 - 8 steps](https://huggingface.co/FastVideo/FastVideo-FastH3-Comfy/tree/main/diffusion_models) | Text prompt | res_multistep / simple | 10 / 3 |
+| [FastH3 OmniRef - 8 steps](https://huggingface.co/FastVideo/FastH3-Omni-Comfy/tree/main/diffusion_models) | Ref2VA references | Euler / simple | 12 / 3 |
+| [TurboH3 I2VA - 4 steps](https://huggingface.co/Kijai/MiniMax-H3_comfy/tree/main/diffusion_models) | First frame only | Euler / simple | 12 / 3 |
+
+Both FastH3 presets use native VSA. For TurboH3, keep the [four-update schedule](https://huggingface.co/TurboDiffusion/TurboH3-FL2VA-I2VA) paired with the I2VA checkpoint. H3 Engine warns about mismatched manual selections and keeps your choices.
+
+### H3 Express Fast
+
+For a three-call text-to-video render, connect **H3 Engine** to **H3 Generate** and select `H3 Express Fast + LynnReal` or `H3 Express Fast + SMD + LynnReal`. Leave **LoRA mode** on **auto**, **Optimizations** on **Off**, and both decoder controls at their defaults. Both presets use Euler with sigmas `1, 0.96, 0.706, 0`. SPEED runs the first step at 0.75 resolution and the other two at full resolution. Sol block-sparse attention uses tau 1.3 with a dense start. LynnReal decodes the video, and the H3 audio VAE handles sound.
 
 | Express Fast dependency | Where it goes |
 | --- | --- |
 | [LightX2V 4–8 step DARE-TIES](https://huggingface.co/silveroxides/MiniMax-H3_tests/blob/main/experimental/minimax_h3_fl2v_lightx2v_turbo_4to8step_v0.1-v1.0_768p_v4_step600_dareties.safetensors) | `models/loras`, strength 0.90 in both presets |
 | [SMD T2VA 4-step](https://huggingface.co/zjwfufu/SMD-MiniMax-H3-T2VA-4step-ComfyUI) | `models/loras`, only for the SMD preset, loaded second at 0.30 |
 | [LynnReal light VAE](https://huggingface.co/Kijai/MiniMax-H3-experimental/blob/main/minimax_h3_lynnreal_light_vae_int8_convrot.safetensors) | `models/vae`, as the video decoder |
-| [ComfyUI-SPEED](https://github.com/StanLukuvka/ComfyUI-SPEED) and [H3 AdaLN LoRA Fix](https://github.com/PlagueKind/ComfyUI-PlagueKind-Nodes/tree/main/ComfyUI-H3-AdaLN-LoRA-Fix) | Install the custom nodes alongside ComfyUI with native Block Sparse Attention and Comfy Kitchen INT8 attention. Follow the AdaLN node's setup for the pruned checkpoint. |
+| [ComfyUI-SPEED-Sampler](https://github.com/StanLukuvka/ComfyUI-SPEED-Sampler) and [H3 AdaLN LoRA Fix](https://github.com/PlagueKind/ComfyUI-PlagueKind-Nodes/tree/main/ComfyUI-H3-AdaLN-LoRA-Fix) | Install the custom nodes alongside ComfyUI with native Block Sparse Attention and Comfy Kitchen INT8 attention. Follow the AdaLN node's setup for the pruned checkpoint. SPEED uses the [PolyForm Noncommercial license](https://github.com/StanLukuvka/ComfyUI-SPEED-Sampler#license). |
 
 The external benchmark measured 10.7× for the turbo preset and 10.6× with SMD on a 5-second shot, using the pruned INT8 FL2VA checkpoint on an RTX 5090. These figures refer to warm renders. [H3 Speedups benchmark](https://plox-1.github.io/h3-speedups/#board=mixes&rank=quality)
 
-The prompt editor of **MMH3 Create** checks the prompt structure against the MiniMax H3 prompt guide and lists hints; it never changes your text. **Insert H3 structure** adds the alignment line and empty fields of a mode.
+### Other generation options
+
+The prompt editor of **MMH3 Create** checks the prompt structure against the MiniMax H3 prompt guide and lists hints. It never changes your text. **Insert H3 structure** adds the alignment line and empty fields of a mode.
 
 For four-step text-to-video or reference-to-video with synchronized sound, select **AnyFlow 2.0 - 4 steps** in **H3 Engine** and connect it to **H3 Generate**. Use a plain FL2VA checkpoint for a text-only shot and a plain Ref2VA checkpoint for reference inputs. Install the [NVlabs ComfyUI branch](https://github.com/NVlabs/AnyFlow/tree/anyflow2-comfyui) on ComfyUI 0.47 or later and put the matching `AnyFlow2-H3-T2VA-33B-4step.pt` or `AnyFlow2-H3-Ref2VA-33B-4step.pt` in `models/loras/`. The preset applies the matching video/audio adapter at strength 1 and runs Euler with its four-step schedule. Choose a different preset for first/last-frame guidance, Continue, Edit or H3 diffusion refinement. [Official weights](https://huggingface.co/dc-ai/AnyFlow2-LoRA-Collections)
 
@@ -79,6 +110,14 @@ Run `generate` again with the same project name to resume after a restart; finis
 | Join clips | Open [Stitch](example_workflows/mmh3_stitch.json) to join clips with a cut or crossfade. |
 
 The [example workflows](example_workflows) also include [pose guidance](example_workflows/mmh3_control.json) and [inpainting](example_workflows/mmh3_inpaint.json). For batch jobs, use the [API templates](example_workflows/automation) with `python automation_runner.py --help`.
+
+### Repair motion blur at 24 fps
+
+Install [HyRo34 Temporal Upscaler v3](https://github.com/HyRo34/Minimax-H3-Temporal-Latent-Upscaler). Put [BobMcoy’s V3-A weights](https://huggingface.co/BobMcoy/MinimaxH3_Temporal_Upscaler4x) (`minimax_h3_temporal_upscaler_4x_desmear_v3_bf16.safetensors`) in `models/h3_temporal_models/` and restart ComfyUI. These weights are licensed under **CC BY-NC 4.0 for non-commercial use only**.
+
+Open [Upscale](example_workflows/mmh3_upscale.json) with a saved H3 shot of at least 22 frames. In **H3 Refine**, set **method** to `desmear_v3`. If your saved workflow used an earlier de-smear version, select this method and save the workflow again.
+
+The detector expands fast motion up to 4× internally. A masked two-step DMAD pass uses the H3 model and saved conditioning inputs. It skips calm clips and can cover the full shot for widespread motion. Scale, denoise, steps and tile controls are ignored. Expanded clips can require substantial VRAM. Try a short shot first. Output keeps the original dimensions, duration and **24 fps**. Keep source audio uses the original soundtrack. Turning it off decodes the original audio latent. Keep the input archive for latent editing and continuation. The new archive is for playback.
 
 ### Steppe in H3 Refine
 

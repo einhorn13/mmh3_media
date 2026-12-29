@@ -35,7 +35,12 @@ function render(node, line) {
     const family = widgetValue(node, "task_family");
     const entry = table?.[preset];
     line.replaceChildren();
-    if (!entry) {
+    // The Engine's LoRA panel explains replacement/disabled mode. In these modes
+    // the packaged file check and Auto's Turbo prediction do not apply.
+    const overrides = node.comfyClass === "MMH3H3Engine" &&
+        ["disabled", "custom"].includes(widgetValue(node, "mode"));
+    if (!entry || overrides) {
+        line.removeAttribute("aria-label");
         line.hidden = true;
         return;
     }
@@ -43,7 +48,7 @@ function render(node, line) {
     // H3 Sampling has a task family; H3 Engine follows the task, so show both when they differ.
     const shown = FAMILIES.includes(family) ? [family]
         : JSON.stringify(entry.fl2va) === JSON.stringify(entry.ref2va) ? ["fl2va"] : FAMILIES;
-    let missing = false;
+    let missing = false, manual = false;
     for (const name of shown) {
         const status = entry[name];
         const row = document.createElement("div");
@@ -52,16 +57,18 @@ function render(node, line) {
         row.title = status.message;
         row.style.color = status.state === "missing" ? "#ff8a80" : status.designed === false ? "#ffd180" : "#a5d6a7";
         missing ||= status.state === "missing";
+        manual ||= status.state === "manual";
         line.append(row);
     }
-    line.setAttribute("aria-label", missing ? "Preset files missing" : "Preset files installed");
+    line.setAttribute("aria-label", missing ? "Preset files missing" : manual ? "Check preset requirements" : "Preset files installed");
 }
 
 app.registerExtension({
     name: "mmh3.media.preset.status",
     refreshComboInNodes() {
         // Refresh (R) rescans model folders; re-check installed LoRAs too.
-        load(true).then(() => { for (const [node, line] of lines) render(node, line); })
+        // A failed rescan leaves the table empty. Clear stale file claims in that case too.
+        load(true).finally(() => { for (const [node, line] of lines) render(node, line); })
             .catch(error => console.warn("[MMH3] Preset status unavailable", error));
     },
     nodeCreated(node) {
@@ -76,7 +83,7 @@ app.registerExtension({
         lines.set(node, line);
         const update = () => load().then(() => render(node, line))
             .catch(error => console.warn("[MMH3] Preset status unavailable", error));
-        for (const name of ["profile", "task_family"]) onWidgetChange(findWidget(node, name), () => void update());
+        for (const name of ["profile", "task_family", "mode"]) onWidgetChange(findWidget(node, name), () => void update());
         chainMethod(node, "onConfigure", () => void update());
         chainMethod(node, "onRemoved", () => lines.delete(node));
         queueMicrotask(update);

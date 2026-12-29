@@ -43,7 +43,6 @@ from .control_tiles import (
     build_tiled_control_process_info,
     crop_control_inputs_for_tile,
 )
-from .upscaler_adapter import UPSCALER_NODE, build_upscaler_inputs, resolve_upscaler_api
 
 
 class MMH3H3LearnedUpscale(io.ComfyNode):

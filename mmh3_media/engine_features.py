@@ -34,10 +34,13 @@ def decoder_graph(graph, encoder, config):
         import folder_paths
         files = folder_paths.get_filename_list('vae')
         if selected == 'Sol Auto':
-            matches = [n for n in files if 'sol' in n.lower() and 'h3' in n.lower()]
+            from .engine_selection import _base, is_sol_vae
+            matches = [n for n in files if is_sol_vae(n) and 'h3' in _base(n) and not n.lower().endswith('.gguf')]
             if len(matches) != 1:
                 raise MMH3ResourceError('Sol Auto needs exactly one Sol-H3-VAE checkpoint; select explicitly')
             selected = matches[0]
+        from .engine_selection import require_standard_asset
+        require_standard_asset(selected)
         if selected not in files:
             raise MMH3ResourceError('Decoder checkpoint is not installed: ' + selected)
         decoder = graph.node('VAELoader', vae_name=selected).out(0)

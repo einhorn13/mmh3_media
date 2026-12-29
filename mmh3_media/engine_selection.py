@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import PurePosixPath
 from typing import Any, Callable, Iterable
 
@@ -45,15 +46,17 @@ def catalog(folder: str, tokens: Iterable[str], exclude: Iterable[str] = (), *,
 
 _FOLDER_MODELS = "diffusion_models"
 _UNSUPPORTED = ('hyperflow', 'flash', 'quantfunc', 'hybrid', 'vdn', 'pdmd')
-_DECODE_ONLY = ('sol', 'taeh', 'lightvae', 'decoder')
+_DECODE_ONLY = ('taeh', 'lightvae', 'decoder')
 _FAMILY_LABEL = {"fl2va": "FL2VA", "ref2va": "Ref2VA"}
 # Official file names, preferred in this order; other matching names need to be unique.
+# Keep existing selections stable and rank additional Comfy-Org/MiniMax-H3 builds next.
+_CHECKPOINT_SUFFIXES = ("_pruned_int8_convrot", "_bf16", "", "_int8_convrot", "_pruned_bf16",
+                        "_pruned_w6a8", "_pruned_fp8_scaled")
 _OFFICIAL = {
-    "fl2va": ("minimax_h3_fl2va_pruned_int8_convrot.safetensors", "minimax_h3_fl2va_bf16.safetensors",
-              "minimax_h3_fl2va.safetensors"),
-    "ref2va": ("minimax_h3_ref2va_pruned_int8_convrot.safetensors", "minimax_h3_ref2va_bf16.safetensors",
-               "minimax_h3_ref2va.safetensors"),
-    "clip_name": ("qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "qwen3vl_32b_nvfp4.safetensors"),
+    **{family: tuple(f"minimax_h3_{family}{suffix}.safetensors" for suffix in _CHECKPOINT_SUFFIXES)
+       for family in _FAMILY_LABEL},
+    "clip_name": ("qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "qwen3vl_32b_nvfp4.safetensors",
+                  "qwen3vl_32b_minimax_h3_int8_convrot.safetensors", "qwen3vl_32b_minimax_h3_bf16.safetensors"),
     "video_vae_name": ("minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_video_vae_fp16.safetensors",
                        "minimax_h3_video_vae.safetensors", "minimax_h3_vae.safetensors"),
     "audio_vae_name": ("minimax_h3_audio_vae_fp32.safetensors", "minimax_h3_audio_vae.safetensors"),
@@ -73,6 +76,11 @@ _SLOTS = {
 
 def _base(name: str) -> str:
     return PurePosixPath(str(name).replace("\\", "/")).name.lower()
+
+
+def is_sol_vae(name: str) -> bool:
+    """Folder names such as 'high_resolution' do not identify a Sol decoder."""
+    return bool(re.search(r"(?<![a-z])sol(?=$|[^a-z]|h3|vae)", _base(name)))
 
 
 def _found(rejected: list) -> str:
@@ -99,22 +107,38 @@ def _ambiguous(head: str, names: list) -> str:
     return f"{head}: several files fit, select one in H3 Engine: {', '.join(sorted(names, key=str.lower))}."
 
 
-def _checkpoint_choice(family: str, files: Iterable[str], omniref: bool = False) -> tuple[str | None, str]:
+def _checkpoint_choice(family: str, files: Iterable[str], omniref: bool = False, *,
+                       sampling_profile: str | None = None) -> tuple[str | None, str]:
     """Auto checkpoint for ``family``, or ``(None, why nothing fits)`` naming every rejected file."""
-    from .fasth3_omniref import omniref_checkpoint_names
-    from .fasth3_v2 import is_fasth3_v2_checkpoint
-    from .sampling_presets import is_turboh3_checkpoint
+    from .fasth3_omniref import FASTH3_OMNIREF_CHECKPOINTS, FASTH3_OMNIREF_PROFILE
+    from .fasth3_v2 import FASTH3_V2_PROFILE, is_fasth3_v2_checkpoint
+    from .sampling_presets import TURBOH3_PROFILE, is_turboh3_checkpoint
     files = list(files)
     if omniref:
-        checkpoints = omniref_checkpoint_names(files)
-        return (checkpoints[0], "") if checkpoints else (None, (
-            f"Model (FastH3 OmniRef checkpoint) -> models/{_FOLDER_MODELS}: install an official FastH3 OmniRef "
-            "INT8 ConvRot or BF16 checkpoint."))
+        sampling_profile = FASTH3_OMNIREF_PROFILE
+    # An explicitly selected distilled preset needs the corresponding full model.
+    # Ordinary Auto sampling must never switch from a base checkpoint to one of these.
+    dedicated = {
+        FASTH3_OMNIREF_PROFILE: ("FastH3 OmniRef", FASTH3_OMNIREF_CHECKPOINTS),
+        FASTH3_V2_PROFILE: ("FastH3 V2", ("fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors",
+                                          "fastvideo_fasth3_8step_v2_pruned_bf16.safetensors")),
+        TURBOH3_PROFILE: ("TurboH3 I2VA", ("minimax_h3_fl2va_turboh3_i2va_pruned_int8_convrot.safetensors",)),
+    }
+    if sampling_profile in dedicated:
+        label, filenames = dedicated[sampling_profile]
+        for filename in filenames:
+            matches = [name for name in files if _base(name) == filename]
+            if len(matches) == 1:
+                return matches[0], ""
+            if matches:
+                return None, _ambiguous(label, matches)
+        return None, (f"Model ({label}) -> models/{_FOLDER_MODELS}: install {' or '.join(filenames)} "
+                      "or select the matching complete checkpoint in H3 Engine.")
     other = "ref2va" if family == "fl2va" else "fl2va"
     candidates, rejected = [], []
     for name in files:
         lower, base = name.lower(), _base(name)
-        token = next((t for t in _UNSUPPORTED if t in lower), None)
+        token = next((t for t in _UNSUPPORTED if t in base), None)
         selected_only = is_fasth3_v2_checkpoint(name) or is_turboh3_checkpoint(name)
         if family in base and lower.endswith(".safetensors") and not token and not selected_only:
             candidates.append(name)
@@ -147,30 +171,32 @@ def _checkpoint_choice(family: str, files: Iterable[str], omniref: bool = False)
 def _asset_choice(slot: str, files: Iterable[str]) -> tuple[str | None, str]:
     """Auto file for a text-encoder or VAE slot, or ``(None, why nothing fits)``.
 
-    A name with ``h3`` or ``minimax`` wins. A lone ``qwen3`` text encoder is accepted
+    A name with ``h3`` or ``minimax`` wins. A lone Qwen3-VL text encoder is accepted
     too, so a renamed official file still works; VAEs of other models are too common
     in ``models/vae`` to guess from.
     """
     label, folder, wanted, example = _SLOTS[slot]
     kinds, rejected = [], []
     for name in files:
-        lower = name.lower()
+        lower = _base(name)
         if name == NO_MODEL_PLACEHOLDER:
             continue
-        if slot == "clip_name":
+        if lower.endswith(".gguf"):
+            rejected.append((name, "GGUF is not supported by the standard loader"))
+        elif slot == "clip_name":
             if "qwen" in lower:
                 kinds.append(name)
         elif "vae" not in lower and "audio" not in lower:
             continue
-        elif any(t in lower for t in _DECODE_ONLY):
+        elif is_sol_vae(name) or any(t in lower for t in _DECODE_ONLY):
             rejected.append((name, "decode-only, has no encoder"))
         elif ("audio" in lower) != (slot == "audio_vae_name"):
             rejected.append((name, "this is the audio VAE" if "audio" in lower else "this is a video VAE"))
         else:
             kinds.append(name)
-    named = [n for n in kinds if "h3" in n.lower() or "minimax" in n.lower() or _base(n) in _OFFICIAL[slot]]
+    named = [n for n in kinds if "h3" in _base(n) or "minimax" in _base(n) or _base(n) in _OFFICIAL[slot]]
     # Qwen3-VL only: plain Qwen3 encoders (Z-Image, FLUX.2 Klein) share models/text_encoders.
-    lone = [n for n in kinds if "qwen3" in n.lower() and "vl" in n.lower()] if slot == "clip_name" else []
+    lone = [n for n in kinds if "qwen3" in _base(n) and "vl" in _base(n)] if slot == "clip_name" else []
     if not named and len(lone) == 1:
         LOGGER.info("H3 Engine: Auto accepted the only Qwen3-VL text encoder %s", lone[0])
         named = lone
@@ -200,7 +226,8 @@ def _slot_of(folder: str, tokens: Iterable[str]) -> str | None:
 
 def select_checkpoint(requested: str, family: str, files: Iterable[str], *, omniref: bool = False) -> str:
     if requested != "Auto":
-        if requested.lower().endswith(".gguf") or any(t in requested.lower() for t in ("hyperflow", "quantfunc", "vdn", "pdmd")):
+        base = _base(requested)
+        if base.endswith(".gguf") or any(t in base for t in ("hyperflow", "quantfunc", "vdn", "pdmd")):
             raise MMH3ResourceError("This checkpoint needs a different H3 runtime/loader: " + requested)
         return requested
     name, problem = _checkpoint_choice(family, files, omniref)
@@ -209,9 +236,16 @@ def select_checkpoint(requested: str, family: str, files: Iterable[str], *, omni
     return name
 
 
+def require_standard_asset(name: str) -> None:
+    if name.lower().endswith(".gguf"):
+        raise MMH3ResourceError("GGUF is not supported by the standard loader: " + name)
+
+
 def select_asset(folder: str, requested: str, tokens: Iterable[str], exclude: Iterable[str] = (), *,
                  list_files: ListFiles | None = None) -> str:
     if requested != "Auto":
+        if folder in {"text_encoders", "vae"}:
+            require_standard_asset(requested)
         return requested
     tokens, exclude = tuple(tokens), tuple(exclude)
     choices = catalog(folder, tokens, exclude, list_files=list_files)
@@ -232,7 +266,7 @@ def select_asset(folder: str, requested: str, tokens: Iterable[str], exclude: It
 
 
 def resolve_engine_assets(config: dict, family: str, *, list_files: ListFiles | None = None,
-                          omniref: bool = False) -> dict:
+                          omniref: bool = False, sampling_profile: str | None = None) -> dict:
     """Resolve the checkpoint, text encoder and both VAEs at once.
 
     Every slot left on Auto is checked before anything is reported, so a fresh install
@@ -245,19 +279,23 @@ def resolve_engine_assets(config: dict, family: str, *, list_files: ListFiles | 
     if requested != "Auto":
         assets["checkpoint"] = select_checkpoint(requested, family, ())
     else:
-        assets["checkpoint"], problem = _checkpoint_choice(family, list_files(_FOLDER_MODELS), omniref)
+        assets["checkpoint"], problem = _checkpoint_choice(family, list_files(_FOLDER_MODELS), omniref,
+                                                           sampling_profile=sampling_profile)
         if problem:
             problems.append(problem)
     for slot, (_, folder, _, _) in _SLOTS.items():
         requested = config.get(slot, "Auto")
         if requested != "Auto":
-            assets[slot] = requested
+            assets[slot] = select_asset(folder, requested, ())
             continue
         assets[slot], problem = _asset_choice(slot, list_files(folder))
         if problem:
             problems.append(problem)
     if problems:
         raise _missing(problems, 4)
+    if is_sol_vae(assets["video_vae_name"]):
+        raise MMH3ResourceError("Sol VAE only decodes. In H3 Engine select an H3 video VAE with an encoder "
+                                "and choose Sol under Decoder VAE.")
     for slot in _SLOTS:
         if config.get(slot, "Auto") == "Auto":
             LOGGER.info("H3 Engine: Auto selected %s", assets[slot])

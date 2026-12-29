@@ -24,7 +24,9 @@ def _resource_key(descriptor: Any) -> tuple[Any, Any] | None:
 # Processes that re-render a latent frame for frame: its timeline (repeated context, cuts,
 # assembly clock) still belongs to the record that produced the source latent. (Decoded upscale
 # and re-decode keep ``last_process`` itself, so they need no carried record.)
-TIMELINE_KEEPING_OPERATIONS = frozenset({"latent_upscale_refine", "latent_upscale_native_tile_refine", "steppe_spatial"})
+TIMELINE_KEEPING_OPERATIONS = frozenset({
+    "latent_upscale_refine", "latent_upscale_native_tile_refine", "steppe_spatial", "desmear_v3",
+})
 ASSEMBLY_OPERATIONS = frozenset({"video_stitch", "latent_stitch", "latent_stitch_decode"})
 _CLAIM_KEYS = ("source_packet_id", "source_latent_resource_id", "source_latent_revision",
                "video_handover_frames", "target_frames", "latent_cut")
@@ -92,7 +94,8 @@ def _decoded_context(packet) -> Mapping[str, Any]:
 
 def context_claims(packet, frames: int) -> tuple[str, int, int, Any, Any, str]:
     """Return (kind, left, right, left_source_test, right_source_test, problem) recorded by the packet."""
-    info = _mapping(_last_process(packet).get("info"))
+    process = _last_process(packet)
+    info = _mapping(process.get("info"))
     extensions = _mapping(packet.manifest.get("extensions"))
     bridge = _mapping(info.get("av_bridge") or _mapping(extensions.get("minimax_h3")).get("av_bridge"))
     if bridge.get("contract") == "mmh3_two_clip_av_bridge_v1":
@@ -115,6 +118,12 @@ def context_claims(packet, frames: int) -> tuple[str, int, int, Any, Any, str]:
         return mode, keep[0], frames - keep[1], source(sources[0]) if keep[0] else None, source(sources[1]), ""
     claim = _mapping(timeline_claim(packet))
     if claim.get("operation") == "continuation":
+        # Older continuation records may have no video binding. When present, it
+        # must still identify the clip whose prefix the continuation repeated.
+        video_id = _mapping(process.get("output_resource_ids")).get("video")
+        revision = _mapping(_mapping(process.get("output_content")).get("video")).get("revision")
+        if video_id and revision and _resource_key(packet.get_primary("video")) != (video_id, revision):
+            return "continuation", 0, 0, None, None, "decoded video no longer matches the continuation output"
         cut = recorded_cut(claim)
         # A source cut for this continuation is also proven by the latent it was cut from.
         latents = {key for key in ((claim.get("source_latent_resource_id"), claim.get("source_latent_revision")),

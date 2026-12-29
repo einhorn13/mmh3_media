@@ -33,7 +33,7 @@ def _selected_profile(profile, family, checkpoint, lora_files, lora_config=""):
             selected = {"profile": auto_preset_label(family, lora_files, turbo_allowed=auto_adapter)}
             preferred = AUTO_TURBO_ORDER.get(family, ())[:1]
             if auto_adapter and preferred and selected["profile"] != preferred[0]:
-                LOGGER.info("H3 Engine: Auto skips %s for %s; its LoRA is not installed", preferred[0], family.upper())
+                LOGGER.info("H3 Engine: Auto skips %s for %s because its LoRA is missing or ambiguous", preferred[0], family.upper())
         LOGGER.info("H3 Engine: Auto sampling selected %s", selected["profile"])
     return selected
 
@@ -86,24 +86,31 @@ def _build_engine(graph, config, task, *, source_packet=None):
     """
     from types import SimpleNamespace
     from . import anyflow2
-    from .fasth3_omniref import FASTH3_OMNIREF_PROFILE, is_omniref_checkpoint
+    from .fasth3_omniref import is_omniref_checkpoint
     from .fasth3_v2 import is_fasth3_v2_checkpoint
     from .engine_features import context_settings, decoder_graph
-    from .sampling_presets import EXPRESS_PROFILES, UI_PROFILE_NAMES
+    from .sampling_presets import EXPRESS_PROFILES, TURBOH3_PROFILE, UI_PROFILE_NAMES, is_turboh3_checkpoint
     family = "ref2va" if task == "ref2va" else "fl2va"
     requested = config.get("profile", "Auto")
     label = requested.get("profile") if isinstance(requested, dict) else requested
     anyflow2.require_generation(config, "Generate", task)
     if anyflow2.selected(config):
         anyflow2.require_backend()
-    omniref_profile = UI_PROFILE_NAMES.get(label, label) == FASTH3_OMNIREF_PROFILE
+    profile_id = UI_PROFILE_NAMES.get(label, label)
     # One report for every missing Auto file; an explicit choice comes from config["checkpoint"].
-    assets = resolve_engine_assets(config, family, omniref=omniref_profile)
+    assets = resolve_engine_assets(config, family, sampling_profile=profile_id)
     checkpoint = assets["checkpoint"]
     if anyflow2.selected(config):
         anyflow2.check_base(checkpoint, family)
     warn_model_family(task, checkpoint)
     profile = _selected_profile(requested, family, checkpoint, folder_paths.get_filename_list("loras"), config.get("loras", ""))
+    note = model_family_note(task, checkpoint)
+    if label != "Auto" and (profile_id == TURBOH3_PROFILE) != is_turboh3_checkpoint(checkpoint):
+        warning = ("TurboH3 I2VA requires the complete TurboH3 checkpoint. Set Checkpoint to Auto to find it."
+                   if profile_id == TURBOH3_PROFILE else
+                   "TurboH3 I2VA expects its four-step schedule. Set sampling to Auto to use it.")
+        LOGGER.warning("H3 Engine: %s", warning)
+        note = " ".join(filter(None, (note, warning)))
     fast = is_fasth3_v2_checkpoint(checkpoint)
     if is_omniref_checkpoint(checkpoint):
         model = graph.node("MMH3FastH3OmniRefModel", checkpoint=checkpoint)
@@ -111,9 +118,6 @@ def _build_engine(graph, config, task, *, source_packet=None):
         model = graph.node("MMH3FastH3V2Model", checkpoint=checkpoint)
     else:
         model = graph.node("UNETLoader", unet_name=checkpoint, weight_dtype="default")
-    if 'sol' in assets['video_vae_name'].lower():
-        raise MMH3ResourceError('Sol VAE only decodes. In H3 Engine set Video VAE to an H3 VAE with an encoder '
-                                'and choose Sol under Decoder VAE.')
     clip = graph.node("CLIPLoader", clip_name=assets['clip_name'], type="minimax", device="default")
     video_vae = graph.node("VAELoader", vae_name=assets['video_vae_name'])
     sampler_id = "SamplerCustomAdvanced"
@@ -152,7 +156,7 @@ def _build_engine(graph, config, task, *, source_packet=None):
     # base_model may still be patched (H3 Control); _sample applies the sigma shift last.
     return SimpleNamespace(family=family, checkpoint=checkpoint, profile=profile, fast=fast,
                            sampler_id=sampler_id, sampler_settings=sampler_settings,
-                           model_note=model_family_note(task, checkpoint),
+                           model_note=note,
                            clip=sampling.out(8) if source_packet is not None else clip.out(0),
                            video_vae=video_vae.out(0), audio_vae=audio_vae.out(0),
                            sampling=sampling, optimized=optimized, base_model=optimized.out(0), decoder=decoder,
@@ -304,7 +308,7 @@ class MMH3H3Engine(io.ComfyNode):
         return io.Schema(node_id="MMH3H3Engine", display_name="H3 Engine", category=CATEGORY + "/Generate",
             essentials_category="MMH3", search_aliases=["H3 models", "H3 quality", "H3 sampling"],
             description="Choose models, sampling, LoRAs and optimizations. Optional: Generate, Continue and Edit use Auto when nothing is connected. "
-                        "Auto follows the task and uses the native preset for a selected FastH3 checkpoint. For a base checkpoint, Auto uses Turbo only if its matching LoRA is installed: Turbo - 8 steps for Ref2VA (Turbo - 4 steps without its LoRA), Turbo - 4 steps for FL2VA.",
+                        "Auto uses the matching preset for a selected FastH3 or TurboH3 checkpoint. With a base checkpoint, Auto tries 8 then 4 steps for Ref2VA and 4 steps for FL2VA. It uses Standard when no matching Turbo LoRA is available.",
             inputs=[
                 io.Combo.Input("checkpoint", options=["Auto"] + folder_paths.get_filename_list("diffusion_models"), default="Auto", tooltip="Auto follows the task; select any model explicitly to use it with any task."),
                 io.Combo.Input("clip_name", display_name="Text encoder", options=["Auto"] + folder_paths.get_filename_list("text_encoders"), default="Auto", advanced=True,

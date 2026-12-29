@@ -45,6 +45,18 @@ def deliver_steppe(packet, latent, *, temporal, preserve_audio, decode_video, de
     if temporal:
         images = torch.cat((images, images[-1:].expand(5, -1, -1, -1)))
 
+    process = dict(steppe=settings, decoded_frames=raw_frames, held_tail_frames=frames - raw_frames)
+    return deliver_frames(packet, info, images, original_audio, preserve_audio, decode_audio, make_video,
+                          fps=fps, result_latent=result_latent, process=process,
+                          operation="steppe_temporal" if temporal else "steppe_spatial")
+
+
+def deliver_frames(packet, info, images, original_audio, preserve_audio, decode_audio, make_video, *,
+                   fps, result_latent, process, operation):
+    """Bind decoded playback to the source clock, never to an expanded audio latent."""
+    source = packet.primary("latent")
+    ext = packet.manifest["extensions"].get("mmh3_media", {})
+    frames = images.shape[0]
     if preserve_audio:
         primary = packet.primary("audio")
         audio = primary.materialize() if primary else select_source_audio(packet)[0]
@@ -65,15 +77,20 @@ def deliver_steppe(packet, latent, *, temporal, preserve_audio, decode_video, de
     video = make_video(images, audio, fps)
 
     source_binding = source.descriptor
-    process = dict(steppe=settings, source_frames=info.frames, source_fps=24, decoded_frames=raw_frames,
-                   held_tail_frames=frames - raw_frames, delivery_frames=frames, delivery_fps=fps,
+    process.update(source_frames=info.frames, source_fps=24, delivery_frames=frames, delivery_fps=fps,
                    audio_policy="source_pcm" if preserve_audio else "decoded_latent",
                    selected_resources=[{"id": source_binding["id"], "revision": source_binding["content"]["revision"]}])
     if ext.get("control"):
         process["source_control"] = ext["control"]
         process["source_control_proof"] = (ext.get("last_process") or {}).get("info", {}).get("control")
         packet = packet.set_extension_value("mmh3_media", "control", None)
-    if temporal:
+    if result_latent is None:
+        # The source revision must still be primary when we prove frame ownership.
+        # A playback-only result drops it before pack_h3_result can perform this check.
+        from .context_ownership import carried_timeline_claim
+        claim = carried_timeline_claim(packet, operation)
+        if claim is not None:
+            process["timeline_claim"] = claim
         packet = packet.remove(resource_id=source_binding["id"])
         for key in ("audio_timeline", "video_reference_timeline"):
             if h3.get(key):
@@ -82,6 +99,6 @@ def deliver_steppe(packet, latent, *, temporal, preserve_audio, decode_video, de
         packet = packet.edit_metadata(merge_patch_json={"generation": {
             "fps": fps, "frames": frames, "width": images.shape[2], "height": images.shape[1]}})
     packed = pack_h3_result(packet, latent=result_latent, video=video, audio=audio,
-        first_frame=images[:1], last_frame=images[-1:], operation="steppe_temporal" if temporal else "steppe_spatial",
+        first_frame=images[:1], last_frame=images[-1:], operation=operation,
         process_info=process, latent_origin="derived")
     return packed.packet, video
